@@ -247,3 +247,7 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 ### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
 
 Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.
+
+### Walk peak memory on 7,501 folders, measured on a Mac (2026-12-26)
+
+Release build of current main, `walkmem gen <root> 3750 <cache>` (made-up repositories, a kept verdict each), then `/usr/bin/time -l walkmem walk <root> <cache> count`, three runs: peak memory footprint 2,884,064, 2,900,448 and 2,982,368 bytes for a `walk` line of 7,501 folders. This is under the 5 MB bar; the 5.41 to 5.92 MB reading in the ticket does not repeat on main. On the same build: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` all pass (187 unit tests, no failure in any test file).
