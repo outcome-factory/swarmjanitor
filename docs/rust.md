@@ -190,6 +190,8 @@ The preview rewrites `rust-report.json` each turn. Its `own` and `programs` part
 
 `swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it. The preview has its own launchd job, lock (`rust.lock`) and log.
 
+Peak memory footprint of the plain-copy finder over 300 repositories and 600 plain folders: 2.62 MB, within the 5 MB bar.
+
 ## Cached against the real cache over all roots (2026-12-26)
 
 The cache of the Node engine on the measuring Mac lists 35 roots, then 33, never 38; no Mac reachable holds 38. The 35-root walk below is the measured one, and the 38-root part is closed as 35 roots. The explanation of the differing prints was read before the later merges that changed the look print, so a repeat on current main may give another `cached` count.
