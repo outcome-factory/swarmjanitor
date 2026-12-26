@@ -17,6 +17,7 @@ use crate::json::{parse, Json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
@@ -188,108 +189,136 @@ const WANTED: [&str; 8] = [
     "btwLoweredFrom",
 ];
 
-fn skip_ws(b: &[u8], mut i: usize) -> usize {
-    while matches!(b.get(i), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-        i += 1;
-    }
-    i
+/// The record's bytes, read 8 KB at a time with one byte of look-ahead. A record is up to a megabyte, and a buffer
+/// that holds it whole stays in the footprint after it is freed, for each record in turn.
+type Src<R> = std::iter::Peekable<std::io::Bytes<BufReader<R>>>;
+
+fn next_byte<R: Read>(s: &mut Src<R>) -> Option<u8> {
+    s.next()?.ok()
 }
 
-/// The end of the string whose opening quote is at `i`.
-fn string_end(b: &[u8], i: usize) -> Option<usize> {
-    let mut at = i + 1;
-    while let Some(&c) = b.get(at) {
-        match c {
-            b'"' => return Some(at + 1),
-            b'\\' => at += 2,
-            _ => at += 1,
+fn peek_byte<R: Read>(s: &mut Src<R>) -> Option<u8> {
+    match s.peek() {
+        Some(Ok(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+fn skip_ws<R: Read>(s: &mut Src<R>) {
+    while matches!(peek_byte(s), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+        s.next();
+    }
+}
+
+/// Goes over the value that starts at the next byte, keeping its bytes in `out` when one is given.
+fn value<R: Read>(s: &mut Src<R>, mut out: Option<&mut Vec<u8>>) -> Option<()> {
+    let mut keep = |c: u8| {
+        if let Some(o) = out.as_mut() {
+            o.push(c);
         }
-    }
-    None
-}
-
-/// The end of the value that starts at `i`.
-fn value_end(b: &[u8], i: usize) -> Option<usize> {
-    match *b.get(i)? {
-        b'"' => string_end(b, i),
-        b'{' | b'[' => {
-            let (mut depth, mut at) = (0usize, i);
-            while let Some(&c) = b.get(at) {
-                match c {
-                    b'"' => {
-                        at = string_end(b, at)?;
-                        continue;
+    };
+    let first = peek_byte(s)?;
+    if matches!(first, b'"' | b'{' | b'[') {
+        let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+        loop {
+            let c = next_byte(s)?;
+            keep(c);
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if c == b'\\' {
+                    esc = true;
+                } else if c == b'"' {
+                    in_str = false;
+                    if depth == 0 {
+                        return Some(());
                     }
-                    b'{' | b'[' => depth += 1,
-                    b'}' | b']' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(at + 1);
-                        }
-                    }
-                    _ => {}
                 }
-                at += 1;
+                continue;
             }
-            None
-        }
-        _ => {
-            let n = b[i..]
-                .iter()
-                .take_while(|c| !matches!(c, b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t'))
-                .count();
-            (n > 0).then_some(i + n)
+            match c {
+                b'"' => in_str = true,
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(());
+                    }
+                }
+                _ => {}
+            }
         }
     }
+    let mut n = 0;
+    while let Some(c) = peek_byte(s) {
+        if matches!(c, b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') {
+            break;
+        }
+        keep(c);
+        s.next();
+        n += 1;
+    }
+    (n > 0).then_some(())
 }
 
-/// The wanted top-level values of the object in `b`, as `(key, value)`; `None` when it is not one JSON object.
-fn top_level(b: &[u8]) -> Option<Vec<(String, Json)>> {
-    let mut i = skip_ws(b, 0);
-    if b.get(i) != Some(&b'{') {
+/// The wanted top-level values of the object in `r`, as `(key, value)`; `None` when it is not one JSON object.
+fn top_level<R: Read>(r: R) -> Option<Vec<(String, Json)>> {
+    let mut s: Src<R> = BufReader::with_capacity(8192, r).bytes().peekable();
+    skip_ws(&mut s);
+    if peek_byte(&mut s) != Some(b'{') {
         // Not an object: it names nothing, but it must still be JSON.
-        return parse(std::str::from_utf8(b).ok()?).map(|_| Vec::new());
+        let rest: Vec<u8> = s.collect::<Result<_, _>>().ok()?;
+        return parse(std::str::from_utf8(&rest).ok()?).map(|_| Vec::new());
     }
-    i = skip_ws(b, i + 1);
+    s.next();
+    skip_ws(&mut s);
     let mut out: Vec<(String, Json)> = Vec::new();
-    if b.get(i) == Some(&b'}') {
-        return (skip_ws(b, i + 1) == b.len()).then_some(out);
+    if peek_byte(&mut s) == Some(b'}') {
+        s.next();
+        skip_ws(&mut s);
+        return s.peek().is_none().then_some(out);
     }
     loop {
-        if b.get(i) != Some(&b'"') {
+        if peek_byte(&mut s) != Some(b'"') {
             return None;
         }
-        let key_end = string_end(b, i)?;
-        let key = &b[i + 1..key_end - 1];
-        i = skip_ws(b, key_end);
-        if b.get(i) != Some(&b':') {
+        let mut key = Vec::new();
+        value(&mut s, Some(&mut key))?;
+        skip_ws(&mut s);
+        if next_byte(&mut s) != Some(b':') {
             return None;
         }
-        i = skip_ws(b, i + 1);
-        let end = value_end(b, i)?;
-        let wanted = std::str::from_utf8(key)
+        skip_ws(&mut s);
+        let wanted = std::str::from_utf8(&key[1..key.len() - 1])
             .ok()
-            .filter(|k| WANTED.contains(k) && !out.iter().any(|(o, _)| o == k));
+            .filter(|k| WANTED.contains(k) && !out.iter().any(|(o, _)| o == k))
+            .map(str::to_string);
         // A key with an escape in it is no wanted key; the value is still checked to end properly.
         if let Some(k) = wanted {
-            let v = parse(std::str::from_utf8(&b[i..end]).ok()?)?;
-            out.push((k.to_string(), v));
+            let mut text = Vec::new();
+            value(&mut s, Some(&mut text))?;
+            out.push((k, parse(std::str::from_utf8(&text).ok()?)?));
+        } else {
+            value(&mut s, None)?;
         }
-        i = skip_ws(b, end);
-        match b.get(i)? {
-            b',' => i = skip_ws(b, i + 1),
-            b'}' => return (skip_ws(b, i + 1) == b.len()).then_some(out),
+        skip_ws(&mut s);
+        match next_byte(&mut s)? {
+            b',' => skip_ws(&mut s),
+            b'}' => {
+                skip_ws(&mut s);
+                return s.peek().is_none().then_some(out);
+            }
             _ => return None,
         }
     }
 }
 
 fn cut_record(file: &str) -> Result<Record, OwnerError> {
-    let bytes = fs::read(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
-    let r = top_level(&bytes)
+    let open =
+        fs::File::open(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
+    let r = top_level(open)
         .map(Json::Obj)
         .ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
-    drop(bytes);
     let text_of = |k: &str| {
         r.get(k)
             .and_then(Json::as_str)
@@ -616,5 +645,93 @@ impl DesktopOwner {
         } else {
             Answer::NotMine
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Serves `data` and notes the largest buffer it was asked to fill, so a test can see how much is held at once.
+    struct Counting<'a> {
+        data: &'a [u8],
+        at: usize,
+        biggest: usize,
+        step: usize,
+    }
+
+    impl Read for Counting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.biggest = self.biggest.max(buf.len());
+            let n = buf.len().min(self.step).min(self.data.len() - self.at);
+            buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+            self.at += n;
+            Ok(n)
+        }
+    }
+
+    fn keys(got: Option<Vec<(String, Json)>>) -> Option<Vec<String>> {
+        got.map(|v| v.into_iter().map(|(k, _)| k).collect())
+    }
+
+    #[test]
+    fn a_record_of_two_megabytes_is_read_through_one_small_buffer() {
+        let filler = format!("\"{}\"", "x}\\\"{[".repeat(350_000));
+        let text = format!(
+            "{{\"cwd\":\"/a\",\"big\":{filler},\"list\":[1,{{\"cwd\":\"no\"}}],\"isArchived\":true,\"sessionId\":\"s1\"}}"
+        );
+        let mut r = Counting {
+            data: text.as_bytes(),
+            at: 0,
+            biggest: 0,
+            step: usize::MAX,
+        };
+        let got = top_level(&mut r).unwrap();
+        assert!(text.len() > 2_000_000);
+        assert!(r.biggest <= 8192, "asked for {} bytes at once", r.biggest);
+        let names: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["cwd", "isArchived", "sessionId"]);
+        assert_eq!(got[0].1.as_str(), Some("/a"));
+        assert!(got[1].1.is_true());
+    }
+
+    #[test]
+    fn the_same_keys_come_out_when_the_reader_gives_one_byte_at_a_time() {
+        let text = "{ \"originCwd\" : \"/o\" ,\n\"x\":[\"]\",{\"a\":1}],\"n\":-1.5e3,\"cwd\":\"/c\",\"cwd\":\"/dup\" }\n";
+        for step in [1, 3, usize::MAX] {
+            let r = Counting {
+                data: text.as_bytes(),
+                at: 0,
+                biggest: 0,
+                step,
+            };
+            let got = top_level(r).unwrap();
+            assert_eq!(
+                got.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                ["originCwd", "cwd"]
+            );
+            assert_eq!(got[1].1.as_str(), Some("/c"));
+        }
+    }
+
+    #[test]
+    fn what_is_not_one_object_is_refused_or_names_nothing() {
+        for bad in [
+            "{\"cwd\":\"/a\"",
+            "{\"cwd\":\"/a\"} x",
+            "{\"cwd\" \"/a\"}",
+            "{\"cwd\":}",
+            "{\"cwd\":\"/a\",}",
+            "",
+            "nope",
+        ] {
+            assert!(top_level(bad.as_bytes()).is_none(), "{bad}");
+        }
+        assert_eq!(keys(top_level(" {} \n".as_bytes())), Some(vec![]));
+        assert_eq!(keys(top_level("[1,2]".as_bytes())), Some(vec![]));
+        assert_eq!(
+            keys(top_level("{\"cw\\u0064\":\"/a\"}".as_bytes())),
+            Some(vec![])
+        );
     }
 }
