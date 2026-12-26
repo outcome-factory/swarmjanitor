@@ -6,7 +6,7 @@
  * on a busy Mac a walk is cut by a restart or held by hot memory for hours, and the sizing would wait as long.
  */
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { platform } from "./platform/index.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
@@ -33,7 +33,23 @@ export function loadSizes(dir) {
 function saveSizes(dir, sizes) {
 	const file = sizesFile(dir);
 	const tmp = `${file}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(Object.fromEntries(sizes))}\n`);
+	const fd = openSync(tmp, "w");
+	try {
+		// Written a part at a time: one object and one string of every size cost several MB for 40,000 folders.
+		let batch = "{";
+		let first = true;
+		for (const [path, bytes] of sizes) {
+			batch += `${first ? "" : ","}${JSON.stringify(path)}:${bytes}`;
+			first = false;
+			if (batch.length > 65536) {
+				writeSync(fd, batch);
+				batch = "";
+			}
+		}
+		writeSync(fd, `${batch}}\n`);
+	} finally {
+		closeSync(fd);
+	}
 	renameSync(tmp, file);
 }
 
@@ -66,12 +82,14 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 			if (hot() || ac.signal.aborted || now() >= stop) break;
 			// Only the children with no size are measured, a batch at a time: a pass that is cut keeps what its batches
 			// finished, and the next one starts at the rest, never again at the folders already sized.
-			const want = new Set(list);
+			// A size is kept under the status's own copy of the path: one cut from what du printed would hold all of that text.
+			const want = new Map(list.map((p) => [p, p]));
 			for (let i = 0; i < list.length; i += BULK_BATCH) {
 				if (hot() || ac.signal.aborted || now() >= stop) break;
 				for (const { path, bytes } of await many(list.slice(i, i + BULK_BATCH), { lowPriority: true, signal: ac.signal })) {
-					if (want.has(path)) {
-						sizes.set(path, bytes);
+					const own = want.get(path);
+					if (own !== undefined) {
+						sizes.set(own, bytes);
 						measured++;
 					}
 				}
@@ -96,9 +114,9 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 /**
  * The sizing on its own clock: `tick()` starts a pass when the engine is not hot, none runs and the quiet time is over.
  * It reads the folders the walks left alone from `store` (src/status.mjs), so a walk that never ends does not stop it, and
- * writes the status file again when it measured something. Gives the running pass, or null when none is due.
+ * writes the status file again when it measured something. `onEnd` runs after each pass. Gives the running pass, or null when none is due.
  */
-export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => false, now = Date.now, marks = SIZER_MARKS, pass = sizePass, write = writeStatus }) {
+export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => false, now = Date.now, marks = SIZER_MARKS, pass = sizePass, write = writeStatus, onEnd = () => {} }) {
 	let running = null;
 	let nextAt = now() + marks.startMs;
 	return {
@@ -109,8 +127,7 @@ export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => fa
 			const status = statusRows({ store, sizes });
 			const unsized = status.unsized();
 			if (unsized.length === 0) return null;
-			const wanted = new Set(status.leftPaths());
-			running = pass({ dir, sizes, unsized, keep: (p) => wanted.has(p), hot, now, marks })
+			running = pass({ dir, sizes, unsized, keep: status.isLeft, hot, now, marks })
 				.then((measured) => {
 					if (measured) write(dir, status.rows());
 					return measured;
@@ -119,6 +136,7 @@ export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => fa
 				.finally(() => {
 					running = null;
 					nextAt = now() + marks.gapMs;
+					onEnd();
 				});
 			return running;
 		},
