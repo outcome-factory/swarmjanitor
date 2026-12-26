@@ -133,17 +133,27 @@ impl LookReader {
     pub fn gathered(&self) -> Gathered {
         let mut g = Gathered::default();
         let mut unread = false;
+        // Every folder and file once: many processes share a working folder and the same libraries, and the judge
+        // only asks whether any one of them lies inside a folder, so a path held twice answers nothing more.
+        let mut cwds: Vec<&str> = Vec::new();
+        let mut open: Vec<&str> = Vec::new();
         for e in self.known.values() {
             match &e.cwd {
-                Some(c) if !c.is_empty() => g.cwds.push(c.clone()),
+                Some(c) if !c.is_empty() => cwds.push(c),
                 Some(_) => {}
                 None => g.unreadable = true,
             }
             match &e.files {
                 None => unread = true,
                 Some(None) => g.unreadable = true,
-                Some(Some(f)) => g.open_paths.extend(f.iter().cloned()),
+                Some(Some(f)) => open.extend(f.iter().map(String::as_str)),
             }
+        }
+        for (list, out) in [(&mut cwds, &mut g.cwds), (&mut open, &mut g.open_paths)] {
+            list.sort_unstable();
+            list.dedup();
+            out.reserve_exact(list.len());
+            out.extend(list.iter().map(|p| p.to_string()));
         }
         g.open_complete = !unread;
         g
@@ -302,5 +312,21 @@ mod tests {
         assert!(!got.unreadable);
         assert!(got.open_complete);
         assert_eq!(got.cwds, vec!["/w".to_string()]);
+    }
+
+    #[test]
+    fn a_folder_or_file_shared_by_processes_is_held_once() {
+        let cwd = |_: i32| Some("/w".to_string());
+        let files = |_: i32| Some(vec!["/lib/a".to_string(), "/lib/b".to_string()]);
+        let list = [proc(1, 1, 7), proc(2, 1, 7), proc(3, 1, 7)];
+        let mut r = LookReader::default();
+        r.refresh(&list, 7, &cwd, &files);
+        r.ensure_files(&files);
+        let got = r.gathered();
+        assert_eq!(got.cwds, vec!["/w".to_string()]);
+        assert_eq!(
+            got.open_paths,
+            vec!["/lib/a".to_string(), "/lib/b".to_string()]
+        );
     }
 }
