@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadSizes, sizePass, sizesFile } from "../src/sizer.mjs";
+import { createSizer, loadSizes, sizePass, sizesFile } from "../src/sizer.mjs";
 import { statusRows } from "../src/status.mjs";
 
 const kept = { keep: "in use", question: 3 };
@@ -61,4 +61,105 @@ test("sizePass does nothing while hot, ignores a failed read, and forgets a fold
 	assert.equal(await sizePass({ dir, sizes, unsized: ["/x/a"], keep: () => true, measure }), 0);
 	assert.deepEqual(calls, ["/x/a"]);
 	assert.equal(sizes.size, 0);
+});
+
+test("sizePass sizes the many children of one parent in batches, keyed as the status keys them", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const sizes = new Map();
+	const kids = Array.from({ length: 230 }, (_, i) => `/var/folders/zz/T/k${i}`);
+	const calls = { one: [], batches: [] };
+	const measure = async (p) => { calls.one.push(p); return 7; };
+	const many = async (paths) => { calls.batches.push(paths.length); return paths.map((path) => ({ path, bytes: 4096 })); };
+	assert.equal(await sizePass({ dir, sizes, unsized: [...kids, "/x/lone"], keep: () => true, measure, many }), 231);
+	assert.deepEqual(calls.batches, [100, 100, 30]);
+	assert.deepEqual(calls.one, ["/x/lone"]);
+	assert.equal(sizes.get("/var/folders/zz/T/k3"), 4096);
+});
+
+test("a cut pass keeps its batches and the next pass measures only the folders still unsized", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const sizes = new Map();
+	const kids = Array.from({ length: 250 }, (_, i) => `/t/k${i}`);
+	const seen = [];
+	const many = async (paths) => { seen.push(paths[0]); return paths.map((path) => ({ path, bytes: 1024 })); };
+	let t = 0;
+	// Time runs out after the first batch: 1 of 3 batches is done.
+	const now = () => (t++ < 3 ? 0 : 1e9);
+	assert.equal(await sizePass({ dir, sizes, unsized: kids, keep: () => true, now, many, measure: async () => 0 }), 100);
+	assert.equal(await sizePass({ dir, sizes, unsized: kids.filter((p) => !sizes.has(p)), keep: () => true, many, measure: async () => 0 }), 150);
+	assert.deepEqual(seen, ["/t/k0", "/t/k100", "/t/k200"]);
+	assert.equal(sizes.size, 250);
+});
+
+test("a bulk pass stops while hot and at the time budget", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const kids = Array.from({ length: 30 }, (_, i) => `/t/k${i}`);
+	let asked = 0;
+	const many = async () => { asked++; return []; };
+	assert.equal(await sizePass({ dir, sizes: new Map(), unsized: kids, keep: () => true, hot: () => true, measure: async () => 0, many }), 0);
+	assert.equal(asked, 0);
+	assert.equal(await sizePass({ dir, sizes: new Map(), unsized: kids, keep: () => true, now: (() => { let t = 0; return () => (t += 100); })(), marks: { budgetMs: 50 }, measure: async () => 0, many }), 0);
+	assert.equal(asked, 0);
+});
+
+test("sizeMany sizes each path with one du and keeps the lines of a cut run", async () => {
+	const { sizeMany } = await import("../src/platform/darwin.mjs");
+	let argv = [];
+	const execImpl = async (bin, args) => { argv = args; return { stdout: "8\t/t/f1\n16\t/t/d1\n" }; };
+	const out = await sizeMany(["/t/f1", "/t/d1"], { execImpl, lowPriority: true });
+	assert.ok(argv.includes("-sk") && !argv.includes("-d"), "one total for each path, no listing below it");
+	assert.deepEqual(out.map((o) => o.bytes), [8192, 16384]);
+	const cut = async () => { const e = new Error("cut"); e.stdout = "8\t/t/f1\n"; throw e; };
+	assert.deepEqual((await sizeMany(["/t/f1", "/t/d1"], { execImpl: cut })).map((o) => o.path), ["/t/f1"]);
+});
+
+test("childSizes lists loose files under the parent as well as folders, and keeps the lines of a cut listing", async () => {
+	const { childSizes } = await import("../src/platform/darwin.mjs");
+	let argv = [];
+	const execImpl = async (bin, args) => { argv = args; return { stdout: "8\t/t/f1\n16\t/t/d1\n24\t/t\n" }; };
+	const out = await childSizes("/t", { execImpl, lowPriority: true });
+	assert.ok(argv.includes("-a"), "du must list files at depth 1 too, or loose files are never sized");
+	assert.deepEqual(out.map((o) => o.path), ["/t/f1", "/t/d1", "/t"]);
+	const cut = async () => { const e = new Error("cut"); e.stdout = "8\t/t/f1\n"; throw e; };
+	assert.deepEqual((await childSizes("/t", { execImpl: cut })).map((o) => o.path), ["/t/f1"]);
+});
+
+test("the sizer runs on its own clock with no walk ending, waits while hot, and writes the status after a pass", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const store = new Map();
+	feed(statusRows({ store }), ["/x/a", "/x/b"]);
+	let clock = 0;
+	let hot = true;
+	const asked = [];
+	const written = [];
+	const pass = async ({ sizes, unsized }) => {
+		asked.push(unsized);
+		sizes.set(unsized[0], 100);
+		return 1;
+	};
+	const sizer = createSizer({ dir, store, hot: () => hot, now: () => clock, marks: { budgetMs: 10, gapMs: 100, startMs: 50 }, pass, write: (d) => written.push(d) });
+	hot = false;
+	assert.equal(sizer.tick(), null, "not before the start wait");
+	clock = 50;
+	hot = true;
+	assert.equal(sizer.tick(), null, "not while hot");
+	hot = false;
+	const first = sizer.tick();
+	assert.ok(first, "due once cool");
+	assert.equal(sizer.tick(), null, "one pass at a time");
+	assert.equal(await first, 1);
+	assert.deepEqual(asked, [["/x/a", "/x/b"]]);
+	assert.deepEqual(written, [dir]);
+	assert.equal(sizer.tick(), null, "the quiet time after a pass");
+	feed(statusRows({ store }), ["/x/a", "/x/b"]);
+	clock = 150;
+	await sizer.tick();
+	assert.deepEqual(asked[1], ["/x/b"], "the next pass starts at what has no size yet");
+});
+
+test("the sizer starts no pass when every left-alone folder has a size", () => {
+	const store = new Map();
+	feed(statusRows({ store }), ["/x/a"]);
+	const sizer = createSizer({ dir: "/none", store, sizes: new Map([["/x/a", 1]]), now: () => 1000, marks: { startMs: -1000, gapMs: 1, budgetMs: 1 }, pass: () => assert.fail("no pass") });
+	assert.equal(sizer.tick(), null);
 });

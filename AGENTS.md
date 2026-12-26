@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Swarm Janitor is a Node engine (`src/`, `bin/`) with a Swift probe (`mac/`). A Rust engine is planned in `rust/`.
+Swarm Janitor is a Node engine (`src/`, `bin/`) with a Swift probe (`mac/`). A Rust engine is in `rust/`; the `engine` setting picks which one cleans (README, "The acts").
 
 ## Before you edit `rust/`
 
@@ -30,4 +30,4 @@ The engine runs on macOS only. Linux can build and unit-test the pure parts; a n
 ## Rules
 
 - Public repository: no personal name, email, path or machine detail in code, commits or notes.
-- Every memory or CPU claim carries a measurement or a source link, as in docs/rust.md.
+- Every memory or CPU claim carries a measurement or a source link. The result goes on the ticket as proof, and the pull request text can quote it; it never goes in a file of this repository. docs/rust.md holds limits, rules and design choices only.
