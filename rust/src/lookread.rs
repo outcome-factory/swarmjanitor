@@ -320,12 +320,12 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
     Processes {
         procs: Some(
             table
-                .iter()
+                .into_iter()
                 .map(|p| ProcRef {
                     pid: p.pid,
                     ppid: p.ppid,
                     uid: p.uid,
-                    command: p.command.clone(),
+                    command: p.command,
                     started_ms: p.started_ms,
                 })
                 .collect(),
