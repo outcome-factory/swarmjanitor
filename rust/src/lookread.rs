@@ -309,11 +309,15 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
     }
     // Full command lines of this user's processes: the protected entries and the home folder are matched in them.
     // A command line is read once for each process the reader meets, never again.
-    reader.apply_commands(&mut table, uid, &|pid| {
-        crate::sys::kern_procargs(pid)
-            .as_deref()
-            .and_then(crate::readings::parse_procargs)
+    // One buffer for every process: a block of its own for each (an environment can fill a hundred kilobytes) would
+    // stay in the heap after it was freed.
+    let mut buf = Vec::new();
+    reader.apply_commands(&mut table, uid, &mut |pid| {
+        crate::sys::kern_procargs_into(pid, &mut buf)
+            .then(|| crate::readings::parse_procargs(&buf))
+            .flatten()
     });
+    drop(buf);
     reader.refresh(&table, uid, &read_cwd, &read_open_files);
     reader.ensure_files(&read_open_files);
     let got = reader.gathered();

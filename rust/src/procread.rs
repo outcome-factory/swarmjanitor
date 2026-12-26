@@ -14,7 +14,8 @@
 //! A process of another user is not read (the Node engine's `lsof` run as the user does not see it either).
 
 use crate::types::Process;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// A known process is read again once in this many re-reads. A re-read runs every 60 s, so a known process's working
 /// folder and open files may be up to `ROTATE` minutes old (one hour). A new process is always read at once.
@@ -24,7 +25,7 @@ struct Entry {
     cwd: Option<String>,
     /// Not read yet (`None`), read and unreadable (`Some(None)`) or read (`Some(Some(paths))`). The open files cost
     /// four fifths of a read, so they are read only once a folder question needs them, and kept up after that.
-    files: Option<Option<Vec<String>>>,
+    files: Option<Option<Vec<Rc<str>>>>,
 }
 
 /// What one re-read did, for the log.
@@ -42,6 +43,9 @@ pub struct LookReader {
     /// The full command line of each process of this user, read once when the process is first met.
     commands: HashMap<(i32, i64), Option<String>>,
     count: u64,
+    /// Every open path once: many processes hold the same libraries, so a path is one block that each of them points
+    /// to, not a copy for each.
+    paths: HashSet<Rc<str>>,
 }
 
 impl LookReader {
@@ -53,7 +57,7 @@ impl LookReader {
         &mut self,
         list: &mut [Process],
         uid: u32,
-        line: &dyn Fn(i32) -> Option<String>,
+        line: &mut dyn FnMut(i32) -> Option<String>,
     ) {
         let wanted: std::collections::HashSet<i32> =
             crate::readings::args_wanted(list, &crate::readings::orphan_of(uid))
@@ -106,26 +110,49 @@ impl LookReader {
                     let loaded = known.as_ref().is_some_and(|e| e.files.is_some());
                     Entry {
                         cwd: cwd(p.pid),
-                        files: loaded.then(|| files(p.pid)),
+                        files: loaded.then(|| files(p.pid).map(|f| self.intern(f))),
                     }
                 }
             };
             next.insert(key, entry);
         }
         self.known = next;
+        // A path no process holds any more leaves the pool.
+        self.paths.retain(|p| Rc::strong_count(p) > 1);
         out
     }
 
     /// Reads the open files of each process whose files were not read yet. Gives how many were read.
     pub fn ensure_files(&mut self, files: &dyn Fn(i32) -> Option<Vec<String>>) -> usize {
         let mut n = 0;
-        for ((pid, _), e) in self.known.iter_mut() {
-            if e.files.is_none() {
-                e.files = Some(files(*pid));
-                n += 1;
+        let unread: Vec<(i32, i64)> = self
+            .known
+            .iter()
+            .filter(|(_, e)| e.files.is_none())
+            .map(|(k, _)| *k)
+            .collect();
+        for key in unread {
+            let read = files(key.0).map(|f| self.intern(f));
+            if let Some(e) = self.known.get_mut(&key) {
+                e.files = Some(read);
             }
+            n += 1;
         }
         n
+    }
+
+    /// The paths as shared blocks: one for each distinct path, whoever holds it.
+    fn intern(&mut self, list: Vec<String>) -> Vec<Rc<str>> {
+        list.into_iter()
+            .map(|p| match self.paths.get(p.as_str()) {
+                Some(have) => Rc::clone(have),
+                None => {
+                    let new: Rc<str> = Rc::from(p);
+                    self.paths.insert(Rc::clone(&new));
+                    new
+                }
+            })
+            .collect()
     }
 
     /// What the judge needs from what was read: the working folders, the open files, and whether a process of this user
@@ -146,7 +173,7 @@ impl LookReader {
             match &e.files {
                 None => unread = true,
                 Some(None) => g.unreadable = true,
-                Some(Some(f)) => open.extend(f.iter().map(String::as_str)),
+                Some(Some(f)) => open.extend(f.iter().map(|p| &**p)),
             }
         }
         for (list, out) in [(&mut cwds, &mut g.cwds), (&mut open, &mut g.open_paths)] {
