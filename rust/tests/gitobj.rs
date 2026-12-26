@@ -107,5 +107,9 @@ fn the_remote_branch_names_match_git_loose_then_packed() {
     let a = memo.names(copy.to_str().unwrap());
     assert_eq!(a, memo.names(copy.to_str().unwrap()));
     assert_eq!(sorted(a.unwrap()), want);
+    // A repository with no remote branch is asked again, never held: the memo's size follows the repositories that
+    // have names, not every repository the loop knows.
+    assert_eq!(memo.names(bare.to_str().unwrap()), None);
+    assert_eq!(memo.held(), 1);
     let _ = fs::remove_dir_all(&root);
 }
