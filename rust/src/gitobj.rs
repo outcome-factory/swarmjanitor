@@ -4,8 +4,10 @@
 //! (version 2 index, delta objects) are read; an object this reader cannot read gives `None`, which finds no copy.
 //! Read only, no thread, no `unsafe`, one tree held at a time.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -567,10 +569,13 @@ pub fn remote_top_names(repo: &Path) -> Option<Vec<String>> {
 }
 
 /// `remote_top_names` kept while the files it came from have not changed: the stamp is the times of `packed-refs`, of
-/// `origin/HEAD` and of the ref it names (the pack files only grow, so a ref move shows in one of these).
+/// `origin/HEAD` and of the ref it names (the pack files only grow, so a ref move shows in one of these). Only a
+/// repository that has names is held, and as a hash of its path, a hash of the stamp and the names end to end in one
+/// block: a repository with no remote branch costs the loop nothing between two walks, and one with names costs about
+/// the bytes of its names.
 #[derive(Default)]
 pub struct TopMemo {
-    held: HashMap<String, (u128, Option<Vec<String>>)>,
+    held: HashMap<u64, (u64, Box<[u8]>)>,
 }
 
 fn mtime(p: &Path) -> u128 {
@@ -582,6 +587,11 @@ fn mtime(p: &Path) -> u128 {
 }
 
 impl TopMemo {
+    /// How many repositories are held.
+    pub fn held(&self) -> usize {
+        self.held.len()
+    }
+
     pub fn names(&mut self, repo: &str) -> Option<Vec<String>> {
         let git = Path::new(repo).join(".git");
         let mut stamp = mtime(&git.join("packed-refs"))
@@ -589,13 +599,29 @@ impl TopMemo {
         for r in remote_refs(&git) {
             stamp = stamp.rotate_left(5) ^ mtime(&git.join(&r));
         }
-        if let Some((s, names)) = self.held.get(repo) {
+        let stamp = (stamp ^ (stamp >> 64)) as u64;
+        let mut h = DefaultHasher::new();
+        repo.hash(&mut h);
+        let key = h.finish();
+        if let Some((s, blob)) = self.held.get(&key) {
             if *s == stamp {
-                return names.clone();
+                return Some(
+                    blob.split(|b| *b == 0)
+                        .map(|n| String::from_utf8_lossy(n).into_owned())
+                        .collect(),
+                );
             }
         }
         let names = remote_top_names(Path::new(repo));
-        self.held.insert(repo.to_string(), (stamp, names.clone()));
+        match names.as_deref() {
+            Some(list) if !list.is_empty() => {
+                self.held
+                    .insert(key, (stamp, list.join("\0").into_bytes().into()));
+            }
+            _ => {
+                self.held.remove(&key);
+            }
+        }
         names
     }
 }
