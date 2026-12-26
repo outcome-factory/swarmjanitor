@@ -58,6 +58,8 @@ Limits, as peak physical footprint in MB. The basis of a row marked estimate is 
 | Owner readers: desktop records, transcripts | none yet | The whole-engine bar applies |
 | Git folder reader (`gitobj.rs`, plain-copy finder) | 1.0 | Measured |
 
+**Checked against the 0.15 ms and 5 MB bars (2026-12-26).** Apple silicon Mac, release build of main, 500 made-up sessions, 20 repeat looks. `lookreads transcripts-kept`: 0.010 ms for one repeat look, peak footprint 2.15 MB (`/usr/bin/time -l`), so both bars hold. `lookreads transcripts-events` (stream without kept answers): 0.71 ms a look (14.11 ms for 20), peak footprint 2.21 MB; that path is over the 0.15 ms bar and only the kept path meets it. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` (187 library tests plus the integration files) are clean.
+
 **The gap.** The owner readers do not all fit in the 2.1 MB that is left, so they run one after another and each drops its tables after its pass. The desktop and transcript readers have no share of their own yet; their tickets bring them under the whole-engine bar.
 
 CPU limits:
