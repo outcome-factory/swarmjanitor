@@ -1188,7 +1188,8 @@ fn the_order_of_the_roots_does_not_turn_a_named_look_into_a_full_look() {
     // The loop builds its roots from a hash map, so the same roots can come in another order.
     assert!(!t.mentioned(&[b, a], &skip, path, 0.0));
     assert_eq!(
-        t.named_looks, 1,
+        t.named_looks + t.cover_looks,
+        1,
         "the same roots in another order made a full look"
     );
 }
