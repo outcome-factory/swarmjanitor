@@ -966,3 +966,16 @@ Apple silicon, macOS 26.4, Rust 1.101.0, release build, `swarmjanitor-rs --dir <
 ## Process marks in the loop
 
 The loop runs one owner reader named `process`: every `DESKTOP_PASS_EVERY_S` turns it lists the user's own processes and reads their session marks with `owners::session_marks` (`sysctl KERN_PROCARGS2`; no `ps` starts, so the `no_harm` rule stands). It logs one `owners` line with `reader":"process"`, the count of marked processes and the CPU of the pass. `parse_owners` stays the parser of `ps -E` text and is not called by the loop: the kernel read replaced the `ps` reader once main held it. Not measured on a Mac: the CPU and memory of this pass are still owed. Unit-tested on Linux only. The judge does not use these marks yet.
+
+- **Look reads on a Mac, peak memory and CPU (2026-12-26).** Apple M5, macOS 26.4, release build, `lookreads <part>` read with `/usr/bin/time -l` ("peak memory footprint"), three runs each; CPU is the `cpu_ms` the tool prints (user plus system, whole process including start). Empty process (`floor`): 1.57 MB, 2.9 to 4.3 ms.
+
+  | Read | Run | Peak footprint | CPU (3 runs) |
+  |---|---|---|---|
+  | Process list, orphans only (libproc, 296 built) | `procs orphan 20` | 2.20 to 2.21 MB | 3.6 to 3.7 ms for 20 passes |
+  | Working folders and open files (libproc `proc_pidinfo`, 362 cwds, 3,962 open paths) | `files 20` | 4.47 to 4.59 MB | 14.7 to 15.3 ms for 20 passes (about 0.7 ms a pass) |
+  | File-flag scan, made-up tree of 300 files in 30 folders (none flagged) | `flags <tree> 20` | 1.80 to 1.82 MB | 0.58 to 0.59 ms a scan |
+  | File-flag scan, this repository tree (none flagged) | `flags <tree> 5` | 1.82 to 1.90 MB | 0.74 to 0.79 ms a scan |
+  | Rules read (owner command, `sh` answering yes) | `command 50` | 2.08 to 2.16 MB | 14.2 to 15.7 ms for 50 asks (about 0.3 ms an ask) |
+  | Board read, 500 runs | `board 500 100` | 2.05 to 2.06 MB | 31.8 to 34.0 ms for 100 asks (about 0.3 ms an ask) |
+
+  Reading: every read stays under the 5 MB bar; the libproc file read is the largest at 4.6 MB, 3 MB over the empty process. Not measured: a tree with flagged files (the scan found none, so the cost of reporting a hit is not shown), and a real board file. The `flags` tree here holds 300 empty files, so a large tree costs more. Built and checked on the Mac: `cargo test --locked --test judge_folder` 17 passed, `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` clean (build used `CARGO_TARGET_DIR=/tmp/tgt`; the default target path holds a percent sign that the linker step could not write to).
