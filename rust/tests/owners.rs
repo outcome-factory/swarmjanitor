@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use swarmjanitor::json::{parse, Json};
-use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
+use swarmjanitor::owners::board::{file_stamp, ticket_of_folder, Board, BoardOwner};
 use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
@@ -540,6 +540,22 @@ fn a_board_is_read_from_its_records_file() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_records_file_stamp_moves_only_when_the_file_is_written() {
+    let dir = temp("stamp");
+    let db = dir.join("board.db");
+    let path = db.to_str().unwrap();
+    assert_eq!(file_stamp(path), None);
+    make_db(&db, "create table runs(id text, state text);");
+    let first = file_stamp(path).expect("a written file has a stamp");
+    assert_eq!(file_stamp(path).as_deref(), Some(first.as_str()));
+    make_db(&db, "insert into runs values('OSS-1#1','done');");
+    let second = file_stamp(path).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(file_stamp(path).as_deref(), Some(second.as_str()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn named_commands(commands: &[&[&str]]) -> swarmjanitor::owners::NamedOwners {
     let settings = swarmjanitor::settings::OwnerSettings {
         owner_commands: commands
@@ -726,6 +742,28 @@ fn a_look_answers_only_the_sessions_the_stream_named_and_keeps_the_other_answers
 }
 
 #[test]
+fn a_kept_answer_is_given_back_only_for_the_same_session_and_the_same_folders() {
+    let dir = temp("keptkey");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    t.expect_sessions(4);
+    let ab = ["/a".to_string(), "/b".to_string()];
+    let ba = ["/b".to_string(), "/a".to_string()];
+    let joined = ["/a/b".to_string()];
+    let _ = t.short_scratches_of("s1", &ab);
+    let _ = t.short_scratches_of("s1", &ab);
+    assert_eq!(t.answers_kept, 1, "same session, same folders: kept");
+    let _ = t.short_scratches_of("s1", &ba);
+    let _ = t.short_scratches_of("s1", &joined);
+    let _ = t.short_scratches_of("s2", &joined);
+    assert_eq!(t.answers_kept, 1, "another order, split or session: asked");
+}
+
+#[test]
 fn a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named() {
     let dir = temp("derivedkept");
     let hist = dir.join("history");
@@ -760,6 +798,39 @@ fn a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named() {
         f.derived::<Vec<u8>>("k", 1).is_none(),
         "no file level stream: nothing kept"
     );
+}
+
+#[test]
+fn a_kept_result_is_grown_by_asking_only_the_sessions_named_since() {
+    let dir = temp("derivedgrown");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "nothing kept");
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    let (value, named) = t.take_derived::<Vec<u8>>("k", 1).expect("kept");
+    assert_eq!(*value, vec![1u8]);
+    assert!(named.is_empty(), "no session named");
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "taken out");
+    t.keep_derived("k", 1, value);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "named: not whole");
+    assert!(
+        t.take_derived::<Vec<u8>>("k", 2).is_none(),
+        "another session list"
+    );
+    let (value, named) = t.take_derived::<Vec<u8>>("k", 1).expect("grown");
+    assert_eq!(named, ["s1".to_string()].into_iter().collect());
+    t.keep_derived("k", 1, value);
+    let (_, named) = t.take_derived::<Vec<u8>>("k", 1).expect("kept again");
+    assert!(named.is_empty(), "named sessions are asked once");
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![2u8]));
+    t.events_lost();
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "events lost");
 }
 
 #[test]
@@ -1100,6 +1171,29 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
 }
 
 #[test]
+fn the_order_of_the_roots_does_not_turn_a_named_look_into_a_full_look() {
+    let dir = temp("rootorder");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let a = ("/work/one".to_string(), 1usize);
+    let b = ("/work/two".to_string(), 1usize);
+    let skip = |_: &str| false;
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.limit_misses(std::time::Duration::ZERO);
+    let path = "/work/one/zeta";
+    assert!(!t.mentioned(&[a.clone(), b.clone()], &skip, path, 0.0));
+    t.end_look();
+    // The loop builds its roots from a hash map, so the same roots can come in another order.
+    assert!(!t.mentioned(&[b, a], &skip, path, 0.0));
+    assert_eq!(
+        t.named_looks, 1,
+        "the same roots in another order made a full look"
+    );
+}
+
+#[test]
 fn a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows() {
     let runs: Vec<(String, String)> = (0..20_000)
         .map(|i| {
@@ -1249,4 +1343,158 @@ fn a_full_miss_after_its_gap_reads_a_named_file_once_for_all_the_paths_it_asks()
         1,
         "each path read the named transcript again"
     );
+}
+
+#[test]
+fn a_kept_answer_is_shared_not_copied_until_the_stream_names_the_session() {
+    let dir = temp("sharedanswer");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    let first = t.short_scratches_shared("s1", &[]);
+    let again = t.short_scratches_shared("s1", &[]);
+    assert!(
+        std::rc::Rc::ptr_eq(&first, &again),
+        "the same answer, no copy"
+    );
+    assert_eq!(t.answers_kept, 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    let named = t.short_scratches_shared("s1", &[]);
+    assert!(!std::rc::Rc::ptr_eq(&first, &named), "named: read again");
+    assert_eq!(t.short_scratches_of("s1", &[]), *named);
+}
+
+fn record_text(cwd: &str, id: &str, archived: bool) -> String {
+    format!("{{\"cwd\":\"{cwd}\",\"sessionId\":\"{id}\",\"isArchived\":{archived}}}\n")
+}
+
+fn desk(sessions: &Path, cache: &mut DesktopCache, t: &Rc<RefCell<Transcripts>>) -> DesktopOwner {
+    DesktopOwner::new(sessions.to_str().unwrap(), None, cache, t.clone()).unwrap()
+}
+
+fn asked(d: &mut DesktopOwner, path: &str) -> Answer {
+    d.ask(&Item {
+        path: path.into(),
+        ..Item::default()
+    })
+}
+
+#[test]
+fn desktop_records_in_step_with_the_stream_cost_no_walk_and_follow_the_named_files() {
+    let dir = fs::canonicalize(temp("deskevents")).unwrap();
+    let sessions = dir.join("sessions");
+    let acct = sessions.join("acct");
+    fs::create_dir_all(&acct).unwrap();
+    let rec = |n: &str| acct.join(format!("{n}.json"));
+    fs::write(rec("local_1"), record_text("/work/a", "local_1", false)).unwrap();
+    fs::write(rec("local_2"), record_text("/work/b", "local_2", true)).unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
+    let mut cache = DesktopCache::default();
+    cache.attach_events(vec![sessions.to_str().unwrap().to_string()]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 0, "the first look is a full one");
+    assert_eq!(
+        asked(&mut d, "/work/a"),
+        Answer::no("an unarchived app session names it")
+    );
+    assert_eq!(asked(&mut d, "/work/b"), Answer::yes());
+
+    // A quiet look touches no folder: a record changed with no event is not seen, and nothing is read.
+    fs::write(rec("local_2"), record_text("/work/b", "local_2", false)).unwrap();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 1);
+    assert_eq!(asked(&mut d, "/work/b"), Answer::yes());
+
+    // The stream names it: the record is read again, and only it.
+    cache.note_dirty_files(&[rec("local_2").to_str().unwrap().to_string()]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 1);
+    assert_eq!(
+        asked(&mut d, "/work/b"),
+        Answer::no("an unarchived app session names it")
+    );
+
+    // A new record is found by its name, and a removed one is gone (one is not several, so the reader still answers).
+    fs::write(rec("local_3"), record_text("/work/c", "local_3", true)).unwrap();
+    fs::remove_file(rec("local_1")).unwrap();
+    cache.note_dirty_files(&[
+        rec("local_3").to_str().unwrap().to_string(),
+        rec("local_1").to_str().unwrap().to_string(),
+    ]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(asked(&mut d, "/work/c"), Answer::yes());
+    assert_eq!(asked(&mut d, "/work/a"), Answer::NotMine);
+
+    // Lost events: the next look walks again and finds a change that was never named.
+    fs::write(rec("local_3"), record_text("/work/c", "local_3", false)).unwrap();
+    cache.events_lost();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(
+        asked(&mut d, "/work/c"),
+        Answer::no("an unarchived app session names it")
+    );
+    let _ = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 2, "back in step after the full look");
+}
+
+#[test]
+fn desktop_records_outside_the_watched_folders_are_walked_on_every_look() {
+    let dir = fs::canonicalize(temp("deskunwatched")).unwrap();
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(sessions.join("acct")).unwrap();
+    fs::write(
+        sessions.join("acct/local_1.json"),
+        record_text("/work/a", "local_1", true),
+    )
+    .unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
+    let mut cache = DesktopCache::default();
+    cache.attach_events(vec![dir.join("elsewhere").to_str().unwrap().to_string()]);
+    let _ = desk(&sessions, &mut cache, &t);
+    fs::write(
+        sessions.join("acct/local_1.json"),
+        record_text("/work/a", "local_1", false),
+    )
+    .unwrap();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 0);
+    assert_eq!(
+        asked(&mut d, "/work/a"),
+        Answer::no("an unarchived app session names it")
+    );
+}
+
+#[test]
+fn the_board_reader_opens_the_file_with_a_small_page_cache_and_no_memory_map() {
+    let dir = temp("sqlite-small");
+    let db = dir.join("board.db");
+    make_db(
+        &db,
+        "create table runs(id text, state text); insert into runs values('a','done');",
+    );
+    let ask = |sql: &str| {
+        let mut got = Vec::new();
+        let read =
+            swarmjanitor::sys::sqlite::for_each_pair(db.to_str().unwrap(), sql, &mut |v, _| {
+                got.push(v.to_string())
+            });
+        read.map(|()| got)
+    };
+    let (cache, map) = match ask("PRAGMA cache_size") {
+        Err(e) if e == "no sqlite library" => return,
+        other => (other.unwrap(), ask("PRAGMA mmap_size").unwrap()),
+    };
+    // The default cache is -2000 (2000 KiB); the default map size is not 0 on every build.
+    assert_eq!(cache, ["-64"]);
+    assert_eq!(map, ["0"]);
 }
