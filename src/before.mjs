@@ -35,7 +35,9 @@ export function readLog(path) {
 		for (const line of text.split("\n")) {
 			if (!line.trim()) continue;
 			try {
-				out.push(JSON.parse(line));
+				const v = JSON.parse(line);
+				// A cut-off write can leave `null` or a bare number: only an object is a log line.
+				if (v !== null && typeof v === "object" && !Array.isArray(v)) out.push(v);
 			} catch {}
 		}
 	}
@@ -73,7 +75,7 @@ export function coveredHoursOf(lines, { from, to }, timeOf = timeOfLine, spells 
 	return hours.size;
 }
 /** Whether a log reaches into the window [from, to): at least one of its lines is inside it, so a gap in the log is not coverage. */
-export const covers = (lines, win, timeOf = timeOfLine) => coveredHoursOf(lines, win, timeOf) > 0;
+export const covers = (lines, win, timeOf = timeOfLine, spells = []) => coveredHoursOf(lines, win, timeOf, spells) > 0;
 /** Days (one decimal) for a count of covered hours. */
 export const coveredDaysOf = (hours) => Math.round((hours / 24) * 10) / 10;
 /** "3 of 7 days", or hours when the log covers under a day: the one wording of both reports. */
@@ -91,7 +93,7 @@ export function span(lines, timeOf = timeOfLine) {
  * A new life (its `start` line, or its first verdict, `initial`) ends an open spell at the last line before it, so its length is a lower
  * bound; a spell still open at the end of the log ends at its last line.
  */
-export function hotSpells(lines) {
+function hotSpells(lines) {
 	const spells = [];
 	let cur = null;
 	let lastAt = null;

@@ -40,14 +40,14 @@ const outPart = (p) => ({ memMb: round(p.memMb, MB_DECIMALS), cpuMs: round(p.cpu
 
 /**
  * The two log lines of an hour. `compare` has the form the proofs read:
- * `{ at, compare: { differs, rustActs, node: { memMb, cpuMs }, rust: { memMb, cpuMs } } }`; `compareParts` counts each
+ * `{ at, compare: { differs, rustActs, node: { memMb, cpuMs }, rust: { memMb, cpuMs }, diffs } }`, `diffs` being each verdict that differs ({ item, node: { verdict, reason }, rust: { verdict, reason } }); `compareParts` counts each
  * engine's own process and the programs it started apart, with the empty program's footprint (`floorMb`).
  */
-export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb = null }) {
+export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb = null, diffs = [] }) {
 	const n = engineHour(node);
 	const r = engineHour(rust);
 	return {
-		compare: { at, compare: { differs, rustActs, node: out(n), rust: out(r) } },
+		compare: { at, compare: { differs, rustActs, node: out(n), rust: out(r), diffs } },
 		parts: {
 			at,
 			compareParts: {
@@ -66,6 +66,9 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 	// The preview's counts run from its start: the hour takes the change since the last line.
 	let counts = null;
 	let base = null;
+	// The differing verdicts the preview lists, from its start, and how many the last line already gave.
+	let list = [];
+	let listed = 0;
 	return {
 		sample(engine, s, c) {
 			(engine === "rust" ? rust : node).push(s);
@@ -73,13 +76,22 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 				counts = { acts: num(c.acts), differs: num(c.differs) };
 				// The first reading ever seen is the start of the count; a preview restarted counts from zero again.
 				base ??= counts;
-				if (counts.acts < base.acts || counts.differs < base.differs) base = { acts: 0, differs: 0 };
+				if (counts.acts < base.acts || counts.differs < base.differs) {
+					base = { acts: 0, differs: 0 };
+					listed = 0;
+				}
+				list = Array.isArray(c.diffs) ? c.diffs : [];
 			}
 		},
 		line({ differs, rustActs, floorMb = null } = {}) {
-			const d = differs ?? Math.max(0, (counts?.differs ?? 0) - (base?.differs ?? 0));
-			const a = rustActs ?? Math.max(0, (counts?.acts ?? 0) - (base?.acts ?? 0));
-			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb });
+			// No report read in the hour means nothing was compared: `differs` is null then, never a 0 that reads as agreement.
+			const read = rust.length > 0;
+			const d = differs ?? (read ? Math.max(0, (counts?.differs ?? 0) - (base?.differs ?? 0)) : null);
+			const a = rustActs ?? (read ? Math.max(0, (counts?.acts ?? 0) - (base?.acts ?? 0)) : null);
+			// Each difference: the item, and each engine's verdict and reason; only the strings are kept.
+			const diffs = list.slice(listed).map((x) => ({ item: String(x?.item), node: { verdict: String(x?.node?.verdict), reason: String(x?.node?.reason) }, rust: { verdict: String(x?.rust?.verdict), reason: String(x?.rust?.reason) } }));
+			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb, diffs });
+			listed = list.length;
 			if (counts) base = counts;
 			node = [];
 			rust = [];
@@ -91,23 +103,27 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 const REPORT = "rust-report.json";
 
 /**
- * The Rust preview's last report, `rust-report.json` in the settings folder: the flat object `rust/src/report.rs`
- * writes (`docs/rust.md`, "The report file"), the one format. Fields read: `peakFootprintBytes` (physical footprint,
- * highest value so far), `cpuMs`, `programsStarted`, and `acts` and `differs` (counted from the preview's start).
- * Null when it is absent, unreadable or not that object.
+ * The Rust preview's last report, `rust-report.json` in the settings folder: `{ own, programs, acts, differs }` with
+ * memory as physical footprint in MB, CPU in ms, and `acts` (what the preview would have done) and `differs` (its
+ * verdicts that differ from the Node engine's) counted from its start. Null when it is absent or unreadable.
  */
 export function readRustReport(dir) {
 	try {
 		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
-		return r && typeof r === "object" && Number.isFinite(r.peakFootprintBytes) && Number.isFinite(r.cpuMs) ? r : null;
+		if (!r || typeof r !== "object") return null;
+		if (r.own && r.programs) return r;
+		// A report of an older binary (before `own` and `programs`) holds the footprint and CPU time at the top: the
+		// preview that has not been rebuilt yet still counts, and the program count it kept stays.
+		if (!Number.isFinite(r.peakFootprintBytes) || !Number.isFinite(r.cpuMs)) return null;
+		return { ...r, own: { mb: r.peakFootprintBytes / 1_048_576, cpuMs: r.cpuMs }, programs: { mb: 0, cpuMs: 0, started: num(r.programsStarted) } };
 	} catch {
 		return null;
 	}
 }
 
-/** The report as a sample in the form `engineHour` takes: the preview's process is `own`; it starts no program. */
+/** The report as a sample in the form `engineHour` takes. */
 export function rustSample(r) {
-	return { own: { mb: num(r.peakFootprintBytes) / 1048576, cpuMs: num(r.cpuMs) }, programs: { mb: 0, cpuMs: 0, started: num(r.programsStarted) } };
+	return { own: { mb: num(r.own?.mb), cpuMs: num(r.own?.cpuMs) }, programs: { mb: num(r.programs?.mb), cpuMs: num(r.programs?.cpuMs), started: num(r.programs?.started) } };
 }
 
 /**
