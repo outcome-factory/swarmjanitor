@@ -64,7 +64,10 @@ fn processes_that_end_during_the_read_do_not_set_unreadable() {
         t.join().unwrap();
     }
     if quiet == 0 {
-        assert_eq!(busy, 0, "{busy} of 200 reads set unreadable_may_be_in while processes ended");
+        assert_eq!(
+            busy, 0,
+            "{busy} of 200 reads set unreadable_may_be_in while processes ended"
+        );
     } else {
         assert_eq!(quiet, 30, "the flag came and went with no process ending");
         assert_eq!(busy, 200, "the flag cleared or came and went under churn");
