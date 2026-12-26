@@ -6,9 +6,9 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{self, parse, Json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 /// The format `cache.mjs` writes.
@@ -59,6 +59,38 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
 }
 
+/// Reads a file a line at a time into one buffer that is kept from line to line, so each line does not allocate and grow
+/// a string of its own (a line holds `CHUNK` verdicts, about 80 KB, and the freed strings of earlier lines would stay in
+/// the heap). Ends as `BufRead::lines` does: a `\n` or `\r\n` is taken off.
+struct LineBuf<R: BufRead> {
+    from: R,
+    buf: String,
+}
+
+impl<R: BufRead> LineBuf<R> {
+    fn new(from: R) -> LineBuf<R> {
+        LineBuf {
+            from,
+            buf: String::new(),
+        }
+    }
+
+    /// The next line; `Ok(None)` at the end of the file.
+    fn next_line(&mut self) -> std::io::Result<Option<&str>> {
+        self.buf.clear();
+        if self.from.read_line(&mut self.buf)? == 0 {
+            return Ok(None);
+        }
+        if self.buf.ends_with('\n') {
+            self.buf.pop();
+            if self.buf.ends_with('\r') {
+                self.buf.pop();
+            }
+        }
+        Ok(Some(&self.buf))
+    }
+}
+
 /// How many verdicts `each_chunk` hands over at once.
 pub const BATCH: usize = 100;
 
@@ -68,25 +100,20 @@ pub const BATCH: usize = 100;
 /// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
 /// about the rest again.
 pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
-    let mut r = BufReader::new(File::open(file).ok()?);
-    // The first line may hold 90,000 look keeps: it is checked for its format and skipped, never parsed.
-    let buf = r.fill_buf().ok()?;
-    let format = buf.starts_with(b"{\"format\":4,") || buf.starts_with(b"{\"format\":4}");
-    if !format {
+    let mut lines = LineBuf::new(BufReader::new(File::open(file).ok()?));
+    let head = parse(lines.next_line().ok()??)?;
+    if head.get("format")?.as_f64()? != FORMAT {
         return None;
     }
-    skip_line(&mut r)?;
-    for line in r.lines() {
+    while let Ok(Some(l)) = lines.next_line() {
         let mut out = Verdicts::default();
-        let whole = line.ok().and_then(|l| {
-            json::each_pair(&l, &mut |dir, name, _, v| {
-                if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(dir, name), hit);
-                }
-                if out.len() >= BATCH {
-                    each(std::mem::take(&mut out));
-                }
-            })
+        let whole = json::each_pair(l, &mut |dir, name, _, v| {
+            if let Some(hit) = hit_of(&v) {
+                out.put(&joined(dir, name), hit);
+            }
+            if out.len() >= BATCH {
+                each(std::mem::take(&mut out));
+            }
         });
         if whole.is_none() {
             return Some(());
@@ -96,134 +123,6 @@ pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
         }
     }
     Some(())
-}
-
-/// The first line of Node's file starts with the format, as `cache.mjs` writes it.
-const HEAD_START: &[u8] = b"{\"format\":4,";
-
-/// The look keeps numbered in `wanted`, read from the first line. The line holds every keep (90,000 of them make a
-/// line of several MB), so it is read through a byte buffer and each wanted keep is parsed alone: no string or tree of
-/// the whole line is held. A file whose first line does not start as Node writes it is read the whole way.
-pub fn read_keeps_for(file: &Path, wanted: &HashSet<u32>) -> Option<HashMap<u32, LookKeep>> {
-    if wanted.is_empty() {
-        return Some(HashMap::new());
-    }
-    let mut start = [0u8; 12];
-    let plain = File::open(file)
-        .ok()
-        .is_some_and(|mut f| f.read_exact(&mut start).is_ok() && start == HEAD_START);
-    if !plain {
-        let whole = read_head(file)?.keeps();
-        return Some(
-            wanted
-                .iter()
-                .filter_map(|n| Some((*n, whole.get(*n as usize)?.clone()?)))
-                .collect(),
-        );
-    }
-    scan_keeps(file, wanted)
-}
-
-/// Streams the `keeps` array of the first line and parses the entries numbered in `wanted` (an entry that is not
-/// whole is left out, as `Cache::keeps` gives it `None`). One entry's text is held at a time.
-fn scan_keeps(file: &Path, wanted: &HashSet<u32>) -> Option<HashMap<u32, LookKeep>> {
-    let mut out = HashMap::new();
-    let mut r = BufReader::new(File::open(file).ok()?);
-    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
-    let (mut key, mut cur) = (Vec::<u8>::new(), Vec::<u8>::new());
-    let (mut in_keeps, mut index, mut entry) = (false, 0u32, Vec::<u8>::new());
-    loop {
-        let buf = r.fill_buf().ok()?;
-        if buf.is_empty() {
-            return None;
-        }
-        let n = buf.len();
-        for &b in buf {
-            if b == b'\n' && !in_str {
-                return Some(out);
-            }
-            if in_keeps && depth >= 2 {
-                entry.push(b);
-            }
-            if in_str {
-                if esc {
-                    esc = false;
-                } else if b == b'\\' {
-                    esc = true;
-                } else if b == b'"' {
-                    in_str = false;
-                    if depth == 1 {
-                        key = std::mem::take(&mut cur);
-                    }
-                } else if depth == 1 {
-                    cur.push(b);
-                }
-                continue;
-            }
-            match b {
-                b'"' => {
-                    in_str = true;
-                    cur.clear();
-                }
-                b'{' | b'[' => {
-                    depth += 1;
-                    if depth == 2 && b == b'[' && key == b"keeps" {
-                        in_keeps = true;
-                    } else if in_keeps && depth == 3 {
-                        entry.clear();
-                        entry.push(b);
-                    }
-                }
-                b'}' | b']' => {
-                    depth = depth.saturating_sub(1);
-                    if in_keeps && depth == 2 {
-                        if wanted.contains(&index) {
-                            if let Some(k) = std::str::from_utf8(&entry).ok().and_then(parse) {
-                                if let Some(k) = keep_of(&k) {
-                                    out.insert(index, k);
-                                }
-                            }
-                        }
-                        index += 1;
-                        entry.clear();
-                    } else if in_keeps && depth == 1 {
-                        return Some(out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        r.consume(n);
-    }
-}
-
-fn keep_of(k: &Json) -> Option<LookKeep> {
-    Some(LookKeep {
-        look: k.get("look")?.as_str()?.to_string(),
-        rule: k.get("rule").and_then(Json::as_str).map(String::from),
-        verdict: k.get("verdict")?.render(),
-        low: k.get("low").and_then(Json::as_bool).unwrap_or(false),
-    })
-}
-
-/// Reads past the end of the current line, holding none of it.
-fn skip_line<R: BufRead>(r: &mut R) -> Option<()> {
-    loop {
-        let buf = r.fill_buf().ok()?;
-        if buf.is_empty() {
-            return Some(());
-        }
-        match buf.iter().position(|&b| b == b'\n') {
-            Some(i) => {
-                r.consume(i + 1);
-                return Some(());
-            }
-            None => {
-                let n = buf.len();
-                r.consume(n);
-            }
-        }
-    }
 }
 
 /// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
@@ -255,24 +154,38 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
-    read_cache_with(file, Some(None))
+    read_cache_with(file, Some(None), None)
 }
 
 /// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
 /// the verdict lines (the bulk of a large file) are never read.
 pub fn read_head(file: &Path) -> Option<Cache> {
-    read_cache_with(file, None)
+    read_cache_with(file, None, None)
 }
 
 /// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
 /// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
 /// whole.
 pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
-    read_cache_with(file, Some(Some(dirs)))
+    read_cache_with(file, Some(Some(dirs)), None)
+}
+
+/// The verdicts of the cache file at `file` for the paths in `found` only: a verdict of any other path is dropped as
+/// its line is read, so a cache of 90,000 verdicts never sits in memory whole.
+pub fn read_verdicts_of(file: &Path, found: &HashSet<String>) -> Option<Verdicts> {
+    let mut dirs: Vec<String> = found.iter().map(|p| split(p).0.to_string()).collect();
+    dirs.sort();
+    dirs.dedup();
+    read_cache_with(file, Some(Some(&dirs)), Some(found)).map(|c| c.verdicts)
 }
 
 /// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
-fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache> {
+/// `paths`, when given, keeps only the verdicts of those paths.
+fn read_cache_with(
+    file: &Path,
+    want: Option<Option<&[String]>>,
+    paths: Option<&HashSet<String>>,
+) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -318,8 +231,12 @@ fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache
                 return None;
             };
             for (name, v) in names {
+                let path = joined(&dir, &name);
+                if paths.is_some_and(|p| !p.contains(&path)) {
+                    continue;
+                }
                 if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(&dir, &name), hit);
+                    out.put(&path, hit);
                 }
             }
         }
@@ -515,13 +432,13 @@ pub fn rewrite_keeping_with(
     keep: impl Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
-    let mut r = BufReader::new(File::open(file).ok()?);
-    let buf = r.fill_buf().ok()?;
-    if !(buf.starts_with(b"{\"format\":4,") || buf.starts_with(b"{\"format\":4}")) {
+    let mut lines = LineBuf::new(BufReader::new(File::open(file).ok()?));
+    let head_line = lines.next_line().ok()??.to_string();
+    if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, r, &keep, added);
+    let done = write_kept(&tmp, &head_line, lines, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -533,7 +450,8 @@ pub fn rewrite_keeping_with(
 
 fn write_kept(
     tmp: &Path,
-    mut src: BufReader<File>,
+    head_line: &str,
+    mut lines: LineBuf<impl BufRead>,
     keep: &dyn Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
@@ -547,86 +465,122 @@ fn write_kept(
             .open(tmp)
             .ok()?,
     );
-    // The first line may hold 90,000 look keeps: it is copied as it stands, a buffer at a time, never held or parsed.
-    loop {
-        let buf = src.fill_buf().ok()?;
-        if buf.is_empty() {
-            break;
-        }
-        match buf.iter().position(|&b| b == b'\n') {
-            Some(i) => {
-                out.write_all(&buf[..i]).ok()?;
-                src.consume(i + 1);
-                break;
+    out.write_all(head_line.as_bytes()).ok()?;
+    let mut line = Line::default();
+    let (mut kept, mut dropped) = (0usize, 0usize);
+    while let Some(text) = lines.next_line().ok()? {
+        // Each verdict is read, tested and written on its own, so no tree of the line and no list of the output
+        // chunk is built: one line of text, one output chunk of text and one verdict are in memory.
+        let mut failed = false;
+        json::each_pair(text, &mut |dir, name, _, v| {
+            if failed {
+                return;
             }
-            None => {
-                out.write_all(buf).ok()?;
-                let n = buf.len();
-                src.consume(n);
+            let whole = joined(dir, name);
+            if added.contains(&whole) {
+                // Replaced by the verdict this walk judged.
+                return;
             }
-        }
-    }
-    let lines = src.lines();
-    let mut part: Vec<(String, Vec<(String, Json)>)> = Vec::new();
-    let (mut n, mut kept, mut dropped) = (0usize, 0usize, 0usize);
-    let mut flush = |part: &mut Vec<(String, Vec<(String, Json)>)>, n: &mut usize| -> Option<()> {
-        if *n > 0 {
-            let obj = Json::Obj(
-                part.drain(..)
-                    .map(|(d, names)| (d, Json::Obj(names)))
-                    .collect(),
-            );
-            let mut text = String::from("\n");
-            obj.write(&mut text);
-            out.write_all(text.as_bytes()).ok()?;
-        }
-        *n = 0;
-        Some(())
-    };
-    for line in lines {
-        let Json::Obj(dirs) = parse(&line.ok()?)? else {
+            if !keep(&whole) {
+                dropped += 1;
+                return;
+            }
+            line.add(dir, name, &v.render());
+            kept += 1;
+            failed = line.full() && line.flush(&mut out).is_none();
+        })?;
+        if failed {
             return None;
-        };
-        for (dir, names) in dirs {
-            let Json::Obj(names) = names else {
-                return None;
-            };
-            for (name, v) in names {
-                let whole = joined(&dir, &name);
-                if added.contains(&whole) {
-                    // Replaced by the verdict this walk judged.
-                    continue;
-                }
-                if !keep(&whole) {
-                    dropped += 1;
-                    continue;
-                }
-                match part.last_mut() {
-                    Some((d, ns)) if *d == dir => ns.push((name, v)),
-                    _ => part.push((dir.clone(), vec![(name, v)])),
-                }
-                kept += 1;
-                n += 1;
-                if n == CHUNK {
-                    flush(&mut part, &mut n)?;
-                }
-            }
         }
     }
     for (path, hit) in added.iter() {
         let (dir, name) = split(path);
-        let entry = (name.to_string(), json_of(hit));
-        match part.last_mut() {
-            Some((d, ns)) if d.as_str() == dir => ns.push(entry),
-            _ => part.push((dir.to_string(), vec![entry])),
-        }
+        line.add(dir, name, &json_of(hit).render());
         kept += 1;
-        n += 1;
-        if n == CHUNK {
-            flush(&mut part, &mut n)?;
+        if line.full() {
+            line.flush(&mut out)?;
         }
     }
-    flush(&mut part, &mut n)?;
+    line.flush(&mut out)?;
     out.flush().ok()?;
     Some(Rewrite { kept, dropped })
+}
+
+/// One output line of the cache as text: up to `CHUNK` verdicts, `{"dir":{"name":verdict,...},...}`, a folder that
+/// follows its own kept as one object.
+#[derive(Default)]
+struct Line {
+    text: String,
+    dir: Option<String>,
+    n: usize,
+}
+
+impl Line {
+    fn add(&mut self, dir: &str, name: &str, verdict: &str) {
+        if self.dir.as_deref() == Some(dir) {
+            self.text.push(',');
+        } else {
+            self.text
+                .push_str(if self.dir.is_some() { "}," } else { "{" });
+            Json::Str(dir.to_string()).write(&mut self.text);
+            self.text.push_str(":{");
+            self.dir = Some(dir.to_string());
+        }
+        Json::Str(name.to_string()).write(&mut self.text);
+        self.text.push(':');
+        self.text.push_str(verdict);
+        self.n += 1;
+    }
+
+    fn full(&self) -> bool {
+        self.n >= CHUNK
+    }
+
+    /// Writes the line (after a line break) and starts the next; `None` when the write failed.
+    fn flush(&mut self, out: &mut impl Write) -> Option<()> {
+        if self.n > 0 {
+            self.text.push_str("}}");
+            out.write_all(b"\n").ok()?;
+            out.write_all(self.text.as_bytes()).ok()?;
+        }
+        self.text.clear();
+        self.dir = None;
+        self.n = 0;
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_buffer_holds_each_line_in_turn_and_takes_the_line_break_off() {
+        let text = "{\"format\":4}\r\n{\"a\":{}}\nlast";
+        let mut lines = LineBuf::new(std::io::Cursor::new(text));
+        assert_eq!(lines.next_line().unwrap(), Some("{\"format\":4}"));
+        let (ptr, cap) = (lines.buf.as_ptr(), lines.buf.capacity());
+        assert_eq!(lines.next_line().unwrap(), Some("{\"a\":{}}"));
+        assert_eq!(lines.next_line().unwrap(), Some("last"));
+        assert_eq!(lines.next_line().unwrap(), None);
+        assert_eq!((lines.buf.as_ptr(), lines.buf.capacity()), (ptr, cap));
+    }
+
+    #[test]
+    fn an_output_line_is_the_compact_text_of_its_folders() {
+        let mut line = Line::default();
+        line.add("/r", "a", "1");
+        line.add("/r", "b", "[2,3]");
+        line.add("/s", "c\"", "{\"k\":\"v\"}");
+        assert!(!line.full());
+        let mut out = Vec::new();
+        line.flush(&mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\n{\"/r\":{\"a\":1,\"b\":[2,3]},\"/s\":{\"c\\\"\":{\"k\":\"v\"}}}"
+        );
+        let mut again = Vec::new();
+        line.flush(&mut again).unwrap();
+        assert!(again.is_empty());
+    }
 }
