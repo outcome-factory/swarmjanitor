@@ -41,7 +41,7 @@ function saveSizes(dir, sizes) {
  * One sizing pass: measures some of `unsized` (paths), adds them to `sizes` and saves. `keep(path)` tells which known
  * sizes are still wanted. Gives how many it measured.
  */
-export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, now = Date.now, marks = SIZER_MARKS, measure = (p, o) => platform.duBytes(p, { lowPriority: true, ...o }), many = platform.sizeMany }) {
+export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, now = Date.now, marks = SIZER_MARKS, many = platform.sizeMany, measure = async (p, o) => (await many([p], { lowPriority: true, ...o })).find((r) => r.path === p)?.bytes }) {
 	let dropped = false;
 	for (const p of [...sizes.keys()]) if (!keep(p)) dropped = sizes.delete(p) || dropped;
 	let measured = 0;
@@ -66,7 +66,7 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 			for (let i = 0; i < list.length; i += BULK_BATCH) {
 				if (hot() || ac.signal.aborted || now() >= stop) break;
 				for (const { path, bytes } of await many(list.slice(i, i + BULK_BATCH), { lowPriority: true, signal: ac.signal })) {
-					if (want.has(path) && bytes > 0) {
+					if (want.has(path)) {
 						sizes.set(path, bytes);
 						measured++;
 					}
@@ -76,8 +76,8 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 		for (const p of single) {
 			if (hot() || ac.signal.aborted || now() >= stop) break;
 			const n = await measure(p, { signal: ac.signal });
-			// 0 is a failed read (a folder is never empty to du): it is asked again next pass.
-			if (n > 0) {
+			// No number is a failed read: it is asked again next pass. An empty folder is 0, a size like any other.
+			if (Number.isFinite(n)) {
 				sizes.set(p, n);
 				measured++;
 			}
