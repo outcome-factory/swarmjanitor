@@ -25,7 +25,7 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 |---|---|---|
 | Crates | `libc` only (MIT or Apache-2.0). Add another only with a measured gain, given in the pull request. | `libc` declares every call this engine needs for macOS: `proc_listpids`, `proc_pidinfo`, `proc_pid_rusage`, `proc_pidpath`, `proc_name`, `getattrlistbulk`, `host_statistics64`, `task_info`, `sysctlbyname`, `kevent`, and the struct `rusage_info_v4` with `ri_phys_footprint` ([libc source, apple/mod.rs](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). `mach_task_self` was not found in that file; declare it by hand (see Unsafe). No async runtime, no `serde` (hand-write the one-line JSON logs), no `regex`, no `sysinfo`. Allocator stays the system one: alternative allocators "are likely to increase binary size" ([Perf Book, build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). |
 | Threads | One thread. | Each extra thread costs a stack and runtime state; the walk of 40,000 folders is 97 percent system time on one thread (measured), so threads would not cut it, and it is slowed on purpose (`walkRestMs`). A thread pool buys nothing the bar needs. Reopen only with a measured case. |
-| Processes | `sysctl KERN_PROC_ALL` for pids and owners (all owners; libproc `proc_pidinfo` saw only the caller's), `proc_pid_rusage` for the footprint of chosen candidates. The existing Swift probe reads `sysctl` `KERN_PROC` and libproc the same way ([Probe.swift](../mac/Sources/SwarmJanitorCore/Probe.swift)). Never start `ps` or `top`. | Node's `top -l 1` takes about a quarter second per reading and starts a program ([memreader.mjs](../src/memreader.mjs)). `ri_phys_footprint` is the physical footprint, the number the bar is stated in ([libc struct](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). |
+| Processes | `proc_listpids` and `sysctl KERN_PROC_PID` for each id, for pids and owners (`KERN_PROC_ALL` stays the fallback) (all owners; libproc `proc_pidinfo` saw only the caller's), `proc_pid_rusage` for the footprint of chosen candidates. The existing Swift probe reads `sysctl` `KERN_PROC` and libproc the same way ([Probe.swift](../mac/Sources/SwarmJanitorCore/Probe.swift)). Never start `ps` or `top`. | Node's `top -l 1` takes about a quarter second per reading and starts a program ([memreader.mjs](../src/memreader.mjs)). `ri_phys_footprint` is the physical footprint, the number the bar is stated in ([libc struct](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). |
 | Memory pressure | Level: `sysctlbyname("kern.memorystatus_vm_pressure_level")`, as the probe does now. Wait without polling: a `kqueue` with `EVFILT_VM` / `NOTE_VM_PRESSURE` ([xnu sys/event.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h)), or the dispatch memory-pressure source ([Apple docs](https://developer.apple.com/documentation/dispatch/dispatch_source_type_memorypressure)). | The one-second watch can be one `kevent` call with a one-second timeout: it sleeps in the kernel. Mac: a `kevent` wait with `EVFILT_VM` held 1.20 MB; no event arrived during the test, so delivery is not yet observed (see "Memory pressure"). |
 | Folders | One thread, depth first, a stack of folders. `getattrlistbulk` reads names and types for many entries per call ([man page](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getattrlistbulk.2.html)); fall back to `readdir`. Cache one 16-byte entry per folder (a 64-bit hash of its path and its mtime); never keep the paths. | Mac, measured: 40,201 folders, `getattrlistbulk` with an 8 KB buffer and a fixed table of 65,536 eight-byte entries: 1.8 MB peak, about 1.2 s CPU. `std::fs::read_dir` with a `HashMap` held 3.8 MB. Linux proxy: 1.9 MB, 0.23 s. |
 | Changes | FSEvents ([docs](https://developer.apple.com/documentation/coreservices/file_system_events)), in `rust/src/sys/fsevents.rs`: a stream on a private dispatch queue (no run loop thread of our own), folder level, one second of coalescing. It feeds `Walker::pass_events`; the folder-times pass stays as the fallback. | Measured on a Mac: the event-fed repeat pass costs about 0.2 percent of Node's repeat walk. |
@@ -33,6 +33,10 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 | Unsafe | Allowed only in `rust/src/sys/`, one small function per system call, each with a `// SAFETY:` comment, returning a safe type. Nothing else in the crate uses `unsafe` (`#![deny(unsafe_code)]` outside `sys`). Each wrapper has a test that runs the real call on the test machine (macOS) and checks the shape, and a test that feeds the parser a captured buffer. | [Rustonomicon, FFI](https://doc.rust-lang.org/nomicon/ffi.html); [The Rust Book, unsafe](https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html). |
 | Build profile | `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`. | Defaults are `opt-level 3`, `lto false`, `codegen-units 16`, `panic unwind`, `strip none` ([Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)). The Perf Book names these settings for size and says to benchmark ([build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). Measured (Linux musl, sleep and walk programs): 370 KB and 388 KB on disk. Binary size does not set memory in use; resident code pages do, so measure both. |
 | Signing and start | On Apple silicon the program must carry a signature to run; `codesign -s - <binary>` gives an ad-hoc one (see [Apple, code signing](https://developer.apple.com/documentation/security/code_signing_services)). launchd starts it with `KeepAlive` and a low-priority `ProcessType` ([launchd.plist man page](https://developer.apple.com/library/archive/documentation/Darwin/Reference/ManPages/man5/launchd.plist.5.html)); the Node engine's job file already does the restart. | Not measured. |
+
+## The engine setting
+
+The `engine` setting (`node` or `rust`) picks the engine that cleans. The acts (`rust/src/act.rs`) and the setting with its lease (`rust/src/engineswitch.rs`) are the only code of the crate that signals a process or removes a folder, and `tests/no_harm.rs` limits what those two files may name. Each act takes the lease and reads the setting again at that moment, as `src/engine-switch.mjs` does, and a test of the Node suite checks the two follow one protocol. The release binary links only system libraries.
 
 ## Memory and CPU budget
 
@@ -127,7 +131,7 @@ At 500 sessions on a 2 minute pass, four readers miss the CPU bar. Decision (202
 | Desktop | 18 minutes (`DESKTOP_PASS_EVERY_S`) |
 | Headless | 72 minutes (`HEADLESS_PASS_EVERY_S`) |
 | Transcripts | 6 minutes (`TRANSCRIPTS_PASS_EVERY_S`) |
-| Board in memory | 10 minutes (`BOARD_PASS_EVERY_S`) |
+| Board in memory | 12 minutes (`BOARD_PASS_EVERY_S`) |
 
 The cost: an answer can be as old as its pass, so a session that ends is cleared later. To undo it, lower a constant.
 
@@ -136,13 +140,13 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 - The readers are asked in order: desktop, headless, a board, each owner command. The first `no` keeps the item. `Over` needs a `yes` and no `no`. A reader that cannot be loaded never makes an item removable.
 - A missing library, file or table keeps every item.
 - An owner command gets the item's path as its last argument and 10 seconds. A failure keeps the item. `owners/command.rs` is the one file that starts a program.
-- Board files are read only, through the system `libsqlite3`, loaded with `dlopen`. No row is kept, only a hash of each id.
+- Board files are read only, through the system `libsqlite3`, loaded with `dlopen`. No row is kept, only a hash of each id. The file is opened with a 64 KiB page cache and no memory map (`PRAGMAS` in `sys/sqlite.rs`), because the library's default cache is 2000 pages and a board file is read once. The hashes stay between looks with a stamp of each file (its size and change time, the change counter in its header, and the size and change time of its write-ahead log, `file_stamp` in `owners/board.rs`); a look that finds the same stamps reads no file, and a stamp that cannot be read reads the rows.
 
 ### Full-miss question
 
 A question about a path that no transcript names reads every transcript, the costliest question of the headless reader. `Transcripts::limit_misses` allows one such look for a path in each `FULL_MISS_GAP_S` (one walk pass). A second question inside the gap answers "named", which keeps the item. A keep is the safe side.
 
-The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
+The full look also fills a fixed 8 KB filter of the hash of every name any transcript holds (`Cover`), reading the transcripts a later question would leave out (a skipped one) as well. While the file stream stays in step, a later question for another path folds in only the files the stream named, then looks the name up: a name the filter lacks is named by no transcript, so the answer is "not named" with no other read. A name it holds, lost events, or a question that reaches further back than the look that built it, make a full look. The filter only grows, so it can answer "maybe" wrongly, never "no". The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
 
 When a project folder comes or goes during the gap, the history folder's own print changes. The repeat look then reads that folder once and opens only the new folders and the ones the stream named; every other folder the list holds is trusted with no `stat`.
 
@@ -151,10 +155,14 @@ When a project folder comes or goes during the gap, the history folder's own pri
 - The folder tree is kept on disk and mapped read only. Paths are built when a question walks the tree, and are not kept.
 - What is kept between looks is keyed by a 64-bit hash of the path, never by the path as text.
 - With the event stream on, a look trusts every part of the list that the stream did not name. Lost events make the next look check everything.
+- The kept time and size of each transcript lie in one flat table (16 bytes a slot, nine tenths full; a size past 4 GB is not kept and is read again each look), sized once for the transcripts a full look will visit, so a table never grows by a move of the whole table. A full look keeps no second copy of them.
+- What a look read of a transcript (the names it holds) has a share of 256 KB (`MENTIONS_MAX_BYTES`): transcripts written in the last half hour may use all of it, the rest only half. Past it a transcript is read again by the next full look; a keep is never lost, only a read repeated.
+- A look that opened or read 256 folders or transcripts gives the allocator's free pages back to the system (`give_back_memory`).
+- Each look also gives them back when it ends. The read buffer and the line buffer of a transcript read are kept for the next transcript, not made again for each of tens of thousands. The chunk list is cut to its length after each walk. A chunk record is 16 bytes (the bytes of a chunk read again live in a side list). The kept time and size of a transcript within one look take 8 bytes, the time rounded up to a second, so a look reads one transcript more at a boundary, never one less.
 
 ### Process reads
 
-- `sysctl KERN_PROC_ALL` once for each pass. Footprint, path, open files and command line are read only for a process a question needs, because the cost is one system call for each process or file.
+- The list of process ids once for each pass (`proc_listpids`), then one `sysctl KERN_PROC_PID` record for each id, handed on at once and never held as a table: the whole `KERN_PROC_ALL` table is 648 bytes a process, which raised the loop's peak footprint by about 0.4 MB. Footprint, path, open files and command line are read only for a process a question needs, because the cost is one system call for each process or file.
 - What a process showed is kept under its pid and start time, which name one process for good. A known process is read again about once an hour.
 - The kernel refuses reads of another owner's processes. A refused read keeps the folder as in use.
 - Struct offsets are checked by tests against a real process, not trusted.
@@ -173,6 +181,10 @@ The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names
 - The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
 - The cache is read and rewritten a line at a time, and is never held whole.
 - A folder's print in the cache is `mtimeMs:ctimeMs:ino`, the order of `folderPrint` in `src/rules.mjs`. A print in another order matches nothing.
+
+### How the Rust preview is compared with Node
+
+The preview rewrites `rust-report.json` each turn. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line; an hour in which no report was read gives `differs` and `rustActs` null, never 0. The preview's job passes `--roots-from-cache yes`, so it walks the roots Node keeps in `cache.json` and its verdicts meet Node's; a report of a binary from before `own` and `programs` is still read from its footprint and CPU fields. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`.
 
 ### How the Rust preview reaches each Mac
 
@@ -209,6 +221,13 @@ Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; th
 - The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
 - After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
 
+## The process look's CPU against one hundredth of Node's (2026-12-26)
+
+Measured on an Apple silicon Mac, release build of main, `argsread 20` under `/usr/bin/time -l` (679 processes, 486 command lines read, 193 refused by the kernel as another owner's). One full pass of `KERN_PROCARGS2` for every process costs 6.2 to 8.8 ms of CPU (about 6.7 ms in steady passes) and the run peaks at 3.0 MB (peak memory footprint).
+
+- Read for every process each 60 s, that is about 0.11 ms each second: over the 0.03 ms bar, and over the 1.8 ms row for the 60 s re-read. So command lines are not read for every process each minute.
+- Read as the design says (a known process again about once an hour), the same pass is about 0.002 ms each second: under the bar.
+
 ## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
 
 Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.
@@ -230,8 +249,12 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 - Peak physical footprint of the one process, by `/usr/bin/time -l`: 14,467,504 bytes (13.8 MB). Inside the process, the footprint peak after each pass: 12.36 MB, 13.73 MB, 13.78 MB. This is the sum for all readers together. It is above the 5 MB bar.
 - CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
 - Answers: 1,200 asks, 375 answered differently from "not mine".
-- The first pass sets most of the peak (12.36 MB), and it is the transcripts full look over the whole history. The other readers add under 1.5 MB after it. The transcripts reader on a real history of this size does not meet the 5 MB bar; no cap is built here.
+- The first pass sets most of the peak: it is the transcripts full look over the whole history. These figures are from before the transcript reader cuts (flat stat table, reused buffers, pages given back); a later run of the reader alone on a real history is on the ticket, not here.
 
 ### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
 
 Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.
+
+### Walk peak memory on 7,501 folders, measured on a Mac (2026-12-26)
+
+Release build of current main, `walkmem gen <root> 3750 <cache>` (made-up repositories, a kept verdict each), then `/usr/bin/time -l walkmem walk <root> <cache> count`, three runs: peak memory footprint 2,884,064, 2,900,448 and 2,982,368 bytes for a `walk` line of 7,501 folders. This is under the 5 MB bar; the 5.41 to 5.92 MB reading in the ticket does not repeat on main. On the same build: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` all pass (187 unit tests, no failure in any test file).

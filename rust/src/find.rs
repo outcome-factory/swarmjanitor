@@ -47,6 +47,23 @@ pub fn find_code_repos(roots: &[String]) -> CodeRepos {
     res
 }
 
+/// The folders `find_code_repos` names as `plain`, alone: the repositories are not listed, so a caller that holds them
+/// another way (`find_found`) does not hold them twice.
+pub fn find_plain(roots: &[String]) -> Vec<String> {
+    let mut refused = Vec::new();
+    let mut plain = Vec::new();
+    for_each_root(roots, &mut refused, &mut |root, checkouts| {
+        walk(
+            Path::new(root),
+            1,
+            checkouts,
+            &mut |_| {},
+            &mut Some(&mut plain),
+        );
+    });
+    plain
+}
+
 /// The repositories `find_code_repos` found, kept for a caller that only asks about them: for each root one packed,
 /// sorted list of the paths under it with the root's own text left off, so no path is held as a `String` and the root
 /// is held once.
@@ -317,6 +334,88 @@ pub fn plain_copies_of(
     out
 }
 
+/// The names a group of copies holds, as hashes, before the group is matched: a copy's names are held as sorted 64-bit
+/// hashes (8 bytes each, not a string and a table slot), and a group ends when it holds this many.
+const GROUP_NAMES: usize = 8192;
+
+fn name_hash(n: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(n, &mut h);
+    std::hash::Hasher::finish(&h)
+}
+
+/// As `plain_copies_of`, with the known repositories held as a `Found`. A folder is no copy when it holds a `.git`
+/// folder itself (it is a known repository, reached through a link), so no set of the repositories' real paths is built.
+/// The copies go in groups: each repository is asked once for a group, not once for each copy, and a copy takes the
+/// first repository, in the order of `known`, whose top-level names it holds. A copy's names are compared by 64-bit
+/// hash: a clash could only name a folder that the judge of a plain copy then asks git about.
+pub fn plain_copies_in(
+    plain: &[String],
+    known: &Found,
+    top: &mut TopNames,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut copies: Vec<(String, Vec<u64>)> = Vec::new();
+    let mut held = 0;
+    for (n, dir) in plain.iter().enumerate() {
+        'read: {
+            let Ok(real) = fs::canonicalize(dir) else {
+                break 'read;
+            };
+            if fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_dir()) {
+                break 'read;
+            }
+            let Ok(rd) = fs::read_dir(&real) else {
+                break 'read;
+            };
+            let mut names: Vec<u64> = rd
+                .flatten()
+                .filter_map(|e| e.file_name().to_str().map(name_hash))
+                .collect();
+            names.sort_unstable();
+            held += names.len();
+            copies.push((real.to_string_lossy().into_owned(), names));
+        }
+        if held >= GROUP_NAMES || n + 1 == plain.len() {
+            copy_group(std::mem::take(&mut copies), known, top, &mut out);
+            held = 0;
+        }
+    }
+    out
+}
+
+fn copy_group(
+    copies: Vec<(String, Vec<u64>)>,
+    known: &Found,
+    top: &mut TopNames,
+    out: &mut Vec<(String, String)>,
+) {
+    let mut of: Vec<Option<String>> = vec![None; copies.len()];
+    let mut left = copies.len();
+    for i in 0..known.len() {
+        if left == 0 {
+            break;
+        }
+        let r = known.get(i);
+        let Some(t) = top(&r).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let t: Vec<u64> = t.iter().map(|n| name_hash(n)).collect();
+        for (k, (_, names)) in copies.iter().enumerate() {
+            if of[k].is_none() && t.iter().all(|h| names.binary_search(h).is_ok()) {
+                of[k] = Some(r.clone());
+                left -= 1;
+            }
+        }
+    }
+    out.extend(
+        copies
+            .into_iter()
+            .zip(of)
+            .filter_map(|((copy, _), repo)| repo.map(|r| (copy, r))),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +449,67 @@ mod tests {
         assert!(plain_copies(&plain, &known, &mut none).is_empty());
         let mut empty = |_: &str| Some(Vec::new());
         assert!(plain_copies(&plain, &known, &mut empty).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plain_copies_in_names_the_same_copies_as_plain_copies_of() {
+        let root = tmp("copiesin");
+        for d in ["copy", "other", "repo/.git"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("copy/a.txt"), "").unwrap();
+        fs::write(root.join("other/b.txt"), "").unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let found = find_found(std::slice::from_ref(&r));
+        let known = vec![root.join("repo").to_string_lossy().into_owned()];
+        let plain = find_plain(std::slice::from_ref(&r));
+        assert_eq!(plain.len(), 2, "{plain:?}");
+        let mut top = |_: &str| Some(vec!["a.txt".to_string()]);
+        let want = plain_copies_of(&plain, &known, &mut top);
+        let got = plain_copies_in(&plain, &found, &mut top);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got, want);
+        // A link to a known repository is no copy.
+        std::os::unix::fs::symlink(root.join("repo"), root.join("link")).unwrap();
+        let mut all = |_: &str| Some(vec![".git".to_string()]);
+        let linked = vec![root.join("link").to_string_lossy().into_owned()];
+        assert!(plain_copies_in(&linked, &found, &mut all).is_empty());
+        assert!(plain_copies_of(&linked, &known, &mut all).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_repository_is_asked_once_however_many_copies_there_are() {
+        let root = tmp("askonce");
+        for d in ["c1", "c2", "c3", "r1/.git", "r2/.git"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("c1/a.txt"), "").unwrap();
+        fs::write(root.join("c2/b.txt"), "").unwrap();
+        fs::write(root.join("c3/a.txt"), "").unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let found = find_found(std::slice::from_ref(&r));
+        let plain = find_plain(std::slice::from_ref(&r));
+        assert_eq!(plain.len(), 3, "{plain:?}");
+        let asked = std::cell::Cell::new(0);
+        let mut top = |repo: &str| {
+            asked.set(asked.get() + 1);
+            Some(vec![if repo.ends_with("r1") {
+                "a.txt"
+            } else {
+                "b.txt"
+            }
+            .to_string()])
+        };
+        let mut got = plain_copies_in(&plain, &found, &mut top);
+        got.sort();
+        let ends: Vec<(&str, &str)> = got
+            .iter()
+            .map(|(c, r)| (&c[c.len() - 2..], &r[r.len() - 2..]))
+            .collect();
+        assert_eq!(ends, [("c1", "r1"), ("c2", "r2"), ("c3", "r1")]);
+        assert_eq!(asked.get(), 2, "one question for each repository");
         let _ = fs::remove_dir_all(&root);
     }
 

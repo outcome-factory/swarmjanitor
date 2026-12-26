@@ -11,6 +11,9 @@
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
 //! `transcripts-kept <root> <passes> [changed]` (file stream, answers kept; `changed` files are appended and named before
 //! each pass, and only the look is timed),
+//! `fullmissloop <history> <seconds> <every s>` (the real file event stream on a history folder: one full miss for a path
+//! no transcript names, then one for a new path every `<every s>` seconds, one line for each look with its CPU, the
+//! transcripts and bytes it read and the footprint),
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
 //! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
 //! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
@@ -24,6 +27,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 use swarmjanitor::cache::{Hit, OwnKeep};
 use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache, Cache};
 use swarmjanitor::json::Json;
@@ -610,11 +614,23 @@ fn main() {
                 std::process::exit(2);
             };
             let history = format!("{root}/history");
-            let streaming = swarmjanitor::start_events(std::slice::from_ref(&history));
-            let mut t = Transcripts::new(&history, None);
-            t.attach_events();
+            let streaming = swarmjanitor::start_events_with_files(
+                std::slice::from_ref(&history),
+                std::slice::from_ref(&history),
+            );
+            // As the engine builds it (main.rs): the loop's reader, a file level stream, answers kept.
+            let mut t = Transcripts::for_loop(&history, None);
+            t.attach_file_events();
+            t.keep_answers();
             let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+            // CPU at the start of the second turn and at the start of the last: the whole turn between (events, look,
+            // log line, sleep call), with the start and the first full look left out. Read in the events step, which
+            // every turn runs, because a quiet turn no longer asks the reader at all.
+            let marks = std::cell::Cell::new((0.0f64, 0.0f64, 0u64));
             let mut events = || {
+                let (first, _, calls) = marks.get();
+                let now = cpu_ms();
+                marks.set((if calls == 1 { now } else { first }, now, calls + 1));
                 if streaming {
                     swarmjanitor::take_dirty()
                 } else {
@@ -622,12 +638,19 @@ fn main() {
                 }
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let asks: Vec<(String, Vec<String>)> = (0..n)
+                .map(|i| {
+                    (
+                        format!("cli-{i:06}"),
+                        vec![format!("/scratch/work/item-{i}")],
+                    )
+                })
+                .collect();
             let mut ask = |t: &mut Transcripts| {
-                (0..n)
-                    .map(|i| {
-                        let cwd = format!("/scratch/work/item-{i}");
-                        let (own, all) = t.short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
-                        usize::from(own.is_some()) + all.len()
+                asks.iter()
+                    .map(|(id, cwds)| {
+                        let a = t.short_scratches_shared(id, cwds);
+                        usize::from(a.0.is_some()) + a.1.len()
                     })
                     .sum()
             };
@@ -657,12 +680,82 @@ fn main() {
             swarmjanitor::run::run_with(
                 &mut log,
                 Some(turns),
-                std::time::Duration::from_secs(1),
+                std::time::Duration::from_millis(
+                    args.get(4).and_then(|a| a.parse().ok()).unwrap_or(1000),
+                ),
                 Some(job),
             );
+            let (first, last, calls) = marks.get();
+            let per_turn = if calls > 2 {
+                (last - first) / (calls - 2) as f64
+            } else {
+                0.0
+            };
             done(
                 "transcriptloop",
-                &format!("streaming {streaming} turns {turns}"),
+                &format!("streaming {streaming} turns {turns} per_turn_ms {per_turn:.4}"),
+            );
+        }
+        "fullmissloop" => {
+            // The repeat full miss with the real file event stream running, on a history folder: one full miss for a
+            // path no transcript names, then one more for a new path every `<every s>` seconds until `<seconds>` pass.
+            // A new path is a full look again (the gap holds one path), so this is the cost the loop pays for each
+            // item it asks about. Prints one line for each look: CPU, transcripts read, bytes read, footprint.
+            let Some(history) = args.get(2) else {
+                eprintln!("usage: lookreads fullmissloop <history> <seconds> <every s>");
+                std::process::exit(2);
+            };
+            let history = std::fs::canonicalize(history)
+                .expect("history folder")
+                .to_string_lossy()
+                .into_owned();
+            let streaming = swarmjanitor::start_events_with_files(
+                std::slice::from_ref(&history),
+                std::slice::from_ref(&history),
+            );
+            let mut t = Transcripts::for_loop(&history, None);
+            t.attach_file_events();
+            let roots = vec![(history.clone(), 1usize)];
+            let (total, every) = (arg(&args, 3) as u64, arg(&args, 4).max(1) as u64);
+            let wall = Instant::now();
+            let mut look = 0usize;
+            let mut cpu_sum = 0.0;
+            let mut next = 0u64;
+            while wall.elapsed().as_secs() <= total {
+                if wall.elapsed().as_secs() >= next {
+                    next += every;
+                    let dirty = swarmjanitor::take_dirty();
+                    if dirty.rescan || dirty.files_lost {
+                        t.events_lost();
+                    } else {
+                        t.note_dirty(&dirty.folders);
+                        t.note_dirty_files(&dirty.files);
+                    }
+                    let path = format!("{history}/zz-no-such-folder-{look}/x");
+                    let (c0, r0, b0) = (cpu_ms(), t.name_reads, t.name_bytes);
+                    let found = t.mentioned(&roots, &|_| false, &path, 0.0);
+                    let spent = cpu_ms() - c0;
+                    t.end_look();
+                    let fp = footprint_bytes().unwrap_or((0, 0));
+                    println!(
+                        "look {look} at_s {} streaming {streaming} named {found} cpu_ms {spent:.1} transcripts_read {} bytes_read {} files_named {} footprint {} peak_footprint {}",
+                        wall.elapsed().as_secs(),
+                        t.name_reads - r0,
+                        t.name_bytes - b0,
+                        dirty.files.len(),
+                        fp.0,
+                        fp.1
+                    );
+                    if look > 0 {
+                        cpu_sum += spent;
+                    }
+                    look += 1;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            done(
+                "fullmissloop",
+                &format!("looks {look} repeat_cpu_ms_total {cpu_sum:.1} seconds {total}"),
             );
         }
         "transcripts-events" => {

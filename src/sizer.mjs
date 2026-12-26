@@ -2,15 +2,17 @@
  * src/sizer.mjs — sizes the folders the walk left alone and did not measure, a little each pass, at low priority.
  * Sizes are kept in `sizes.json` in the settings folder (path -> bytes) so they last across restarts. Each pass sizes
  * the folders that have none yet, one niced `du -sk` each, one at a time (the many children of one parent, such as the temp folder, go to one niced `du -sk` for each batch of 100, so a cut pass keeps its progress), and stops at its time budget; a folder gone from the status is forgotten. The sizing never runs while
- * the engine is hot, so it adds no load when the Mac is busy.
+ * the engine is hot, so it adds no load when the Mac is busy. It has its own clock (`createSizer`), not the end of a walk:
+ * on a busy Mac a walk is cut by a restart or held by hot memory for hours, and the sizing would wait as long.
  */
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { platform } from "./platform/index.mjs";
+import { statusRows, writeStatus } from "./status.mjs";
 
-/** The wall time one sizing pass spends, and the quiet time after one (and after the engine starts) before the next begins. */
-export const SIZER_MARKS = { budgetMs: 20_000, gapMs: 300_000 };
+/** The wall time one sizing pass spends, the quiet time after one before the next begins, and the wait after the engine starts. */
+export const SIZER_MARKS = { budgetMs: 20_000, gapMs: 300_000, startMs: 60_000 };
 
 /** A parent with at least this many unsized children has them measured in batches of one du each, not one du for each child. */
 export const BULK_MIN = 8;
@@ -85,4 +87,36 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 	}
 	if (measured || dropped) saveSizes(dir, sizes);
 	return measured;
+}
+
+/**
+ * The sizing on its own clock: `tick()` starts a pass when the engine is not hot, none runs and the quiet time is over.
+ * It reads the folders the walks left alone from `store` (src/status.mjs), so a walk that never ends does not stop it, and
+ * writes the status file again when it measured something. Gives the running pass, or null when none is due.
+ */
+export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => false, now = Date.now, marks = SIZER_MARKS, pass = sizePass, write = writeStatus }) {
+	let running = null;
+	let nextAt = now() + marks.startMs;
+	return {
+		sizes,
+		tick() {
+			if (running || hot() || now() < nextAt) return null;
+			nextAt = now() + marks.gapMs;
+			const status = statusRows({ store, sizes });
+			const unsized = status.unsized();
+			if (unsized.length === 0) return null;
+			const wanted = new Set(status.leftPaths());
+			running = pass({ dir, sizes, unsized, keep: (p) => wanted.has(p), hot, now, marks })
+				.then((measured) => {
+					if (measured) write(dir, status.rows());
+					return measured;
+				})
+				.catch(() => 0)
+				.finally(() => {
+					running = null;
+					nextAt = now() + marks.gapMs;
+				});
+			return running;
+		},
+	};
 }
