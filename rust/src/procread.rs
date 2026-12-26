@@ -234,7 +234,7 @@ mod tests {
             Some(format!("full {pid}"))
         };
         let mut r = LookReader::default();
-        r.apply_commands(&mut list, 7, &line);
+        r.apply_commands(&mut list, 7, &mut |pid| line(pid));
         let mut got = asked.borrow().clone();
         got.sort();
         assert_eq!(got, vec![5, 6]);
@@ -251,11 +251,33 @@ mod tests {
             Some(format!("full {pid}"))
         };
         let mut r = LookReader::default();
-        r.apply_commands(&mut list, 7, &line);
-        r.apply_commands(&mut list, 7, &line);
+        r.apply_commands(&mut list, 7, &mut |pid| line(pid));
+        r.apply_commands(&mut list, 7, &mut |pid| line(pid));
         assert_eq!(reads.get(), 1);
         assert_eq!(list[0].command, "full 5");
         assert_ne!(list[1].command, "full 6");
+    }
+
+    #[test]
+    fn a_path_open_in_many_processes_is_one_block_and_leaves_with_the_last_of_them() {
+        let files = |_: i32| Some(vec!["/lib/shared".to_string(), "/lib/other".to_string()]);
+        let cwd = |_: i32| Some("/w".to_string());
+        let list: Vec<Process> = (200..210).map(|p| proc(p, 1, 7)).collect();
+        let mut r = LookReader::default();
+        r.refresh(&list, 7, &cwd, &files);
+        assert_eq!(r.ensure_files(&files), 10);
+        let held: Vec<&Rc<str>> = r
+            .known
+            .values()
+            .filter_map(|e| e.files.as_ref()?.as_ref()?.first())
+            .collect();
+        assert_eq!(held.len(), 10);
+        assert!(held.iter().all(|p| Rc::ptr_eq(p, held[0])));
+        assert_eq!(r.paths.len(), 2);
+        assert_eq!(r.gathered().open_paths, vec!["/lib/other", "/lib/shared"]);
+        // Every process ended: the next re-read leaves no path in the pool.
+        r.refresh(&[], 7, &cwd, &files);
+        assert_eq!(r.paths.len(), 0);
     }
 
     #[test]
