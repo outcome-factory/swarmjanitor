@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadSizes, sizePass, sizesFile } from "../src/sizer.mjs";
+import { createSizer, loadSizes, sizePass, sizesFile } from "../src/sizer.mjs";
 import { statusRows } from "../src/status.mjs";
 
 const kept = { keep: "in use", question: 3 };
@@ -122,4 +122,44 @@ test("childSizes lists loose files under the parent as well as folders, and keep
 	assert.deepEqual(out.map((o) => o.path), ["/t/f1", "/t/d1", "/t"]);
 	const cut = async () => { const e = new Error("cut"); e.stdout = "8\t/t/f1\n"; throw e; };
 	assert.deepEqual((await childSizes("/t", { execImpl: cut })).map((o) => o.path), ["/t/f1"]);
+});
+
+test("the sizer runs on its own clock with no walk ending, waits while hot, and writes the status after a pass", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const store = new Map();
+	feed(statusRows({ store }), ["/x/a", "/x/b"]);
+	let clock = 0;
+	let hot = true;
+	const asked = [];
+	const written = [];
+	const pass = async ({ sizes, unsized }) => {
+		asked.push(unsized);
+		sizes.set(unsized[0], 100);
+		return 1;
+	};
+	const sizer = createSizer({ dir, store, hot: () => hot, now: () => clock, marks: { budgetMs: 10, gapMs: 100, startMs: 50 }, pass, write: (d) => written.push(d) });
+	hot = false;
+	assert.equal(sizer.tick(), null, "not before the start wait");
+	clock = 50;
+	hot = true;
+	assert.equal(sizer.tick(), null, "not while hot");
+	hot = false;
+	const first = sizer.tick();
+	assert.ok(first, "due once cool");
+	assert.equal(sizer.tick(), null, "one pass at a time");
+	assert.equal(await first, 1);
+	assert.deepEqual(asked, [["/x/a", "/x/b"]]);
+	assert.deepEqual(written, [dir]);
+	assert.equal(sizer.tick(), null, "the quiet time after a pass");
+	feed(statusRows({ store }), ["/x/a", "/x/b"]);
+	clock = 150;
+	await sizer.tick();
+	assert.deepEqual(asked[1], ["/x/b"], "the next pass starts at what has no size yet");
+});
+
+test("the sizer starts no pass when every left-alone folder has a size", () => {
+	const store = new Map();
+	feed(statusRows({ store }), ["/x/a"]);
+	const sizer = createSizer({ dir: "/none", store, sizes: new Map([["/x/a", 1]]), now: () => 1000, marks: { startMs: -1000, gapMs: 1, budgetMs: 1 }, pass: () => assert.fail("no pass") });
+	assert.equal(sizer.tick(), null);
 });
