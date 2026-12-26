@@ -52,7 +52,11 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 		// The children of a parent that holds many (the temp folder) come from one listing of it, in the path form the
 		// status keys them by (du prints each child under the parent as given); the rest are measured one by one.
 		const by = new Map();
-		for (const p of unsized) by.set(dirname(p), [...(by.get(dirname(p)) ?? []), p]);
+		for (const p of unsized) {
+			const parent = dirname(p);
+			if (by.has(parent)) by.get(parent).push(p);
+			else by.set(parent, [p]);
+		}
 		const single = [];
 		for (const [parent, list] of [...by].sort((a, b) => b[1].length - a[1].length)) {
 			if (list.length < BULK_MIN) {
