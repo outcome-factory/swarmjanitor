@@ -221,6 +221,13 @@ Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; th
 - The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
 - After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
 
+## The process look's CPU against one hundredth of Node's (2026-12-26)
+
+Measured on an Apple silicon Mac, release build of main, `argsread 20` under `/usr/bin/time -l` (679 processes, 486 command lines read, 193 refused by the kernel as another owner's). One full pass of `KERN_PROCARGS2` for every process costs 6.2 to 8.8 ms of CPU (about 6.7 ms in steady passes) and the run peaks at 3.0 MB (peak memory footprint).
+
+- Read for every process each 60 s, that is about 0.11 ms each second: over the 0.03 ms bar, and over the 1.8 ms row for the 60 s re-read. So command lines are not read for every process each minute.
+- Read as the design says (a known process again about once an hour), the same pass is about 0.002 ms each second: under the bar.
+
 ## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
 
 Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.
