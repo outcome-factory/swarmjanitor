@@ -618,8 +618,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    use super::*;
-
     #[test]
     fn one_buffer_holds_each_line_in_turn_and_takes_the_line_break_off() {
         let text = "{\"format\":4}\r\n{\"a\":{}}\nlast";
