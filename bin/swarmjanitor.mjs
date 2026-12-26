@@ -16,7 +16,7 @@ const COMMANDS = [
 	{ name: "load-check", usage: "load-check", description: "load the engine modules and start nothing (update tries a copy)" },
 	{ name: "session-end", usage: "session-end --pid <pid>", description: "tell the engine a session is ending" },
 	{ name: "metrics", usage: "metrics [on|off]", description: "show or set the anonymous metrics" },
-	{ name: "report", usage: "report --before|--since <date> [--from|--to <date>] [--json]", description: "print the numbers for a window" },
+	{ name: "report", usage: "report --before|--since <date> [--from|--to <date>] [--json]", description: "print the numbers for a window (a date alone is midnight UTC, a date-time alone is local time)" },
 	{ name: "stats", usage: "stats [--days <n>]", description: "print what each rule found in the last days" },
 	{ name: "explain", usage: "explain <pid or folder>", description: "print the rule, owner and verdict for one thing" },
 	{ name: "preview", usage: "preview", description: "list what a run would do, and do nothing" },
@@ -25,6 +25,7 @@ const COMMANDS = [
 	{ name: "setup", usage: "setup", description: "move the old tools' settings in and install the jobs" },
 	{ name: "retire", usage: "retire", description: "remove the old tools, keeping their logs" },
 	{ name: "update", usage: "update [--auto]", description: "update the installed copy" },
+	{ name: "engine", usage: "engine [node|rust]", description: "show or set which engine cleans (the `engine` setting)" },
 	{ name: "resume", usage: "resume", description: "lift the stop a lost canary put on removals" },
 	{ name: "help", usage: "help", description: "print this list" },
 ];
@@ -136,7 +137,7 @@ if (no) {
 		process.stdout.write(json ? `${JSON.stringify(done)}\n` : parts.length ? `${parts.join("; ")}.\n` : "Nothing to restore.\n");
 	} else if (word === undefined) {
 		const rec = readRecord(dir);
-		const n = (k) => rec?.[k]?.length ?? 0;
+		const n = (k) => (Array.isArray(rec?.[k]) ? rec[k].length : 0);
 		process.stdout.write(
 			json
 				? `${JSON.stringify(rec ?? { acted: false })}\n`
@@ -179,6 +180,22 @@ if (no) {
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
 	if (problems.length) process.exitCode = 1;
+} else if (command === "engine") {
+	const { readEngine, setEngine, ENGINES } = await import("../src/engine-switch.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const dir = platform.settingsDir();
+	if (args[0] !== undefined && !ENGINES.includes(args[0])) {
+		process.stderr.write("swarmjanitor: engine takes node, rust or nothing\n");
+		process.exitCode = 64;
+	} else {
+		try {
+			if (args[0] !== undefined) await setEngine(dir, args[0]);
+			process.stdout.write(`${readEngine(dir)}\n`);
+		} catch (e) {
+			process.stderr.write(`swarmjanitor: ${e.message}\n`);
+			process.exitCode = 1;
+		}
+	}
 } else if (command === "resume") {
 	const { isHalted, resume } = await import("../src/canary.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
