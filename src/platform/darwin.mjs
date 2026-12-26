@@ -316,17 +316,21 @@ export async function childSizes(dir, { execImpl = execFileP, timeoutMs = 120_00
 /** `{ path, bytes }` for each of `paths`, from one `du -sk` of the lot (lines printed before a cut by `signal` or the timeout are kept). */
 export async function sizeMany(paths, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false, signal } = {}) {
 	let stdout = "";
+	let failed = "";
 	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-sk", "--", ...paths];
 	try {
 		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }));
 	} catch (e) {
 		stdout = e?.stdout ?? "";
+		failed = String(e?.stderr ?? "");
 	}
 	return String(stdout)
 		.split("\n")
 		.map((l) => l.match(/^(\d+)\s+(.+)$/))
 		.filter(Boolean)
-		.map((m) => ({ path: m[2], bytes: Number(m[1]) * 1024 }));
+		.map((m) => ({ path: m[2], bytes: Number(m[1]) * 1024 }))
+		// An empty file or folder is 0 for du, and so is a folder du could not read, which its errors name: that one has no size.
+		.filter(({ path, bytes }) => bytes > 0 || !(failed.includes(`${path}: `) || failed.includes(`${path}/`)));
 }
 
 /** The user temp folder macOS names, whatever TMPDIR says, or null when it cannot be read. */
