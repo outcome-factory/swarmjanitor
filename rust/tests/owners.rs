@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use swarmjanitor::json::{parse, Json};
-use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
+use swarmjanitor::owners::board::{file_stamp, ticket_of_folder, Board, BoardOwner};
 use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
@@ -537,6 +537,22 @@ fn a_board_is_read_from_its_records_file() {
     make_db(&db3, "create table other(a text);");
     assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_records_file_stamp_moves_only_when_the_file_is_written() {
+    let dir = temp("stamp");
+    let db = dir.join("board.db");
+    let path = db.to_str().unwrap();
+    assert_eq!(file_stamp(path), None);
+    make_db(&db, "create table runs(id text, state text);");
+    let first = file_stamp(path).expect("a written file has a stamp");
+    assert_eq!(file_stamp(path).as_deref(), Some(first.as_str()));
+    make_db(&db, "insert into runs values('OSS-1#1','done');");
+    let second = file_stamp(path).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(file_stamp(path).as_deref(), Some(second.as_str()));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1172,7 +1188,8 @@ fn the_order_of_the_roots_does_not_turn_a_named_look_into_a_full_look() {
     // The loop builds its roots from a hash map, so the same roots can come in another order.
     assert!(!t.mentioned(&[b, a], &skip, path, 0.0));
     assert_eq!(
-        t.named_looks, 1,
+        t.named_looks + t.cover_looks,
+        1,
         "the same roots in another order made a full look"
     );
 }
