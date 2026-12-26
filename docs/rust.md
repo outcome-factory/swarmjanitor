@@ -146,7 +146,7 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 
 A question about a path that no transcript names reads every transcript, the costliest question of the headless reader. `Transcripts::limit_misses` allows one such look for a path in each `FULL_MISS_GAP_S` (one walk pass). A second question inside the gap answers "named", which keeps the item. A keep is the safe side.
 
-The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
+The full look also fills a fixed 8 KB filter of the hash of every name any transcript holds (`Cover`), reading the transcripts a later question would leave out (a skipped one) as well. While the file stream stays in step, a later question for another path folds in only the files the stream named, then looks the name up: a name the filter lacks is named by no transcript, so the answer is "not named" with no other read. A name it holds, lost events, or a question that reaches further back than the look that built it, make a full look. The filter only grows, so it can answer "maybe" wrongly, never "no". The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
 
 When a project folder comes or goes during the gap, the history folder's own print changes. The repeat look then reads that folder once and opens only the new folders and the ones the stream named; every other folder the list holds is trusted with no `stat`.
 
@@ -190,6 +190,8 @@ The preview rewrites `rust-report.json` each turn. Its `own` and `programs` part
 
 `swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it. The preview has its own launchd job, lock (`rust.lock`) and log.
 
+Peak memory footprint of the plain-copy finder over 300 repositories and 600 plain folders: 2.62 MB, within the 5 MB bar.
+
 ## Cached against the real cache over all roots (2026-12-26)
 
 The cache of the Node engine on the measuring Mac lists 35 roots, then 33, never 38; no Mac reachable holds 38. The 35-root walk below is the measured one, and the 38-root part is closed as 35 roots. The explanation of the differing prints was read before the later merges that changed the look print, so a repeat on current main may give another `cached` count.
@@ -221,6 +223,13 @@ Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; th
 - The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
 - After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
 
+## The process look's CPU against one hundredth of Node's (2026-12-26)
+
+Measured on an Apple silicon Mac, release build of main, `argsread 20` under `/usr/bin/time -l` (679 processes, 486 command lines read, 193 refused by the kernel as another owner's). One full pass of `KERN_PROCARGS2` for every process costs 6.2 to 8.8 ms of CPU (about 6.7 ms in steady passes) and the run peaks at 3.0 MB (peak memory footprint).
+
+- Read for every process each 60 s, that is about 0.11 ms each second: over the 0.03 ms bar, and over the 1.8 ms row for the 60 s re-read. So command lines are not read for every process each minute.
+- Read as the design says (a known process again about once an hour), the same pass is about 0.002 ms each second: under the bar.
+
 ## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
 
 Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.
@@ -248,18 +257,6 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 
 Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.
 
-### Look reads on a Mac, peak memory and CPU (2026-12-26)
+### Walk peak memory on 7,501 folders, measured on a Mac (2026-12-26)
 
-
-Apple M5, macOS 26.4, release build, `lookreads <part>` read with `/usr/bin/time -l` ("peak memory footprint"), three runs each; CPU is the `cpu_ms` the tool prints (user plus system, whole process including start). Empty process (`floor`): 1.57 MB, 2.9 to 4.3 ms.
-
-| Read | Run | Peak footprint | CPU (3 runs) |
-|---|---|---|---|
-| Process list, orphans only (libproc, 296 built) | `procs orphan 20` | 2.20 to 2.21 MB | 3.6 to 3.7 ms for 20 passes |
-| Working folders and open files (libproc `proc_pidinfo`, 362 cwds, 3,962 open paths) | `files 20` | 4.47 to 4.59 MB | 14.7 to 15.3 ms for 20 passes (about 0.7 ms a pass) |
-| File-flag scan, made-up tree of 300 files in 30 folders (none flagged) | `flags <tree> 20` | 1.80 to 1.82 MB | 0.58 to 0.59 ms a scan |
-| File-flag scan, this repository tree (none flagged) | `flags <tree> 5` | 1.82 to 1.90 MB | 0.74 to 0.79 ms a scan |
-| Rules read (owner command, `sh` answering yes) | `command 50` | 2.08 to 2.16 MB | 14.2 to 15.7 ms for 50 asks (about 0.3 ms an ask) |
-| Board read, 500 runs | `board 500 100` | 2.05 to 2.06 MB | 31.8 to 34.0 ms for 100 asks (about 0.3 ms an ask) |
-
-Reading: every read stays under the 5 MB bar; the libproc file read is the largest at 4.6 MB, 3 MB over the empty process. Not measured: a tree with flagged files (the scan found none, so the cost of reporting a hit is not shown), and a real board file. The `flags` tree here holds 300 empty files, so a large tree costs more. Built and checked on the Mac: `cargo test --locked --test judge_folder` 17 passed, `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` clean (build used `CARGO_TARGET_DIR=/tmp/tgt`; the default target path holds a percent sign that the linker step could not write to).
+Release build of current main, `walkmem gen <root> 3750 <cache>` (made-up repositories, a kept verdict each), then `/usr/bin/time -l walkmem walk <root> <cache> count`, three runs: peak memory footprint 2,884,064, 2,900,448 and 2,982,368 bytes for a `walk` line of 7,501 folders. This is under the 5 MB bar; the 5.41 to 5.92 MB reading in the ticket does not repeat on main. On the same build: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` all pass (187 unit tests, no failure in any test file).
