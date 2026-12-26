@@ -150,7 +150,7 @@ A walk that does not own `cache.json` reads the look keeps from its first line. 
 
 A question about a path that no transcript names reads every transcript, the costliest question of the headless reader. `Transcripts::limit_misses` allows one such look for a path in each `FULL_MISS_GAP_S` (one walk pass). A second question inside the gap answers "named", which keeps the item. A keep is the safe side.
 
-The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
+The full look also fills a fixed 8 KB filter of the hash of every name any transcript holds (`Cover`), reading the transcripts a later question would leave out (a skipped one) as well. While the file stream stays in step, a later question for another path folds in only the files the stream named, then looks the name up: a name the filter lacks is named by no transcript, so the answer is "not named" with no other read. A name it holds, lost events, or a question that reaches further back than the look that built it, make a full look. The filter only grows, so it can answer "maybe" wrongly, never "no". The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
 
 When a project folder comes or goes during the gap, the history folder's own print changes. The repeat look then reads that folder once and opens only the new folders and the ones the stream named; every other folder the list holds is trusted with no `stat`.
 
@@ -251,3 +251,7 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 ### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
 
 Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.
+
+### Walk peak memory on 7,501 folders, measured on a Mac (2026-12-26)
+
+Release build of current main, `walkmem gen <root> 3750 <cache>` (made-up repositories, a kept verdict each), then `/usr/bin/time -l walkmem walk <root> <cache> count`, three runs: peak memory footprint 2,884,064, 2,900,448 and 2,982,368 bytes for a `walk` line of 7,501 folders. This is under the 5 MB bar; the 5.41 to 5.92 MB reading in the ticket does not repeat on main. On the same build: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` all pass (187 unit tests, no failure in any test file).

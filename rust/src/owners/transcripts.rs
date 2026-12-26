@@ -707,6 +707,61 @@ struct MentionHit {
 struct Mentions {
     map: HashMap<String, MentionHit>,
     bytes: usize,
+    /// Every name any transcript read since the filter was cleared holds, in one fixed table.
+    cover: Cover,
+    /// Set when a read could not open its transcript, so what it named is not known.
+    unreadable: bool,
+}
+
+/// A fixed filter (8 KB) of the hashes of every name the transcripts hold, built by one full look and followed by the
+/// files the stream names after it. A name it lacks is named by no transcript, for any `since` and `skip` of a later
+/// question; a name it holds may be named, and a full look tells. It only grows, so a transcript that shrank or went
+/// can only make it answer "maybe" again, never wrongly "no".
+#[derive(Default)]
+struct Cover {
+    bits: Vec<u64>,
+    /// The roots question it was built for, and the oldest `since` its look read down to.
+    key: String,
+    since: f64,
+    /// The stream's epoch up to which the named files are folded in.
+    epoch: u64,
+    valid: bool,
+}
+
+const COVER_WORDS: usize = 1024;
+
+impl Cover {
+    fn spots(name: &str) -> [(usize, u64); 3] {
+        let h = hash_of(name);
+        let mut out = [(0, 0); 3];
+        for (i, o) in out.iter_mut().enumerate() {
+            let x = (h.rotate_left(21 * i as u32) ^ (h >> 17)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let bit = (x >> 40) as usize % (COVER_WORDS * 64);
+            *o = (bit / 64, 1u64 << (bit % 64));
+        }
+        out
+    }
+    fn add(&mut self, name: &str) {
+        if self.bits.is_empty() {
+            self.bits = vec![0; COVER_WORDS];
+        }
+        for (w, m) in Self::spots(name) {
+            self.bits[w] |= m;
+        }
+    }
+    fn may_hold(&self, name: &str) -> bool {
+        !self.bits.is_empty()
+            && Self::spots(name)
+                .iter()
+                .all(|(w, m)| self.bits[*w] & m != 0)
+    }
+    fn restart(&mut self, key: &str, since: f64, epoch: u64) {
+        self.bits = Vec::new();
+        self.key = key.to_string();
+        self.since = since;
+        self.epoch = epoch;
+        self.valid = false;
+    }
 }
 
 /// The most bytes `Mentions` holds (names, keys and paths, with a rough cost of each entry).
@@ -784,6 +839,8 @@ pub struct Transcripts {
     named_at: HashMap<String, u64>,
     /// The full looks that read only the files named since the last miss for their path, in all.
     pub named_looks: u64,
+    /// Questions the filter of names answered with no transcript read.
+    pub cover_looks: u64,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
     /// The full looks over every transcript that `mentioned` has made.
@@ -859,6 +916,7 @@ impl Transcripts {
             epoch: 0,
             named_at: HashMap::new(),
             named_looks: 0,
+            cover_looks: 0,
             folders_read: 0,
             full_looks: 0,
             name_reads: 0,
@@ -1020,6 +1078,7 @@ impl Transcripts {
                 // Too many to keep: the next question for each path looks at every transcript again.
                 self.named_at.clear();
                 self.missed.clear();
+                self.mentions.cover.valid = false;
             }
             self.dirty_files.extend(files.iter().cloned());
             self.answer_epoch += 1;
@@ -1067,6 +1126,7 @@ impl Transcripts {
         self.dirty_files.clear();
         self.named_at.clear();
         self.missed.clear();
+        self.mentions.cover.valid = false;
         self.named_ids.clear();
         self.answers.clear();
         self.answer_epoch += 1;
@@ -1756,6 +1816,59 @@ impl Transcripts {
         Some(found)
     }
 
+    /// True when the filter of names proves no transcript names `want`: it was built by a full look this stream has
+    /// stayed in step since, the files the stream named after it are folded in now, and `want` is not in it.
+    fn cover_says_no(
+        &mut self,
+        key: &str,
+        roots: &[(String, usize)],
+        since: f64,
+        want: &str,
+    ) -> bool {
+        let c = &self.mentions.cover;
+        if !(self.file_level && self.synced && c.valid && c.key == key && since >= c.since) {
+            return false;
+        }
+        let from = c.epoch;
+        let prefix = under(&self.history_dir);
+        let files: Vec<String> = self
+            .named_at
+            .iter()
+            .filter(|(f, at)| **at > from && f.starts_with(&prefix))
+            .map(|(f, _)| f.clone())
+            .collect();
+        self.mentions.unreadable = false;
+        for file in files {
+            let Some((mtime, size)) = stat_kept(
+                self.file_level,
+                &mut self.fstats,
+                &mut self.dirty_files,
+                &mut self.files_trusted,
+                &file,
+            ) else {
+                continue;
+            };
+            if mtime == f64::NEG_INFINITY {
+                continue;
+            }
+            names_of(
+                &mut self.mentions,
+                (&mut self.name_reads, &mut self.name_bytes),
+                true,
+                (&file, size),
+                key,
+                roots,
+                want,
+            );
+            if self.mentions.unreadable {
+                self.mentions.cover.valid = false;
+                return false;
+            }
+        }
+        self.mentions.cover.epoch = self.epoch;
+        !self.mentions.cover.may_hold(want)
+    }
+
     /// True when a transcript changed at or after `since` (ms) names `path` by its full name, or a path inside it.
     /// `roots` are the `(dir, depth)` folders whose children are asked about; `skip` says which files to leave out.
     pub fn mentioned(
@@ -1789,6 +1902,11 @@ impl Transcripts {
                 .map(|s| s.split(is_name_end).next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("/");
+            if self.cover_says_no(&key, roots, since, &want) {
+                self.cover_looks += 1;
+                self.missed.remove(path);
+                return false;
+            }
             self.list(now_ms());
             self.full_looks += 1;
             if let Some(found) = self.look_at_named(path, &key, roots, skip, &want, since) {
@@ -1796,6 +1914,13 @@ impl Transcripts {
             }
             let epoch = self.epoch;
             let base = under(&self.history_dir);
+            // A look the stream is in step for builds the filter of names as it reads; the files it would leave out
+            // (a skipped one) are read too, because a later question may not leave them out.
+            let build = self.file_level && self.synced;
+            if build {
+                self.mentions.cover.restart(&key, since, epoch);
+                self.mentions.unreadable = false;
+            }
             let Transcripts {
                 kept,
                 stats,
@@ -1837,12 +1962,16 @@ impl Transcripts {
                         unsqueeze(stats[i])
                     }
                 };
-                if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
+                if mtime == f64::NEG_INFINITY || mtime < since {
+                    return false;
+                }
+                let skipped = skip(file);
+                if skipped && !build {
                     return false;
                 }
                 // A transcript written lately is the likely next one to be named: keep its empty answer and where the
                 // read stopped, so the repeat look after the gap reads only what was appended.
-                found = names_of(
+                let named = names_of(
                     mentions,
                     (name_reads, name_bytes),
                     mtime >= recent,
@@ -1851,8 +1980,12 @@ impl Transcripts {
                     roots,
                     &want,
                 );
+                found = named && !skipped;
                 found
             });
+            if build {
+                self.mentions.cover.valid = !found && !self.mentions.unreadable;
+            }
             if self.name_reads - reads_before >= GIVE_BACK_AFTER {
                 crate::give_back_memory();
             }
@@ -2134,7 +2267,10 @@ fn names_of(
                 names_in(line, dir, *depth, &mut found);
             }
         });
-        let Some(at) = at else { return true };
+        let Some(at) = at else {
+            mentions.unreadable = true;
+            return true;
+        };
         *bytes += at.saturating_sub(from);
         hit = Some(MentionHit {
             key: key.to_string(),
@@ -2143,6 +2279,9 @@ fn names_of(
         });
     }
     let Some(hit) = hit else { return true };
+    for n in &hit.names {
+        mentions.cover.add(n);
+    }
     let named = hit.names.contains(want);
     if !hit.names.is_empty() || keep_empty {
         mentions.put(file, hit, keep_empty);
