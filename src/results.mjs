@@ -83,13 +83,26 @@ export function pruneResults(dir, arg = Date.now()) {
 
 /** The "removals" check: `checked(r)` for each result of relief's `onChecked`, `lost(names)` for the canary, `hour()` once an hour. */
 export function createRemovalsCheck({ dir, now = Date.now }) {
+	// The hour's counts are kept in the settings folder, so a restart does not drop them.
+	const file = join(dir, "removals-hour.json");
 	let n = 0;
 	let stops = 0;
+	try {
+		const kept = JSON.parse(readFileSync(file, "utf8"));
+		if (Number.isFinite(kept.n) && Number.isFinite(kept.stops)) ({ n, stops } = kept);
+	} catch {}
+	const keep = () => {
+		try {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(file, JSON.stringify({ n, stops }));
+		} catch {}
+	};
 	const base = { check: "removals", engine: "node" };
 	return {
 		checked({ rule = null, stop = false, fault = false } = {}) {
 			n += 1;
 			if (stop) stops += 1;
+			keep();
 			if (fault) appendResult(dir, { ...base, fault: true, rule, item: stop ? "program" : "folder" }, { now });
 		},
 		lost(names = []) {
@@ -100,6 +113,7 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 			appendResult(dir, { ...base, n, stops }, { now });
 			n = 0;
 			stops = 0;
+			keep();
 		},
 	};
 }
