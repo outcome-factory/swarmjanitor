@@ -18,6 +18,7 @@ pub mod bulk;
 pub mod cache;
 pub mod cachefile;
 pub mod canary;
+pub mod choice;
 pub mod cli;
 pub mod clifiles;
 pub mod consts;
