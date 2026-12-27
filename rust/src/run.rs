@@ -771,13 +771,13 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
         let pass = if dirty.rescan {
-            walker.pass(root, &mut pacer)
+            walker.pass_with(root, &mut pacer, &mut |_| {})
         } else {
             walker.apply(root, &dirty.folders, &mut pacer)
         };
         folders += pass.folders;
         opened += pass.opened;
-        changed += pass.changed.len();
+        changed += pass.changed_count;
     }
     log.write(&[
         ("engine", Value::Str("rust")),
