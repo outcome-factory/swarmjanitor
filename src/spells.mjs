@@ -20,9 +20,10 @@
  * (src/judge.mjs, question 6), so each spell ends within `endWithinMs`.
  */
 
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeJson } from "./state-file.mjs";
 
 export const SPELL = { pauseAfterMs: 2 * 60_000, endWithinMs: 5 * 60_000, carryMs: 10 * 60_000 };
 
@@ -144,9 +145,7 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 			if (!cur || !dir) return;
 			// It was hot up to the stop.
 			const { apps, ...keep } = { ...cur, lastHot: now() };
-			const tmp = `${spellFile(dir)}.${process.pid}.tmp`;
-			writeFileSync(tmp, JSON.stringify(keep));
-			renameSync(tmp, spellFile(dir));
+			writeJson(spellFile(dir), keep);
 		},
 	};
 }

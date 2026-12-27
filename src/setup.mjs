@@ -34,6 +34,7 @@ import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
+import { writeJson } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
 
 /** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
@@ -534,7 +535,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		if (JSON.stringify(state) === before0) return;
 		try {
 			mkdirSync(dir, { recursive: true });
-			writeFileSync(stateFile, `${JSON.stringify(state)}\n`);
+			writeJson(stateFile, state);
 		} catch {}
 	};
 	const early = [];

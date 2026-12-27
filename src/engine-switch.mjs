@@ -9,9 +9,10 @@
  * The Rust engine (rust/src/engineswitch.rs) follows the same lease and the same file.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isAlive } from "./proc.mjs";
+import { writeJson } from "./state-file.mjs";
 import { settingsFile } from "./settings.mjs";
 
 export const ENGINES = ["node", "rust"];
@@ -90,9 +91,7 @@ export async function setEngine(dir, name, opts) {
 		}
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("settings.json is not an object: it is left as it is");
 		const before = parsed.engine === "rust" ? "rust" : "node";
-		const tmp = `${file}.tmp-${process.pid}`;
-		writeFileSync(tmp, `${JSON.stringify({ ...parsed, engine: name }, null, "\t")}\n`);
-		renameSync(tmp, file);
+		writeJson(file, { ...parsed, engine: name }, { indent: "\t" });
 		return { engine: name, changed: before !== name };
 	}, opts);
 	if (done.refused) throw new Error(done.why);

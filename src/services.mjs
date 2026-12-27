@@ -25,8 +25,9 @@
 import { execFile } from "node:child_process";
 import { judgeService } from "./judge.mjs";
 import { parseJobs } from "./launchd.mjs";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { readJson, writeJson } from "./state-file.mjs";
 import { errorClass } from "./metrics.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
@@ -112,17 +113,11 @@ export const serviceList = ({ contactsOff = false, keep = [] } = {}) => SERVICES
 export const recordFile = (dir) => join(dir, "services-acted.json");
 
 export function readRecord(dir) {
-	try {
-		return JSON.parse(readFileSync(recordFile(dir), "utf8"));
-	} catch {
-		return null;
-	}
+	return readJson(recordFile(dir));
 }
 
 function writeRecord(dir, record) {
-	const tmp = `${recordFile(dir)}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(record)}\n`);
-	renameSync(tmp, recordFile(dir));
+	writeJson(recordFile(dir), record);
 }
 
 /** `ps -o pid=,%cpu=`: pid to its CPU in percent of one core. */
