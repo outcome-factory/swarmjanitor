@@ -530,3 +530,14 @@ test("counts-are-real: an act that comes back leaves the saved sums, an ended pr
 	assert.equal(rec.freedBytes, 2 * GB);
 	assert.equal(rec.listedBytes, 3 * GB);
 });
+
+test("day-clears-counted: after the day line, no counted act is kept", async () => {
+	const now = clock();
+	const report = createReport({ log: () => {}, now, sizes: async () => new Map() });
+	report.act({ act: "remove", rule: "a", done: true, target: "/t/x", subject: "folder", freedBytes: GB });
+	report.act({ act: "end", rule: "b", done: true, target: "1 (/bin/y)", subject: "process", freedMb: 5 });
+	assert.equal(report.countedSize(), 2);
+	now.add(REPORT_MARKS.dayMs);
+	await report.tick({ diskLow: false, hot: false });
+	assert.equal(report.countedSize(), 0);
+});

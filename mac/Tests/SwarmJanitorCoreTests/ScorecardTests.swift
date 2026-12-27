@@ -12,6 +12,12 @@ import Testing
         #expect(card().windows.map(\.window) == ["6h", "1d", "1w", "1mo"])
     }
 
+    @Test func theScorecardFollowsThePeriodPicked() {
+        for period in Dashboard.Period.allCases {
+            #expect(ScorecardView.window(card(), for: period)?.window == period.rawValue)
+        }
+    }
+
     @Test func showsEveryNumberWithItsUnit() {
         let rows = ScorecardView.rows(card().windows[0].numbers)
         #expect(rows.count == 11)

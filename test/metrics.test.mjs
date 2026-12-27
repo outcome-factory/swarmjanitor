@@ -235,3 +235,9 @@ test("cli-metrics: on, off and status, and off deletes the install id", () => {
 	assert.equal(existsSync(join(home, ".swarmjanitor", "metrics-id")), false);
 	assert.equal(run("maybe").status, 64);
 });
+
+test("docs: docs/rust.md holds rules, never a dated result", () => {
+	const lines = readFileSync(new URL("../docs/rust.md", import.meta.url), "utf8").split("\n");
+	const bad = lines.filter((l) => /^Measured on/.test(l) || (/^#{1,6} /.test(l) && /\(\d{4}-\d{2}-\d{2}\)|\b\d{4}-\d{2}-\d{2}\b/.test(l)));
+	assert.deepEqual(bad, [], "results go on the ticket, not in docs/rust.md");
+});
