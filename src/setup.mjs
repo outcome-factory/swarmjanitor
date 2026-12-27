@@ -555,14 +555,24 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			// the release already (a clone of a later main) waits for the next. A local edit the release changes stops the
 			// checkout and is named.
 			const before = git(["-C", root, "rev-parse", "HEAD"]).trim();
-			git(["-C", root, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v*:refs/tags/v*"]);
+			git(["-C", root, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v*:refs/tags/v*", "+refs/heads/main:refs/remotes/origin/main"]);
 			const release = git(["-C", root, "tag", "-l", "v*.*.*", "--sort=-v:refname"]).split("\n")[0].trim();
 			const candidate = release ? git(["-C", root, "rev-parse", `${release}^{commit}`]).trim() : before;
 			installed = before;
 			const newer = candidate !== before && Number(git(["-C", root, "rev-list", "--count", `HEAD..${candidate}`])) > 0;
 			if (newer && candidate !== state.bad && candidate !== state.rejected) {
-				const fault = dry(root, candidate);
-				if (fault) {
+				// A tag is not reviewed: only a commit that reached main (through review and CI) is installed.
+				let onMain = true;
+				try {
+					git(["-C", root, "merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]);
+				} catch {
+					onMain = false;
+				}
+				const fault = onMain ? dry(root, candidate) : "";
+				if (!onMain) {
+					state.rejected = candidate;
+					early.push(`not installed ${release} (${candidate}): its commit is not on origin/main; the installed copy keeps running`);
+				} else if (fault) {
 					state.rejected = candidate;
 					early.push(`not installed ${candidate}: its engine does not load (${fault}); the installed copy keeps running`);
 				} else {
