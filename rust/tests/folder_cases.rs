@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use swarmjanitor::foldrules::{
     find_chrome_copies, find_closed_ticket_folders, find_dev_caches, find_finished_board_runs,
     find_module_caches, find_playwright_builds, find_test_folders, find_uv_entries, find_vm_images,
-    judge_chrome_copy, judge_closed_ticket_folder, judge_dev_cache, judge_finished_board_run,
-    judge_module_cache, judge_playwright_build, judge_test_folder, judge_uv_entry, judge_vm_image,
-    FOLDER_PORTED,
+    folder_ported, judge_chrome_copy, judge_closed_ticket_folder, judge_dev_cache,
+    judge_finished_board_run, judge_module_cache, judge_playwright_build, judge_test_folder,
+    judge_uv_entry, judge_vm_image,
 };
 use swarmjanitor::json::{self, Json};
 use swarmjanitor::judge::Look;
@@ -176,7 +176,7 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
     for c in cases().iter().filter(|c| c.get("tree").is_some()) {
         let name = c.get("rule").and_then(Json::as_str).unwrap();
         // The five repository rules need real git repositories to plant (`repo_folders.rs` holds their cases); the three temp rules have `temp_rules.rs`.
-        if !FOLDER_PORTED.contains(&name) || REPO_RULES.contains(&name) {
+        if !folder_ported().contains(&name) || REPO_RULES.contains(&name) {
             continue;
         }
         let id = c.get("id").and_then(Json::as_str).unwrap();

@@ -39,3 +39,23 @@ test("settings-owner-commands: each owner command is a list of strings with an a
 	assert.deepEqual(s.current(), { boards: [] });
 	assert.equal(lines.at(-1).refused, "ownerCommands: not a list");
 });
+
+test("settings write: a setup write beside a setEngine flip loses neither key", async () => {
+	const { mkdtempSync, readFileSync, writeFileSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const { setEngine } = await import("../src/engine-switch.mjs");
+	const { readSetting, writeSettings } = await import("../src/settings.mjs");
+	const dir = mkdtempSync(join(tmpdir(), "settings-write-"));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ boards: [] }));
+	await Promise.all([setEngine(dir, "rust"), writeSettings(dir, (o) => void (o.autoUpdate = true)), setEngine(dir, "node"), writeSettings(dir, (o) => void (o.errorTickets = { parent: "p" }))]);
+	const got = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.deepEqual(got.boards, []);
+	assert.equal(got.autoUpdate, true);
+	assert.deepEqual(got.errorTickets, { parent: "p" });
+	assert.ok(["node", "rust"].includes(got.engine));
+	assert.equal(readSetting(dir, "autoUpdate"), true);
+	writeFileSync(join(dir, "settings.json"), "{");
+	await assert.rejects(writeSettings(dir, () => {}), /not JSON/);
+	assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), "{");
+});

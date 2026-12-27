@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
@@ -33,7 +33,7 @@ import { setMetrics } from "./metrics.mjs";
 import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
-import { settingsFile } from "./settings.mjs";
+import { readSetting, writeSettings } from "./settings.mjs";
 import { listDirStrict } from "./walk.mjs";
 
 /** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
@@ -81,7 +81,13 @@ const readText = (file) => {
 function writeIfChanged(file, text) {
 	if (readText(file) === text) return false;
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, text);
+	let target = file;
+	try {
+		target = realpathSync(file);
+	} catch {}
+	const tmp = `${target}.tmp-${process.pid}`;
+	writeFileSync(tmp, text);
+	renameSync(tmp, target);
 	return true;
 }
 
@@ -206,7 +212,7 @@ async function refreshJob({ home, dir = settingsDir(home), label, launchctl, uid
  * settings.json holds `"autoUpdate": true`.
  */
 export async function refreshEngineJob({ home, dir = settingsDir(home), auto = false, launchctl, uid, wait }) {
-	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
+	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const r = await refreshJob({ home, dir, label: LABEL, launchctl, uid, wait });
 	if (r.changed || r.error) return { changes: r.changed ? ["rewrote the engine job and started the engine again"] : [], problems: r.error ? [r.error] : [] };
 	// A job file setup wrote whose job is not loaded (a reload that failed, a bootout): load it again.
@@ -237,7 +243,7 @@ export const rustBinary = (root) => join(root, "rust", "target", "release", "swa
 /** Where a Mac keeps cargo; launchd's PATH holds none of them. */
 const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
 /** The build command: at the lowest priority (nice 19), from the locked dependencies only. */
-export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked"] });
+export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
 /** The real build; throws "cargo not found" (code ENOCARGO) when no cargo is installed. */
 function defaultCargo({ cwd, home = homedir() }) {
 	const cargo = cargoPaths(home).find((p) => existsSync(p));
@@ -307,7 +313,7 @@ function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
  * nothing else: the Node engine's job is not touched.
  */
 export async function ensureRustJob({ home, dir = settingsDir(home), root, auto = false, launchctl, uid, wait }) {
-	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
+	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const binary = rustBinary(root);
 	if (!existsSync(binary)) return { changes: [], problems: [] };
 	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir }), { launchctl, uid, wait });
@@ -327,11 +333,15 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 	const problems = [];
 	changes.push(...carrySettings(home, dir));
 
-	const settings = readJson(settingsFile(dir));
-	if (settings.error) problems.push(`auto-update not turned on: ${settings.error}`);
-	else if (settings.value?.autoUpdate !== true) {
-		writeIfChanged(settingsFile(dir), jsonText({ ...settings.value, autoUpdate: true }));
-		changes.push("turned auto-update on (settings.json autoUpdate)");
+	if (readSetting(dir, "autoUpdate") !== true) {
+		try {
+			await writeSettings(dir, (o) => {
+				o.autoUpdate = true;
+			});
+			changes.push("turned auto-update on (settings.json autoUpdate)");
+		} catch (e) {
+			problems.push(`auto-update not turned on: ${e.message}`);
+		}
 	}
 
 	// The engine sees memory pressure and processes only through the probe: build it before the engine starts.
@@ -526,7 +536,7 @@ function defaultDry(root, commit) {
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
 export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir) }) {
-	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
+	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
 	const state = { ...readJson(stateFile).value };
 	const before0 = JSON.stringify(state);

@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
-use swarmjanitor::foldrules::FOLDER_PORTED;
+use swarmjanitor::foldrules::folder_ported;
 use swarmjanitor::judge::Look;
 use swarmjanitor::rulejudge::not_ported;
 use swarmjanitor::temprules::{
@@ -52,7 +52,7 @@ fn free() -> TempWalk {
 #[test]
 fn the_three_rules_are_no_longer_named_as_not_ported() {
     for n in ["temp-entries", "private-tmp-folders", "listed-run-folders"] {
-        assert!(FOLDER_PORTED.contains(&n), "{n}");
+        assert!(folder_ported().contains(&n), "{n}");
         assert!(!not_ported().contains(&n), "{n}");
     }
 }
