@@ -3,13 +3,13 @@
 //! give the rules part of the look print (`lookprint::look_print_rules`), so a look keep one engine wrote is reused by
 //! the other. The rules' `find` and `idle` functions are not here: the judge ports hold what the loop asks.
 //!
-//! `rules-registry.json` is printed from the Node registry (`test/rust-rules-registry.test.mjs` fails when a rule file
-//! changes and this file does not, and `tests/rules_registry.rs` fails when this module reads it wrong).
+//! The data is `src/facts.json`, the one file both engines read; there is no second copy. `tests/rules_registry.rs`
+//! fails when this module reads it wrong.
 
 use crate::json::{parse, Json};
 use crate::lookprint::RuleEntry;
 
-const REGISTRY: &str = include_str!("rules-registry.json");
+const REGISTRY: &str = include_str!("../../src/facts.json");
 
 /// One rule of the registry with its defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,19 +22,24 @@ pub struct Rule {
     pub marks: Vec<(String, Json)>,
 }
 
-/// Every rule, in the order Node loads them (the file names, sorted).
+/// Every rule of `src/facts.json`, in the order Node loads them (the rule file names, sorted); each rule's marks keep
+/// the key order of the file.
 pub fn registry() -> Vec<Rule> {
-    let Some(Json::Arr(list)) = parse(REGISTRY) else {
+    let Some(Json::Obj(map)) = parse(REGISTRY)
+        .as_ref()
+        .and_then(|f| f.get("rules").cloned())
+    else {
         return Vec::new();
     };
-    list.iter()
-        .filter_map(|r| {
+    let mut list: Vec<Rule> = map
+        .iter()
+        .filter_map(|(name, r)| {
             let s = |k: &str| r.get(k).and_then(Json::as_str).map(str::to_string);
             let Some(Json::Obj(marks)) = r.get("marks") else {
                 return None;
             };
             Some(Rule {
-                name: s("name")?,
+                name: name.clone(),
                 folder: r.get("subject")?.as_str()? == "folder",
                 owner: s("owner"),
                 judge: s("judge"),
@@ -42,7 +47,34 @@ pub fn registry() -> Vec<Rule> {
                 marks: marks.clone(),
             })
         })
-        .collect()
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
+}
+
+/// The registry as the manifest `registry::Registry::read` takes: a list of `{name, subject, owner, judge, on, marks}`.
+pub fn manifest() -> String {
+    let Some(Json::Obj(map)) = parse(REGISTRY)
+        .as_ref()
+        .and_then(|f| f.get("rules").cloned())
+    else {
+        return "[]".into();
+    };
+    let mut names: Vec<&String> = map.iter().map(|(n, _)| n).collect();
+    names.sort();
+    let one = |n: &String| {
+        let r = map.iter().find(|(k, _)| k == n).map(|(_, v)| v)?;
+        let get = |k: &str| r.get(k).cloned().unwrap_or(Json::Null);
+        Some(Json::Obj(vec![
+            ("name".into(), Json::Str(n.clone())),
+            ("subject".into(), get("subject")),
+            ("owner".into(), get("owner")),
+            ("judge".into(), get("judge")),
+            ("on".into(), get("on")),
+            ("marks".into(), get("marks")),
+        ]))
+    };
+    Json::Arr(names.into_iter().filter_map(one).collect()).render()
 }
 
 /// The last value of `key` (a repeated key in a file is read as `JSON.parse` reads it).
