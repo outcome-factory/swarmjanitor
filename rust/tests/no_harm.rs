@@ -65,6 +65,8 @@ const LIST_WRITER: &str = "transcripts.rs";
 const CLI_WRITER: &str = "clifiles.rs";
 /// The file that keeps the counts of the roots past the walk's cap: written to a new file and renamed over the old.
 const BIG_WRITER: &str = "bigroots.rs";
+/// The file that appends the verdicts it gives on Node's saved facts, and rolls its output file by a rename.
+const CHOICE_WRITER: &str = "choice.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
@@ -72,7 +74,11 @@ fn forbidden_in(text: &str) -> Option<&'static str> {
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
     let writer = file.file_name().is_some_and(|n| {
-        n == CACHE_WRITER || n == LIST_WRITER || n == CLI_WRITER || n == BIG_WRITER
+        n == CACHE_WRITER
+            || n == LIST_WRITER
+            || n == CLI_WRITER
+            || n == BIG_WRITER
+            || n == CHOICE_WRITER
     });
     FORBIDDEN
         .iter()

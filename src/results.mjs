@@ -26,23 +26,55 @@ export function appendResult(dir, line, { now = Date.now } = {}) {
 	} catch {}
 }
 
-/** Drops the lines older than 60 days. Nothing is rewritten when none is that old. */
-export function pruneResults(dir, { now = Date.now } = {}) {
+export const RESULTS = "results.jsonl";
+export const KEEP_DAYS = 60;
+
+/** Appends readings `{ check, ...fields }` (`at`: ms or text, else now); a reading with no `check` is refused. Returns how many were written. */
+export function appendResults(dir, readings, now = Date.now()) {
+	const lines = readings.filter((r) => r && typeof r.check === "string").map(({ at, ...rest }) => `${JSON.stringify({ at: new Date(at ?? now).toISOString(), ...rest })}\n`);
+	if (lines.length) appendFileSync(resultsFile(dir), lines.join(""));
+	return lines.length;
+}
+
+/** The readings of the file, oldest first, from `sinceMs` on; a line that is not JSON is left out. */
+export function readResults(dir, sinceMs = 0) {
+	let text;
+	try {
+		text = readFileSync(resultsFile(dir), "utf8");
+	} catch {
+		return [];
+	}
+	const out = [];
+	for (const line of text.split("\n")) {
+		try {
+			const r = JSON.parse(line);
+			if (Date.parse(r.at) >= sinceMs) out.push(r);
+		} catch {}
+	}
+	return out;
+}
+
+/** Drops the lines older than 60 days (`arg`: a time in ms, or `{ now }` giving a clock). Returns the lines kept; nothing is rewritten when none is that old. */
+export function pruneResults(dir, arg = Date.now()) {
+	const at = typeof arg === "number" ? arg : (arg?.now ?? Date.now)();
 	const file = resultsFile(dir);
 	try {
 		const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
 		const keep = lines.filter((l) => {
 			try {
-				return Date.parse(JSON.parse(l).at) >= now() - KEEP_MS;
+				return Date.parse(JSON.parse(l).at) >= at - KEEP_MS;
 			} catch {
 				return false;
 			}
 		});
-		if (keep.length === lines.length) return;
+		if (keep.length === lines.length) return keep.length;
 		const tmp = `${file}.${process.pid}.tmp`;
 		writeFileSync(tmp, keep.length ? `${keep.join("\n")}\n` : "");
 		renameSync(tmp, file);
-	} catch {}
+		return keep.length;
+	} catch {
+		return 0;
+	}
 }
 
 /** The "removals" check: `checked(r)` for each result of relief's `onChecked`, `lost(names)` for the canary, `hour()` once an hour. */

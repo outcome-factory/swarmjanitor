@@ -13,6 +13,8 @@ pub const PROCESS_LIST_EVERY_S: u64 = 60;
 pub const TRANSCRIPT_EVERY_S: u64 = 60;
 /// The transcript history is looked at every 30 seconds; the file event stream says which folders to open.
 pub const TRANSCRIPT_LOOK_EVERY_S: u64 = 30;
+/// Seconds between two passes over the saved facts of the Node engine's choices (`choice.rs`).
+pub const CHOICE_EVERY_S: u64 = 60;
 /// The disk walk runs every 15 minutes.
 pub const WALK_EVERY_S: u64 = 900;
 /// The owner readers' pass was measured on a 2 minute pass at 500 sessions (docs/rust.md, "Owner readers cadence").

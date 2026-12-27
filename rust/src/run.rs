@@ -1027,6 +1027,21 @@ fn run_inner<W: Write>(
                 log_spell(log, &c);
             }
         }
+        // The saved facts of the Node engine's choices, judged again; the verdicts are written down and nothing is done.
+        if let Some(dir) = report_file.and_then(Path::parent) {
+            if done % crate::consts::CHOICE_EVERY_S == 0 {
+                let cpu0 = crate::cpu_ms();
+                let judged = crate::choice::pass(dir);
+                if judged > 0 {
+                    log.write(&[
+                        ("engine", Value::Str("rust")),
+                        ("event", Value::Str("choices")),
+                        ("judged", Value::Int(judged as i64)),
+                        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                    ]);
+                }
+            }
+        }
         std::thread::sleep(wait);
         done += 1;
         report.turns = done;
