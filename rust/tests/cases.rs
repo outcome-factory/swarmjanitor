@@ -4,7 +4,7 @@
 use std::fs;
 
 use swarmjanitor::bulk::{self, Marks};
-use swarmjanitor::jsonv::{self, Value};
+use swarmjanitor::json::{self, Json};
 use swarmjanitor::owners::board::Board;
 use swarmjanitor::owners::SessionMarks;
 use swarmjanitor::rulejudge::{judge_process, not_ported, rule, HeadlessJob, Look};
@@ -15,7 +15,7 @@ const NOW: i64 = 1_800_000_000_000;
 const MINUTE: i64 = 60_000;
 const USER: u32 = 501;
 
-fn cases() -> Vec<Value> {
+fn cases() -> Vec<Json> {
     // `SJ_CASES_DIR` names a folder of random cases the Node engine judged (ops/fuzz-engines.mjs): they are read in its place.
     let own = std::env::var("SJ_CASES_DIR").ok();
     let dir = own
@@ -30,7 +30,7 @@ fn cases() -> Vec<Value> {
     files
         .iter()
         .flat_map(|f| {
-            jsonv::parse(&fs::read_to_string(f).expect("read"))
+            json::parse(&fs::read_to_string(f).expect("read"))
                 .expect("valid json")
                 .arr()
                 .to_vec()
@@ -38,31 +38,34 @@ fn cases() -> Vec<Value> {
         .collect()
 }
 
-fn world(c: &Value) -> Vec<Process> {
-    let now = c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64);
+fn world(c: &Json) -> Vec<Process> {
+    let now = c
+        .get("now")
+        .and_then(Json::as_f64)
+        .map_or(NOW, |n| n as i64);
     c.get("processes")
-        .map(Value::arr)
+        .map(Json::arr)
         .unwrap_or(&[])
         .iter()
         .map(|p| {
-            let age = p.get("ageMinutes").and_then(Value::num).unwrap_or(120.0);
-            let other = p.get("other").and_then(Value::bool).unwrap_or(false);
+            let age = p.get("ageMinutes").and_then(Json::as_f64).unwrap_or(120.0);
+            let other = p.get("other").and_then(Json::as_bool).unwrap_or(false);
             Process {
-                pid: p.get("pid").and_then(Value::num).unwrap_or(0.0) as i32,
-                ppid: p.get("ppid").and_then(Value::num).unwrap_or(0.0) as i32,
+                pid: p.get("pid").and_then(Json::as_f64).unwrap_or(0.0) as i32,
+                ppid: p.get("ppid").and_then(Json::as_f64).unwrap_or(0.0) as i32,
                 uid: if other { USER + 1 } else { USER },
                 started_ms: now - (age * MINUTE as f64) as i64,
                 footprint_kb: p
                     .get("mb")
-                    .and_then(Value::num)
+                    .and_then(Json::as_f64)
                     .map_or(0, |m| m as u64 * 1024),
                 stopped: p
                     .get("state")
-                    .and_then(Value::str)
+                    .and_then(Json::as_str)
                     .is_some_and(|s| s.starts_with('T')),
                 command: p
                     .get("command")
-                    .and_then(Value::str)
+                    .and_then(Json::as_str)
                     .unwrap_or("")
                     .to_string(),
                 ..Process::default()
@@ -71,23 +74,23 @@ fn world(c: &Value) -> Vec<Process> {
         .collect()
 }
 
-fn heat(c: &Value, key: &str) -> bool {
+fn heat(c: &Json, key: &str) -> bool {
     c.get("heat")
         .and_then(|h| h.get(key))
-        .and_then(Value::bool)
+        .and_then(Json::as_bool)
         .unwrap_or(false)
 }
 
 /// The recorded open files of each process; a case that records none leaves them unread.
-fn open_files(c: &Value) -> Option<std::collections::HashMap<i32, Vec<OpenFile>>> {
-    let Value::Obj(m) = c.get("openFiles")? else {
+fn open_files(c: &Json) -> Option<std::collections::HashMap<i32, Vec<OpenFile>>> {
+    let Json::Obj(m) = c.get("openFiles")? else {
         return None;
     };
     Some(
         m.iter()
             .map(|(k, v)| {
                 let s =
-                    |f: &Value, n: &str| f.get(n).and_then(Value::str).unwrap_or("").to_string();
+                    |f: &Json, n: &str| f.get(n).and_then(Json::as_str).unwrap_or("").to_string();
                 let files = v
                     .arr()
                     .iter()
@@ -104,8 +107,8 @@ fn open_files(c: &Value) -> Option<std::collections::HashMap<i32, Vec<OpenFile>>
 }
 
 /// The recorded session marks of each process.
-fn marks(c: &Value) -> std::collections::HashMap<i32, SessionMarks> {
-    let Some(Value::Obj(m)) = c.get("owners") else {
+fn marks(c: &Json) -> std::collections::HashMap<i32, SessionMarks> {
+    let Some(Json::Obj(m)) = c.get("owners") else {
         return Default::default();
     };
     m.iter()
@@ -113,45 +116,49 @@ fn marks(c: &Value) -> std::collections::HashMap<i32, SessionMarks> {
             (
                 k.parse().unwrap(),
                 SessionMarks {
-                    pid: v.get("pid").and_then(Value::num).map(|n| n as i32),
-                    session: v.get("session").and_then(Value::str).map(str::to_string),
+                    pid: v.get("pid").and_then(Json::as_f64).map(|n| n as i32),
+                    session: v.get("session").and_then(Json::as_str).map(str::to_string),
                 },
             )
         })
         .collect()
 }
 
-fn look(c: &Value, procs: Vec<Process>) -> Look {
+fn look(c: &Json, procs: Vec<Process>) -> Look {
     let mut tcp = std::collections::HashMap::new();
-    if let Some(Value::Obj(m)) = c.get("tcp") {
+    if let Some(Json::Obj(m)) = c.get("tcp") {
         for (k, v) in m {
-            let flag = |n: &str| v.get(n).and_then(Value::num).unwrap_or(0.0) != 0.0;
+            let flag = |n: &str| v.get(n).and_then(Json::as_f64).unwrap_or(0.0) != 0.0;
             tcp.insert(k.parse().unwrap(), (flag("listening"), flag("connected")));
         }
     }
-    let quiet = c.get("quietMinutes").and_then(Value::num).unwrap_or(0.0);
+    let quiet = c.get("quietMinutes").and_then(Json::as_f64).unwrap_or(0.0);
     let quiet_ms = procs
         .iter()
         .map(|p| (p.pid, (quiet * MINUTE as f64) as i64))
         .collect();
     let boards = c
         .get("boards")
-        .map(Value::arr)
+        .map(Json::arr)
         .unwrap_or(&[])
         .iter()
         .map(|b| Board {
-            worktrees: b.get("worktrees").and_then(Value::str).unwrap_or("").into(),
+            worktrees: b
+                .get("worktrees")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .into(),
             work: None,
             runs: b
                 .get("runs")
-                .map(Value::arr)
+                .map(Json::arr)
                 .unwrap_or(&[])
                 .iter()
                 .map(|r| {
                     (
-                        r.get("id").and_then(Value::str).unwrap_or("").to_string(),
+                        r.get("id").and_then(Json::as_str).unwrap_or("").to_string(),
                         r.get("state")
-                            .and_then(Value::str)
+                            .and_then(Json::as_str)
                             .unwrap_or("")
                             .to_string(),
                     )
@@ -162,19 +169,25 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
         .collect();
     let headless = c
         .get("headless")
-        .map(Value::arr)
+        .map(Json::arr)
         .unwrap_or(&[])
         .iter()
         .map(|h| {
-            let pid = h.get("pid").and_then(Value::num).unwrap() as i32;
-            let wrote = h.get("wroteMinutesAgo").and_then(Value::num).unwrap_or(0.0);
+            let pid = h.get("pid").and_then(Json::as_f64).unwrap() as i32;
+            let wrote = h
+                .get("wroteMinutesAgo")
+                .and_then(Json::as_f64)
+                .unwrap_or(0.0);
             let started = procs
                 .iter()
                 .find(|p| p.pid == pid)
                 .map_or(0, |p| p.started_ms);
-            let now = c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64);
+            let now = c
+                .get("now")
+                .and_then(Json::as_f64)
+                .map_or(NOW, |n| n as i64);
             let quiet_ms = (now - started).min((wrote * MINUTE as f64) as i64);
-            let cwd = h.get("cwd").and_then(Value::str).map(str::to_string);
+            let cwd = h.get("cwd").and_then(Json::as_str).map(str::to_string);
             (pid, HeadlessJob { cwd, quiet_ms })
         })
         .collect();
@@ -182,41 +195,44 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
         .iter()
         .filter(|p| {
             c.get("processes")
-                .map(Value::arr)
+                .map(Json::arr)
                 .unwrap_or(&[])
                 .iter()
                 .any(|q| {
-                    q.get("pid").and_then(Value::num) == Some(p.pid as f64)
+                    q.get("pid").and_then(Json::as_f64) == Some(p.pid as f64)
                         && q.get("state")
-                            .and_then(Value::str)
+                            .and_then(Json::as_str)
                             .is_some_and(|s| s.contains('+'))
                 })
                 || c.get("foreground")
-                    .map(Value::arr)
+                    .map(Json::arr)
                     .unwrap_or(&[])
                     .iter()
-                    .any(|f| f.num() == Some(p.pid as f64))
+                    .any(|f| f.as_f64() == Some(p.pid as f64))
         })
         .map(|p| p.pid)
         .collect();
     let text = |n: &str| {
         c.get("marks")
             .and_then(|m| m.get(n))
-            .and_then(Value::str)
+            .and_then(Json::as_str)
             .unwrap_or("")
             .to_string()
     };
     // `runaway-agent-command`: how long memory has been critical, the Mac's memory, and the folder each command runs in
     // (a plain folder in no checkout; "dirty" is a checkout with local changes; "unknown" cannot be read).
-    let now = c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64);
+    let now = c
+        .get("now")
+        .and_then(Json::as_f64)
+        .map_or(NOW, |n| n as i64);
     let mut cwds = std::collections::HashMap::new();
     let mut checkout_git = std::collections::HashMap::new();
-    if c.get("rule").and_then(Value::str) == Some("runaway-agent-command") {
+    if c.get("rule").and_then(Json::as_str) == Some("runaway-agent-command") {
         let given = c.get("cwd");
         for p in &procs {
             let how = given
                 .and_then(|g| g.get(&p.pid.to_string()))
-                .and_then(Value::str)
+                .and_then(Json::as_str)
                 .unwrap_or("plain");
             match how {
                 "unknown" => {}
@@ -237,9 +253,9 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
     Look {
         critical_since_ms: c
             .get("criticalSeconds")
-            .and_then(Value::num)
+            .and_then(Json::as_f64)
             .map(|s| now - (s * 1000.0) as i64),
-        total_mb: c.get("totalMb").and_then(Value::num),
+        total_mb: c.get("totalMb").and_then(Json::as_f64),
         cwds,
         checkout_git,
         bulk_marks: Some(Marks {
@@ -260,22 +276,25 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
         marks: Some(marks(c)),
         launchd_pids: Some(Default::default()),
         sessions_readable: true,
-        mem_long: c.get("memSpell").and_then(Value::bool).unwrap_or(false),
+        mem_long: c.get("memSpell").and_then(Json::as_bool).unwrap_or(false),
         user_id: Some(USER),
-        now_ms: c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64),
+        now_ms: c
+            .get("now")
+            .and_then(Json::as_f64)
+            .map_or(NOW, |n| n as i64),
         home: "/Users/test".into(),
         ..Look::default()
     }
 }
 
 /// One ported process case against the verdict Node gave it: how many verdicts it held. Panics when they differ.
-fn check_process_case(c: &Value) -> usize {
+fn check_process_case(c: &Json) -> usize {
     let mut ran = 0;
-    let name = c.get("rule").and_then(Value::str).unwrap();
+    let name = c.get("rule").and_then(Json::as_str).unwrap();
     if !PORTED.contains(&name) {
         return 0;
     }
-    let id = c.get("id").and_then(Value::str).unwrap();
+    let id = c.get("id").and_then(Json::as_str).unwrap();
     let procs = world(c);
     let l = look(c, procs.clone());
     let ctx = FindCtx {
@@ -300,20 +319,20 @@ fn check_process_case(c: &Value) -> usize {
         find(name, &procs, &ctx)
     };
     for e in c.get("expect").unwrap().arr() {
-        let pid = e.get("pid").and_then(Value::num).unwrap() as i32;
+        let pid = e.get("pid").and_then(Json::as_f64).unwrap() as i32;
         let p = found
             .iter()
             .find(|p| p.pid == pid)
             .unwrap_or_else(|| panic!("{id}: {pid} is not found"));
         let got = judge_process(name, p, &l);
-        match e.get("verdict").and_then(Value::str).unwrap() {
+        match e.get("verdict").and_then(Json::as_str).unwrap() {
             "go" => {
                 assert!(
                     matches!(got, Verdict::Remove(_)),
                     "{id}: {pid} gave {got:?}"
                 );
                 assert_eq!(
-                    e.get("act").and_then(Value::str),
+                    e.get("act").and_then(Json::as_str),
                     Some(rule(name).unwrap().act.as_str()),
                     "{id}"
                 );
@@ -322,7 +341,7 @@ fn check_process_case(c: &Value) -> usize {
                 got,
                 Verdict::Keep(
                     // Node reads the checkout itself and says it has no remote; Rust is handed git's answer.
-                    match e.get("reason").and_then(Value::str).unwrap() {
+                    match e.get("reason").and_then(Json::as_str).unwrap() {
                         "unsaved work: a git checkout with no remote" => {
                             "unsaved work: a git checkout with local changes"
                         }
@@ -346,7 +365,7 @@ fn check_process_case(c: &Value) -> usize {
         .unwrap()
         .arr()
         .iter()
-        .map(|v| v.num().unwrap() as i32)
+        .map(|v| v.as_f64().unwrap() as i32)
         .collect();
     assert_eq!(left, want, "{id}: the processes the rule leaves");
     ran
@@ -395,7 +414,7 @@ fn a_rule_not_ported_keeps_every_process_it_is_given() {
     let names = not_ported();
     assert!(!names.contains(&"worktrees") && !names.contains(&"dead-test-runs"));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
-        let name = c.get("rule").and_then(Value::str).unwrap();
+        let name = c.get("rule").and_then(Json::as_str).unwrap();
         if PORTED.contains(&name) {
             continue;
         }

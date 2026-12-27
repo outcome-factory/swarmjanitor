@@ -27,6 +27,13 @@ impl Json {
             _ => None,
         }
     }
+    /// The items of an array; empty for anything else.
+    pub fn arr(&self) -> &[Json] {
+        match self {
+            Json::Arr(a) => a,
+            _ => &[],
+        }
+    }
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Json::Num(n) if n.fract() == 0.0 && n.abs() < 9e15 => Some(*n as i64),
