@@ -17,7 +17,7 @@
 import { realpathSync } from "node:fs";
 import { platform, within } from "./platform/index.mjs";
 
-export const { LSOF_BIN, parseLsofCwds, liveCwds } = platform;
+export const { parseLsofCwds, liveCwds } = platform;
 
 /**
  * Pure: `true` when any cwd is `dir` or inside it, `false` when none is,
