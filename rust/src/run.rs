@@ -421,7 +421,7 @@ fn walk_once<W: Write>(
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-        let pass = walker.pass_with(root, &mut pacer, &mut |_| {});
+        let pass = walker.pass_root(root, &mut pacer, &mut |_| {});
         folders += pass.folders;
         opened += pass.opened;
         changed += pass.changed_count;
@@ -771,9 +771,9 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
         let pass = if dirty.rescan {
-            walker.pass_with(root, &mut pacer, &mut |_| {})
+            walker.pass_root(root, &mut pacer, &mut |_| {})
         } else {
-            walker.apply(root, &dirty.folders, &mut pacer)
+            walker.apply_root(root, &dirty.folders, &mut pacer)
         };
         folders += pass.folders;
         opened += pass.opened;

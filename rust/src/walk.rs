@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How the walk rests. `hot` says memory is hot; `rest` waits one rest. Both are given by the caller, so a test
 /// runs the walk with no clock and no sleep.
@@ -264,6 +264,8 @@ pub struct Pass {
     pub folders: usize,
     /// Folders it opened with `read_dir`.
     pub opened: usize,
+    /// True when the tree grew past the cap, so this root was counted and no tree of it is kept.
+    pub over: bool,
 }
 
 /// The walk and its cache of folder times.
@@ -271,6 +273,11 @@ pub struct Pass {
 pub struct Walker {
     tree: Tree,
     cap: usize,
+    /// Roots too big for the cap: the time of their last count and the folders it found. The walker keeps one tree
+    /// for all roots, so a root past the cap has none to repeat from and each pass reads it whole; `pass_root` and
+    /// `apply_root` read it again only after `big_repeat`.
+    big: Vec<(String, Instant, usize)>,
+    big_repeat: Duration,
 }
 
 impl Default for Walker {
@@ -278,6 +285,8 @@ impl Default for Walker {
         Walker {
             tree: Tree::default(),
             cap: TREE_CAP,
+            big: Vec::new(),
+            big_repeat: BIG_REPEAT,
         }
     }
 }
@@ -304,6 +313,70 @@ impl Walker {
             cap,
             ..Walker::default()
         }
+    }
+
+    /// A walker that counts a root past its cap again only after `every` (a test's short wait).
+    pub fn with_big_repeat(every: Duration) -> Walker {
+        Walker {
+            big_repeat: every,
+            ..Walker::default()
+        }
+    }
+
+    /// The folders of a big root counted less than `big_repeat` ago, or `None` when it is to be read.
+    fn held(&self, root: &str) -> Option<Pass> {
+        self.big
+            .iter()
+            .find(|(r, at, _)| r == root && at.elapsed() < self.big_repeat)
+            .map(|(_, _, n)| Pass {
+                folders: *n,
+                over: true,
+                ..Pass::default()
+            })
+    }
+
+    fn note_big(&mut self, root: &str, pass: &Pass) {
+        self.big.retain(|(r, _, _)| r != root);
+        if pass.over {
+            self.big
+                .push((root.to_string(), Instant::now(), pass.folders));
+        }
+    }
+
+    /// `pass_with` for a loop that walks many roots with this one walker: a root past the cap that was counted less
+    /// than `big_repeat` ago gives its last count and reads nothing, since a whole read of it costs the same each time.
+    pub fn pass_root(
+        &mut self,
+        root: &str,
+        pacer: &mut Pacer,
+        on_changed: &mut dyn FnMut(&std::path::Path),
+    ) -> Pass {
+        if let Some(held) = self.held(root) {
+            return held;
+        }
+        let pass = self.pass_with(root, pacer, on_changed);
+        self.note_big(root, &pass);
+        pass
+    }
+
+    /// `apply` for a loop that walks many roots: a held big root is not read (its next whole count finds the change),
+    /// and a root that has no tree here is read only in the folders the stream named, never whole.
+    pub fn apply_root(&mut self, root: &str, dirty: &[String], pacer: &mut Pacer) -> Pass {
+        if let Some(held) = self.held(root) {
+            return held;
+        }
+        if self.tree.len() == 0 || self.tree.name(0) != root.as_bytes() {
+            let named: Vec<&str> = dirty
+                .iter()
+                .map(|d| d.trim_end_matches('/'))
+                .filter(|d| Path::new(d).starts_with(root))
+                .collect();
+            if named.is_empty() {
+                return Pass::default();
+            }
+            return self.pass_events(&named);
+        }
+        self.apply(root, dirty, pacer)
     }
 
     /// Bytes the cache holds now.
@@ -383,6 +456,7 @@ impl Walker {
         let (over, streamed) = (sink.over, sink.streamed);
         fresh.shrink();
         out.folders = if over { streamed } else { fresh.len() };
+        out.over = over;
         self.tree = fresh;
         out
     }
@@ -478,6 +552,8 @@ fn copy_subtree(old: &Tree, fresh: &mut Tree, o: usize) {
 /// The most folders one tree keeps. A walk over a bigger tree lets the tree go and only counts the rest of its folders:
 /// the counts are all the loop reads from a pass, and 967,000 folders of names held about 12 MB, over the 5 MB bar.
 const TREE_CAP: usize = 32_768;
+/// How long a root past the cap goes uncounted by the loop (a day).
+const BIG_REPEAT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Counts the folders under `path` (and `path` itself) with no tree: each one is named to the sink as changed.
 fn count_visit(path: &mut PathBuf, pacer: &mut Pacer, sink: &mut Sink) {
@@ -715,6 +791,43 @@ mod tests {
         assert_eq!(small.pass(&r, &mut pacer).folders, 31);
         assert!(small.bytes() > 0);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_big_root_is_counted_once_and_a_root_with_no_tree_is_read_only_where_named() {
+        let base = std::env::temp_dir().join(format!("sj-big-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for i in 0..10 {
+            fs::create_dir_all(base.join(format!("big/d{i}/x/y"))).unwrap();
+        }
+        fs::create_dir_all(base.join("small/a")).unwrap();
+        let (big, small) = (
+            base.join("big").to_str().unwrap().to_string(),
+            base.join("small").to_str().unwrap().to_string(),
+        );
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        let mut w = Walker::with_cap(8);
+        w.big_repeat = Duration::from_secs(3600);
+        let first = w.pass_root(&big, &mut pacer, &mut |_| ());
+        assert!(first.over && first.folders == 31 && first.opened == 31);
+        // The big root is held: its count comes back and nothing is read; a new folder in it is not seen yet.
+        fs::create_dir(base.join("big/d0/new")).unwrap();
+        let held = w.pass_root(&big, &mut pacer, &mut |_| ());
+        assert_eq!((held.folders, held.opened, held.over), (31, 0, true));
+        let dirty = vec![format!("{big}/d0")];
+        assert_eq!(w.apply_root(&big, &dirty, &mut pacer).opened, 0);
+        // The small root has no tree: the stream's folders are opened and no more; nothing named reads nothing.
+        assert_eq!(w.pass_root(&small, &mut pacer, &mut |_| ()).folders, 2);
+        let other = vec![format!("{big}/d1")];
+        assert_eq!(w.apply_root(&small, &other, &mut pacer).opened, 0);
+        // A held root is read again once its wait is over.
+        let mut quick = Walker::with_big_repeat(Duration::ZERO);
+        quick.cap = 8;
+        assert_eq!(quick.pass_root(&big, &mut pacer, &mut |_| ()).folders, 32);
+        assert_eq!(quick.pass_root(&big, &mut pacer, &mut |_| ()).opened, 32);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
