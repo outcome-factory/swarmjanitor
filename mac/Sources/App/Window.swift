@@ -49,6 +49,10 @@ struct RowView: View {
     }
 }
 
+/// Four columns of this width and three 10 pt gaps come to 286 pt, inside the 292 pt of a 320 pt window with 14 pt padding;
+/// "not measured" at 11 pt is 72 pt on one line, so it wraps to two lines here.
+let barColumnWidth: CGFloat = 64
+
 struct SpaceGraph: View {
     let bars: [Dashboard.Bar]
     let chosen: Dashboard.Period
@@ -63,8 +67,9 @@ struct SpaceGraph: View {
                         .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
                         .opacity(bar.bytes == nil ? 0.25 : 1)
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
-                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
+                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 }
+                .frame(width: barColumnWidth)
                 .accessibilityElement(children: .combine)
             }
         }
