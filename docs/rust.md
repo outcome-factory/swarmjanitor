@@ -83,7 +83,7 @@ Accepted, on purpose: the first look costs about 40 ms once per start, because e
 - Compare with Node on the same Mac, the same tree and the same number of passes.
 - Say in the result: the machine kind, the build, the number of runs, and whether the tree was made up.
 - Linux is a proxy: [rust-experiments/run.sh](rust-experiments/run.sh) polls `VmHWM` and CPU ticks. A Linux number is labelled Linux and never stands for a Mac number.
-- Linux with no C compiler: `rust/.cargo/config.toml` points the musl target at `rust-lld`, so run from `rust/` with `--target x86_64-unknown-linux-musl`.
+- Linux with no C compiler: set `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld` and run from `rust/` with `--target x86_64-unknown-linux-musl`, which links with the linker that ships with Rust.
 - The peak footprint of `/bin/ps` itself: `/usr/bin/time -l /bin/ps ...` prints no "peak memory footprint" line for a setuid root program run by another user, only the maximum resident size. Run it as root for the true number. Without root, copy `/bin/ps` to a temporary folder (the copy is not setuid), time that copy with the arguments the engine uses (`-Eaxww -o pid=,lstart=,command=`, and `-o pid=,stat= -p <pids>`), read only the two summary lines (never print the `-E` output: it holds process environments), and label the result as a copy run as the owner.
 
 ## Small Rust tools and licences

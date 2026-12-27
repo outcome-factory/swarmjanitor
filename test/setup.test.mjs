@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const dry = () => null;
@@ -72,6 +72,8 @@ function oldWorld() {
 	write(join(apps, "Swarm Janitor.app", "Contents", "MacOS", "Swarm Janitor"), "app");
 	return { home, apps };
 }
+
+const TP_PKG = OLD["trash-panda"].pkg;
 
 test("setup-moves-and-installs: old settings copied, scripts and metrics carried, jobs loaded, hook and auto-update on", async () => {
 	const { home, apps } = oldWorld();
@@ -167,7 +169,7 @@ function installedWorld() {
 	for (const app of ["Virama.app", "Trash Panda.app", "Swarm Janitor.app"]) write(join(apps, app, "Contents", "Info.plist"), app);
 	mkdirSync(join(home, ".local", "bin"), { recursive: true });
 	symlinkSync(join(home, ".virama", "app", "bin", "virama.mjs"), join(home, ".local", "bin", "virama"));
-	const packages = new Set(["virama", "@oficiallyakshay/trash-panda", "made-up-other"]);
+	const packages = new Set(["virama", TP_PKG, "made-up-other"]);
 	const npmCalls = [];
 	const npm = (args) => {
 		npmCalls.push(args.join(" "));
@@ -239,9 +241,9 @@ test("retire-local-prefix: old packages installed under ~/.local are uninstalled
 	const w = installedWorld();
 	// Both old packages live under ~/.local (installed with --prefix ~/.local); npm's own global folder has neither.
 	mkdirSync(join(w.home, ".local", "lib", "node_modules"), { recursive: true });
-	const local = new Set(["virama", "@oficiallyakshay/trash-panda"]);
+	const local = new Set(["virama", TP_PKG]);
 	w.packages.delete("virama");
-	w.packages.delete("@oficiallyakshay/trash-panda");
+	w.packages.delete(TP_PKG);
 	const calls = [];
 	const npm = (args) => {
 		calls.push(args.join(" "));
@@ -256,7 +258,7 @@ test("retire-local-prefix: old packages installed under ~/.local are uninstalled
 	assert.deepEqual([...local], []);
 	assert.deepEqual([...w.packages], ["made-up-other"]);
 	assert.ok(r.changes.includes("uninstalled the package virama from ~/.local"));
-	assert.ok(r.changes.includes("uninstalled the package @oficiallyakshay/trash-panda from ~/.local"));
+	assert.ok(r.changes.includes(`uninstalled the package ${TP_PKG} from ~/.local`));
 	calls.length = 0;
 	const again = await retire({ home: w.home, apps: [w.apps], npm, quitApp: w.quitApp, ...w.ctl });
 	assert.deepEqual(again, { changes: [], problems: [] });
