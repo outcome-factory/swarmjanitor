@@ -13,6 +13,15 @@ use crate::consts::{MEMORY_BAR_BYTES, VERSION};
 use crate::log::{iso, json_string};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
+
+/// The report as it was last written at a turn's end, and when any report was last written: the walk rests between its
+/// slices, and one first walk takes much longer than an hour, so the rest refreshes the file from these (`refresh`).
+static LAST: Mutex<Option<Report>> = Mutex::new(None);
+static LAST_AT_MS: AtomicI64 = AtomicI64::new(0);
+/// The least time between two refreshes during a walk.
+pub const REFRESH_MS: i64 = 10_000;
 
 /// What the preview has counted so far.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -157,6 +166,10 @@ impl Report {
 
     /// Rewrites `file` with the report. A failed write is dropped: the report must never stop the engine.
     pub fn write(&self, file: &Path, at_ms: i64) {
+        if let Ok(mut last) = LAST.lock() {
+            *last = Some(self.clone());
+        }
+        LAST_AT_MS.store(at_ms, Ordering::Relaxed);
         let text = self.render(at_ms, &Reading::take());
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .write(true)
@@ -167,6 +180,23 @@ impl Report {
             let _ = f.write_all(text.as_bytes());
         }
     }
+}
+
+/// Whether a refresh at `at_ms` is due, the last report having been written at `last_ms`.
+fn due(at_ms: i64, last_ms: i64) -> bool {
+    at_ms - last_ms >= REFRESH_MS
+}
+
+/// Rewrites `file` with this process's memory and CPU now and the counts of the last turn's report, at most once in
+/// `REFRESH_MS`. The walk calls it as it rests, so a walk that runs for hours does not leave the file, and the hourly
+/// compare that reads it, at the figures of an earlier run. Gives true when it wrote.
+pub fn refresh(file: &Path, at_ms: i64) -> bool {
+    if !due(at_ms, LAST_AT_MS.load(Ordering::Relaxed)) {
+        return false;
+    }
+    let report = LAST.lock().ok().and_then(|l| l.clone()).unwrap_or_default();
+    report.write(file, at_ms);
+    true
 }
 
 #[cfg(test)]
@@ -267,5 +297,16 @@ mod tests {
         }
         assert_eq!(r.diffs.len(), MAX_DIFFS);
         assert_eq!(r.differs as usize, MAX_DIFFS + 5);
+    }
+
+    #[test]
+    fn a_refresh_is_due_once_in_ten_seconds_and_writes_this_process_figures() {
+        assert!(!due(1_000_000 + REFRESH_MS - 1, 1_000_000));
+        assert!(due(1_000_000 + REFRESH_MS, 1_000_000));
+        let file = std::env::temp_dir().join(format!("sj-refresh-{}.json", std::process::id()));
+        Report::default().write(&file, 5);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"own\":{\"mb\":"), "{text}");
+        std::fs::remove_file(&file).unwrap();
     }
 }
