@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { readJobPids } from "./launchd.mjs";
 import { label, splitExe } from "./names.mjs";
 import { childMap, isAlive, matches, subtree } from "./proc.mjs";
+import { platform } from "./platform/index.mjs";
 
 // ── the lists, as marks ─────────────────────────────────────────────────────
 
@@ -211,7 +212,6 @@ const execFileP = promisify(execFile);
 const darwin = process.platform === "darwin";
 export const PS = darwin ? "/bin/ps" : "ps";
 const LAUNCHCTL = darwin ? "/bin/launchctl" : "launchctl";
-const LSOF = darwin ? "/usr/sbin/lsof" : "lsof";
 
 /** How long each reader waits for its program: the fast loop's one-second watch never waits on one longer. */
 export const READ_TIMEOUT_MS = 20_000;
@@ -243,18 +243,7 @@ export async function readLaunchdPids(run = runText) {
 }
 
 /** Each pid's working folder, from one lsof call; an unreadable pid is left out. */
-async function readCwds(pids, run = runText) {
-	const out = new Map();
-	if (pids.length === 0) return out;
-	try {
-		let pid = null;
-		for (const line of (await run(LSOF, ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")])).split("\n")) {
-			if (line.startsWith("p")) pid = Number(line.slice(1));
-			else if (line.startsWith("n") && pid !== null) out.set(pid, line.slice(1));
-		}
-	} catch {}
-	return out;
-}
+const readCwds = async (pids) => (await platform.cwdsOf(pids)) ?? new Map();
 
 /** Which of these pids a terminal's foreground group holds (state with "+"), from one ps call. */
 async function readForeground(pids, run = runText) {
@@ -324,41 +313,16 @@ export function toolServers(procs) {
 	return out;
 }
 
-/** Parse `lsof -F pftdn`: pid -> its open files, each { type, dev, name }. */
-export function parseLsof(text) {
-	const out = new Map();
-	let files = null;
-	let f = null;
-	for (const line of text.split("\n")) {
-		const [k, v] = [line[0], line.slice(1)];
-		if (k === "p") out.set(Number(v), (files = []));
-		else if (k === "f" && files) files.push((f = { type: "", dev: "", name: "" }));
-		else if (f && k === "t") f.type = v;
-		else if (f && k === "d") f.dev = v;
-		else if (f && k === "n") f.name = v;
-	}
-	return out;
-}
-
 /**
  * A copy has connected when it holds a network connection, or a pipe or local socket whose other end is neither its
  * own nor held by the session that started it (and the npx and shell between them).
  */
 export function connected(server, files) {
 	const ends = new Set();
-	for (const q of [server.proc, ...server.chain]) for (const f of files.get(q.pid) ?? []) if (f.dev) ends.add(f.dev);
-	return (files.get(server.proc.pid) ?? []).some((f) => {
+	for (const q of [server.proc, ...server.chain]) for (const f of files.get(q.pid)?.files ?? []) if (f.dev) ends.add(f.dev);
+	return (files.get(server.proc.pid)?.files ?? []).some((f) => {
 		if (/^IPv[46]$/.test(f.type)) return f.name.includes("->");
 		return (f.type === "PIPE" || f.type === "unix") && f.name.startsWith("->0x") && !ends.has(f.name.slice(2));
-	});
-}
-
-/** The open files of these processes from one `lsof` call, or null when it fails. A gone pid is no failure. */
-export function readOpenFiles(pids) {
-	return new Promise((done) => {
-		execFile(LSOF, ["-n", "-P", "-F", "pftdn", "-p", pids.join(",")], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }, (err, out) =>
-			done(err && !out ? null : parseLsof(out ?? "")),
-		);
 	});
 }
 

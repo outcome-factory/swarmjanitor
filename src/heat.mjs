@@ -9,7 +9,6 @@
  *               src/report.mjs) or null. High CPU never starts the slow loop.
  */
 
-import { execFile } from "node:child_process";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 import { protectedBy } from "./protected.mjs";
@@ -19,19 +18,13 @@ import { protectedBy } from "./protected.mjs";
  * The pids that listen on a TCP port or a local socket, from two lsof calls: a program that does so serves other
  * programs. An empty set when lsof cannot be read.
  */
-export async function listenerPids({ execImpl = execFile } = {}) {
-	const run = (args) =>
-		new Promise((done) => execImpl(platform.LSOF_BIN, args, { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }, (err, out) => done(err && (err.code !== 1 || out) ? "" : String(out ?? ""))));
-	const [tcp, local] = await Promise.all([run(["-n", "-P", "-w", "-iTCP", "-sTCP:LISTEN", "-F", "p"]), run(["-n", "-P", "-w", "-U", "-F", "pn"])]);
-	const pids = new Set();
-	for (const line of tcp.split("\n")) if (line.startsWith("p")) pids.add(Number(line.slice(1)));
-	let pid = null;
-	for (const line of local.split("\n")) {
-		if (line.startsWith("p")) pid = Number(line.slice(1));
-		// A socket with a path of its own and no peer is one it listens on (a connected end shows `->`).
-		else if (line.startsWith("n/") && !line.includes("->") && pid) pids.add(pid);
-	}
+export async function listenerPids({ execImpl } = {}) {
+	const [tcp, local] = await Promise.all([platform.lsof(["-iTCP", "-sTCP:LISTEN", "-F", "p"], { execImpl }), platform.lsof(["-U", "-F", "pn"], { execImpl })]);
+	const pids = new Set(platform.parseLsof(tcp).keys());
+	// A socket with a path of its own and no peer is one it listens on (a connected end shows `->`).
+	for (const [pid, p] of platform.parseLsof(local)) if (p.files.some((f) => f.name.startsWith("/") && !f.name.includes("->"))) pids.add(pid);
 	pids.delete(NaN);
+	pids.delete(0);
 	return pids;
 }
 

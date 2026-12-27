@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import rule from "../src/rules/idle-tool-servers.mjs";
 import { createRelief } from "../src/relief.mjs";
-import { connected, parseLsof, readOpenFiles, toolServers } from "../src/virama.mjs";
+import { openFilesOf as readOpenFiles, parseLsof } from "../src/platform/darwin.mjs";
+import { connected, toolServers } from "../src/virama.mjs";
 import { pass, recheck, table as rowsTable } from "./_lib/virama-world.mjs";
 
 const OLD = "Wed Nov 25 21:00:00 2026";
@@ -69,8 +70,8 @@ test("idle-tool-servers: a copy whose stdio goes to its session and inner pipe t
 
 test("idle-tool-servers: the open files of real processes come from one lsof call", async () => {
 	const files = await readOpenFiles([process.pid, 999_999]);
-	if (files !== null) assert.ok(files.get(process.pid)?.some((f) => f.type));
-	assert.deepEqual(parseLsof("p7\nf0\ntunix\nd0x1\nn->0x2\nx\np8"), new Map([[7, [{ type: "unix", dev: "0x1", name: "->0x2" }]], [8, []]]));
+	if (files !== null) assert.ok(files.get(process.pid)?.files.some((f) => f.type));
+	assert.deepEqual(parseLsof("p7\nf0\ntunix\nd0x1\nn->0x2\nx\np8"), new Map([[7, { command: "", files: [{ type: "unix", dev: "0x1", name: "->0x2" }] }], [8, { command: "", files: [] }]]));
 });
 
 const LATER = Date.parse("Wed Nov 25 21:30:00 2026");

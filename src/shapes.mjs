@@ -4,7 +4,6 @@
  * names a product; a rule describes its kind by shape.
  */
 
-import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { splitExe } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -51,16 +50,9 @@ export function createQuiet() {
  * The TCP ports of process `pid` from one lsof call on it alone: `{ listening, connected }`, or null when lsof could
  * not be read. A name with `->` is a live connection; one without is a port it listens on.
  */
-export function tcpOf(pid, { execImpl = execFile } = {}) {
-	return new Promise((done) => {
-		execImpl(platform.LSOF_BIN, ["-a", "-n", "-P", "-w", "-p", String(pid), "-iTCP", "-F", "n"], { encoding: "utf8", timeout: 10_000 }, (err, out) => {
-			// lsof exits 1 with no output when the process holds no TCP socket.
-			if (err && (err.code !== 1 || out)) return done(null);
-			const names = String(out ?? "")
-				.split("\n")
-				.filter((l) => l.startsWith("n"))
-				.map((l) => l.slice(1));
-			done({ listening: names.filter((n) => !n.includes("->")).length, connected: names.filter((n) => n.includes("->")).length });
-		});
-	});
+export async function tcpOf(pid, { execImpl } = {}) {
+	const out = await platform.lsof(["-iTCP", "-F", "n"], { pids: [pid], timeout: 10_000, execImpl });
+	if (out === null) return null;
+	const names = [...platform.parseLsof(out).values()].flatMap((p) => p.files.map((f) => f.name));
+	return { listening: names.filter((n) => !n.includes("->")).length, connected: names.filter((n) => n.includes("->")).length };
 }

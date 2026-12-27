@@ -37,3 +37,13 @@ test("the real lsof sees a process inside a folder with a space and a non-ASCII 
 		child.kill();
 	}
 });
+
+test("every cwd reader returns the decoded path from one parser, and no other module runs lsof", async () => {
+	const { cwdsOf, parseLsof } = await import("../src/platform/darwin.mjs");
+	const out = "p41\nfcwd\nn/x/caf\\xc3\\xa9/wt\n";
+	assert.equal(parseLsof(out).get(41).files[0].name, "/x/café/wt");
+	assert.deepEqual([...(await cwdsOf([41], { execImpl: async () => ({ stdout: out }) }))], [[41, "/x/café/wt"]]);
+	const { execFileSync } = await import("node:child_process");
+	const hits = execFileSync("grep", ["-rlE", "\\bLSOF\\b|\"lsof\"|/usr/sbin/lsof", "src"], { encoding: "utf8" }).split("\n").filter(Boolean);
+	assert.deepEqual(hits.filter((f) => !f.startsWith("src/platform/")), []);
+});

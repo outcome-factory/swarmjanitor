@@ -9,7 +9,8 @@
  */
 
 import { childMap, subtree } from "../proc.mjs";
-import { anyHot, connected, listsOf, neverEndAny, neverEndReason, readOpenFiles, sameProcess, toolServers } from "../virama.mjs";
+import { platform } from "../platform/index.mjs";
+import { anyHot, connected, listsOf, neverEndAny, neverEndReason, sameProcess, toolServers } from "../virama.mjs";
 import { ruleFacts } from "../facts.mjs";
 
 export default {
@@ -29,7 +30,7 @@ export default {
 		const old = (s) => now - s.proc.started >= marks.idleMinutes * 60_000;
 		const dups = [...groups.values()].filter((copies) => copies.length > 1 && copies.some(old));
 		if (dups.length === 0) return [];
-		const files = await (ctx.openFiles ?? readOpenFiles)([...new Set(dups.flat().flatMap((s) => [...s.tree, ...s.chain].map((p) => p.pid)))]);
+		const files = await (ctx.openFiles ?? platform.openFilesOf)([...new Set(dups.flat().flatMap((s) => [...s.tree, ...s.chain].map((p) => p.pid)))]);
 		// An unreadable state is no proof.
 		if (!files) return [];
 		const lists = listsOf(marks);
