@@ -13,12 +13,14 @@ import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
 import { fromLook, listEntries, prefixList, tempSeams } from "../temp-rules.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 // Where the next pass starts in the unlisted entries, in name order.
 let next = 0;
 
 export default {
 	...ruleFacts("temp-entries"),
+	kind: KINDS.temp,
 	// prefixes: names that start with one of these (split on ":") are leftovers by the person's word, none by default.
 	// perPass: the most unlisted entries one pass takes.
 	checks: [fromLook, ...JUDGE_CHECKS.temp],
