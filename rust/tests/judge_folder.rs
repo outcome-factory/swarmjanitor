@@ -8,7 +8,7 @@ use std::time::Duration;
 use swarmjanitor::log::Log;
 use swarmjanitor::lookconf::{read_conf, LookConf};
 use swarmjanitor::lookread::{
-    judge_folder, take_look, take_look_with, Judging, Kept, SessionPaths, Taken,
+    judge_folder, take_look, take_look_with, take_owners_look, Judging, Kept, SessionPaths, Taken,
 };
 use swarmjanitor::run::{run_with, Judge, WalkJob};
 use swarmjanitor::types::Verdict;
@@ -637,4 +637,34 @@ fn every_folder_rule_is_ported_so_a_removal_stands_and_an_unknown_rule_keeps() {
     let keep = Verdict::Keep("owner alive".into());
     assert_eq!(gate_folder("worktrees", keep.clone()), keep);
     assert!(gate_folder("no-such-rule", Verdict::Remove("x".into())).is_keep());
+}
+
+#[test]
+fn the_owners_look_reads_no_process_until_a_folder_is_asked() {
+    let h = home("lazy");
+    let paths = SessionPaths::under(h.to_str().unwrap());
+    let work = h.join("work/c");
+    fs::create_dir_all(&work).unwrap();
+    let conf = LookConf {
+        protected: Some(Vec::new()),
+        ..LookConf::default()
+    };
+    let mut kept = Kept::default();
+    let mut taken = take_owners_look(&paths, &mut kept, 0, 0, 0, None, &conf);
+    // No process was read: nothing could be inside a folder yet, so the judge has no list to trust and keeps.
+    assert!(taken.procs_pending());
+    assert!(
+        taken.look.procs.is_none() && taken.look.cwds.is_none() && taken.look.open_paths.is_none()
+    );
+    assert!(matches!(
+        judge_folder(&mut taken, work.to_str().unwrap()),
+        Verdict::Keep(_)
+    ));
+    taken.read_procs(0, &mut kept);
+    assert!(!taken.procs_pending());
+    // The print asks only whether the list can be read: the same answer as the full look gives.
+    let full = take_look_with(&paths, &mut Kept::default(), 0, 0, 0, None, &conf);
+    assert_eq!(taken.procs_readable(), full.procs_readable());
+    assert_eq!(taken.look.procs.is_some(), full.look.procs.is_some());
+    let _ = fs::remove_dir_all(&h);
 }

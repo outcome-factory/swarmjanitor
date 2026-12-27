@@ -923,6 +923,19 @@ pub fn proc_pids() -> Option<Vec<i32>> {
     None
 }
 
+/// True when the process ids can be listed: the one size call of `proc_pids`, with no list built and no process read.
+/// Always false on another system.
+#[cfg(target_os = "macos")]
+pub fn proc_list_readable() -> bool {
+    // SAFETY: a null buffer asks only for the size in bytes.
+    unsafe { proc_listpids(1, 0, std::ptr::null_mut(), 0) > 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_list_readable() -> bool {
+    false
+}
+
 /// One `proc_pidinfo` answer (`flavor`, `arg`) for `pid`, as the bytes the kernel filled: `size` is the buffer size
 /// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `None` when the process
 /// cannot be read (it ended, or belongs to another user), and always on another system.
