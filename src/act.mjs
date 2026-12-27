@@ -18,7 +18,7 @@
 
 import { lstatSync } from "node:fs";
 import { makerOf } from "./makers.mjs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -47,7 +47,7 @@ export function createActs() {
  * `processes()` gives a fresh list in that same shape. Gives `{ ended: "stopped" | "forced" }`, or
  * `{ ended: false, why }` when the id now belongs to another process or none.
  */
-export async function endProcess({ pid, startKey }, { processes, kill = (p, s) => process.kill(p, s), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, waitMs = STOP_WAIT_MS, pollMs = POLL_MS } = {}) {
+export async function endProcess({ pid, startKey }, { processes, kill = (p, s) => process.kill(p, s), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), waitMs = STOP_WAIT_MS, pollMs = POLL_MS } = {}) {
 	const same = async () => {
 		const list = await processes();
 		// A list that cannot be read is no proof the process is still the same one: nothing more is sent.
@@ -60,8 +60,9 @@ export async function endProcess({ pid, startKey }, { processes, kill = (p, s) =
 		if (e.code === "ESRCH") return { ended: "stopped" };
 		throw e;
 	}
-	const until = now() + waitMs;
-	while (now() < until) {
+	// The wait is counted in polls, never read from the clock: a clock set forward, or a Mac that slept, would end the
+	// grace at once and force-end a process that was still saving its work.
+	for (let waited = 0; waited < waitMs; waited += pollMs) {
 		await sleep(pollMs);
 		if (!(await same())) return { ended: "stopped" };
 	}
@@ -98,6 +99,16 @@ export async function removeFolder(item, judged, { remove = platform.removeTree,
 	return ready.result;
 }
 
+/** True when the folder is on another disk than its parent, or either cannot be read: it is not removed then. */
+function isMountPoint(path) {
+	try {
+		// The root has no parent: it is its own.
+		return dirname(path) === path || lstatSync(path).dev !== lstatSync(dirname(path)).dev;
+	} catch {
+		return true;
+	}
+}
+
 /** True while something is at `path` (a link counts, and is not followed). */
 function existsNow(path) {
 	try {
@@ -119,6 +130,8 @@ async function mayRemove(item, judged, { size = null } = {}) {
 		if (!existsNow(item.path)) return { go: false, result: { removed: false, gone: true, why: "it is already gone" } };
 		return { go: false, result: { removed: false, changed: true, why: "it changed since it was judged, or is gone" } };
 	}
+	// A mount point holds another disk: removing it would walk into that disk.
+	if (isMountPoint(item.path)) return { go: false, result: { removed: false, why: "kept: it is a mount point, a folder on another disk" } };
 	let keep;
 	let bytes;
 	try {
