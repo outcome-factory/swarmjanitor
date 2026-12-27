@@ -104,7 +104,7 @@ export async function removeFolder(item, judged, { remove = platform.removeTree,
 }
 
 /** The repository a linked worktree at `path` belongs to (its `.git` file names its folder, whose `commondir` names the shared one); null for anything else. */
-export function repoOfWorktree(path) {
+function repoOfWorktree(path) {
 	try {
 		if (!lstatSync(join(path, ".git")).isFile()) return null;
 		const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(path, ".git"), "utf8"))?.[1]?.trim();
