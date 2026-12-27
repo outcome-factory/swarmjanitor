@@ -166,8 +166,10 @@ impl<'a> Rd<'a> {
         Rd { b, at: 0 }
     }
     fn take(&mut self, n: usize) -> &'a [u8] {
-        let s = &self.b[self.at..self.at + n];
-        self.at += n;
+        // Past the end, take what is left: a damaged chunk reads as empty, never panics.
+        let end = self.at.saturating_add(n).min(self.b.len());
+        let s = &self.b[self.at.min(end)..end];
+        self.at = end;
         s
     }
     fn u16(&mut self) -> usize {
@@ -197,7 +199,7 @@ fn decode(r: &mut Rd) -> (String, Node) {
     let mut files = Vec::new();
     for _ in 0..r.u32() {
         let mut s = String::new();
-        if r.take(1)[0] == 0 {
+        if r.take(1).first() == Some(&0) {
             push_uuid(&mut s, r.take(16));
         } else {
             s.push_str(&String::from_utf8_lossy(r.name()));
@@ -238,7 +240,7 @@ fn same(r: &mut Rd, path: &mut String, top: bool) -> bool {
         }
     }
     for _ in 0..r.u32() {
-        if r.take(1)[0] == 0 {
+        if r.take(1).first() == Some(&0) {
             r.take(16);
         } else {
             r.name();
@@ -268,7 +270,7 @@ fn visit(
     }
     for _ in 0..r.u32() {
         let start = path.len();
-        if r.take(1)[0] == 0 {
+        if r.take(1).first() == Some(&0) {
             push_uuid(path, r.take(16));
         } else {
             path.push_str(&String::from_utf8_lossy(r.name()));
@@ -301,8 +303,13 @@ struct Chunk {
 const NOT_OWN: u32 = u32::MAX;
 
 fn chunk_name(data: &[u8]) -> &str {
-    let n = u16::from_le_bytes([data[0], data[1]]) as usize;
-    std::str::from_utf8(&data[2..2 + n]).unwrap_or("")
+    let Some(&[a, b]) = data.get(..2).and_then(|h| <&[u8; 2]>::try_from(h).ok()) else {
+        return "";
+    };
+    let n = u16::from_le_bytes([a, b]) as usize;
+    data.get(2..2 + n)
+        .and_then(|d| std::str::from_utf8(d).ok())
+        .unwrap_or("")
 }
 
 /// The chunks. After a look that loaded the list they lie in the mapped file (clean file pages, not charged to the
@@ -640,6 +647,14 @@ fn parse_list(map: Mapped, history_dir: &str) -> Option<(Kept, i64)> {
         start += u64::from(len);
     }
     let data_at = at;
+    // Each chunk must hold at least its name, or the list is damaged.
+    let mut from = data_at;
+    for c in &chunks {
+        let chunk = b.get(from..from.checked_add(c.len as usize)?)?;
+        let n = u16::from_le_bytes(chunk.get(..2)?.try_into().ok()?) as usize;
+        chunk.get(2..2 + n)?;
+        from += c.len as usize;
+    }
     if data_at as u64 + start + LIST_END.len() as u64 != b.len() as u64
         || &b[b.len() - LIST_END.len()..] != LIST_END
     {
@@ -2592,6 +2607,29 @@ fn scratch_numbers(line: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_with_a_chunk_too_short_to_name_its_folder_is_no_list() {
+        let dir = "/h";
+        let mut b = Vec::new();
+        b.extend_from_slice(LIST_MAGIC);
+        b.extend_from_slice(&0i64.to_le_bytes());
+        b.extend_from_slice(&(dir.len() as u16).to_le_bytes());
+        b.extend_from_slice(dir.as_bytes());
+        b.extend_from_slice(&[0u8; 16]);
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.push(0);
+        b.extend_from_slice(LIST_END);
+        let path = std::env::temp_dir().join(format!("sj-short-chunk-{}", std::process::id()));
+        fs::write(&path, &b).unwrap();
+        let map = Mapped::open(path.to_str().unwrap()).unwrap();
+        let got = parse_list(map, dir);
+        let _ = fs::remove_file(&path);
+        assert!(got.is_none());
+    }
 
     #[test]
     fn a_packed_folder_encodes_as_the_node_of_the_same_names_does() {
