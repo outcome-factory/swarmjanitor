@@ -227,3 +227,20 @@ test("startProbe: the footprint of the engine, the probe and its programs comes 
 		probe.stop();
 	}
 });
+
+test("startProbe: a process with a footprint gets memMb from it, one without keeps its resident size", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "probe-footprint-"));
+	const procs = JSON.stringify([
+		{ pid: 10, ppid: 1, uid: 501, cpuMs: 1, rssKb: 43 * 1024, footprintKb: 10 * 1024 * 1024, startMs: 1, command: "/bin/swapped" },
+		{ pid: 11, ppid: 1, uid: 0, cpuMs: 0, rssKb: 0, footprintKb: 0, startMs: 1, command: "/bin/other-user" },
+	]);
+	const probe = startProbe(standInProbe(dir, "", procs), { replyMs: 1000, onExit: () => {} });
+	try {
+		await waitFor(() => probe.pressure() !== null);
+		const list = await probe.processes();
+		assert.equal(list[0].memMb, 10240);
+		assert.equal("memMb" in list[1], false);
+	} finally {
+		probe.stop();
+	}
+});
