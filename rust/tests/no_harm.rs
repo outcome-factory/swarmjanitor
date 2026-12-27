@@ -125,6 +125,25 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     }
 }
 
+/// The Rust engine reads processes through the kernel and starts no `ps`, so the peak footprint of `ps` (which
+/// needs a run as root on a Mac) is not a cost of this engine and nobody runs a command as root to measure it.
+#[test]
+fn the_engine_starts_no_ps() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap();
+        let shipped = text.split("#[cfg(test)]").next().unwrap();
+        for w in ["Command::new(\"ps\")", "/bin/ps", "\"ps\", ", "[\"ps\"", "\"-Eaxww\""] {
+            assert!(!shipped.contains(w), "{} names {w}", f.display());
+        }
+    }
+    // The only fixed program a pass starts is git; the other starter runs the owner's own command.
+    let git = fs::read_to_string(src.join("gitcli.rs")).unwrap();
+    assert!(git.contains("Command::new(\"git\")"));
+}
+
 #[test]
 fn only_the_owner_command_reader_starts_a_program() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
