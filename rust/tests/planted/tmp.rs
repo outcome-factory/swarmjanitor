@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use swarmjanitor::foldrules::{
     find_closed_ticket_folders, find_test_folders, judge_closed_ticket_folder, judge_test_folder,
@@ -19,7 +19,7 @@ fn root(tag: &str) -> PathBuf {
     d.canonicalize().unwrap()
 }
 
-fn plant(dir: &PathBuf, name: &str) -> String {
+fn plant(dir: &Path, name: &str) -> String {
     let p = dir.join(name);
     fs::create_dir_all(&p).unwrap();
     fs::write(p.join("f"), vec![b'x'; 4096]).unwrap();

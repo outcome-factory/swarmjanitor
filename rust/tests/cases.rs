@@ -293,7 +293,6 @@ fn check_process_case(c: &Value) -> usize {
         launchd_pids: l.launchd_pids.clone(),
         critical_since_ms: l.critical_since_ms,
         total_mb: l.total_mb,
-        ..FindCtx::default()
     };
     let found = if name.ends_with("-bulk-work") {
         bulk::find(name, &procs, l.bulk_marks.as_ref().unwrap(), &l)

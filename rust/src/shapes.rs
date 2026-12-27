@@ -739,65 +739,6 @@ fn idle_tool_servers(procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_shapes_match_the_node_regex() {
-        assert!(test_shaped("/usr/local/bin/node --test test/a.test.mjs"));
-        assert!(test_shaped(
-            "node /code/a/node_modules/vitest/dist/workers/forks.js"
-        ));
-        assert!(test_shaped("python3 -m pytest tests/test_api.py"));
-        assert!(test_shaped("/x/node_modules/.bin/jest test"));
-        assert!(!test_shaped("node server.js"));
-        assert!(!test_shaped("node --test-reporter=tap run.js"));
-        assert!(!test_shaped("bash -c test a.test.mjs"));
-    }
-
-    #[test]
-    fn session_and_runner_shapes() {
-        assert!(session_shaped(
-            "/bin/zsh -c pwd -P >| /var/f/T/claude-ab1c-cwd",
-            None
-        ));
-        assert!(!session_shaped("x /claude-abc-cwd", None));
-        assert!(session_shaped(
-            "node /var/s/claude-501/a/poll.js",
-            Some("/var/s/claude-501")
-        ));
-        assert!(tool_server_shaped("npm exec @a/b"));
-        assert!(tool_server_shaped("uvx acme"));
-        assert!(!tool_server_shaped("npm exec"));
-        assert!(tool_server_shaped(
-            "node /h/.npm/_npx/1a/node_modules/.bin/x"
-        ));
-        assert!(!tool_server_shaped("node server.js"));
-    }
-
-    #[test]
-    fn headless_browser_needs_automation_and_a_temp_profile() {
-        let roots = vec!["/tmp".to_string()];
-        let c = "/opt/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --enable-automation --user-data-dir=/tmp/pw-1";
-        assert_eq!(headless_profile(c, &roots).as_deref(), Some("/tmp/pw-1"));
-        assert!(headless_profile(&c.replace("/tmp/pw-1", "/home/x"), &roots).is_none());
-        assert!(headless_profile(&format!("{c} --type=renderer"), &roots).is_none());
-        assert!(headless_profile(&c.replace("--enable-automation", ""), &roots).is_none());
-    }
-
-    #[test]
-    fn simulator_device_id_is_read_from_its_folder() {
-        let id = "aaaaaaaa-1111-2222-3333-444444444444";
-        assert_eq!(
-            device_of(&format!("/opt/Sim/Devices/{id}/data/launchd_sim")).as_deref(),
-            Some("AAAAAAAA-1111-2222-3333-444444444444")
-        );
-        assert!(device_of(&format!("/opt/Sim/Devices/{id}")).is_none());
-        assert!(device_of("/opt/Sim/Devices/not-an-id/x").is_none());
-    }
-}
-
 // ── runaway-agent-command ───────────────────────────────────────────────────
 
 /// The shell above `p` when an agent's shell started it (`shellOf`).
@@ -929,4 +870,63 @@ pub(crate) fn runaway_check(
         mb.round() as i64,
         share.round() as i64
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_shapes_match_the_node_regex() {
+        assert!(test_shaped("/usr/local/bin/node --test test/a.test.mjs"));
+        assert!(test_shaped(
+            "node /code/a/node_modules/vitest/dist/workers/forks.js"
+        ));
+        assert!(test_shaped("python3 -m pytest tests/test_api.py"));
+        assert!(test_shaped("/x/node_modules/.bin/jest test"));
+        assert!(!test_shaped("node server.js"));
+        assert!(!test_shaped("node --test-reporter=tap run.js"));
+        assert!(!test_shaped("bash -c test a.test.mjs"));
+    }
+
+    #[test]
+    fn session_and_runner_shapes() {
+        assert!(session_shaped(
+            "/bin/zsh -c pwd -P >| /var/f/T/claude-ab1c-cwd",
+            None
+        ));
+        assert!(!session_shaped("x /claude-abc-cwd", None));
+        assert!(session_shaped(
+            "node /var/s/claude-501/a/poll.js",
+            Some("/var/s/claude-501")
+        ));
+        assert!(tool_server_shaped("npm exec @a/b"));
+        assert!(tool_server_shaped("uvx acme"));
+        assert!(!tool_server_shaped("npm exec"));
+        assert!(tool_server_shaped(
+            "node /h/.npm/_npx/1a/node_modules/.bin/x"
+        ));
+        assert!(!tool_server_shaped("node server.js"));
+    }
+
+    #[test]
+    fn headless_browser_needs_automation_and_a_temp_profile() {
+        let roots = vec!["/tmp".to_string()];
+        let c = "/opt/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --enable-automation --user-data-dir=/tmp/pw-1";
+        assert_eq!(headless_profile(c, &roots).as_deref(), Some("/tmp/pw-1"));
+        assert!(headless_profile(&c.replace("/tmp/pw-1", "/home/x"), &roots).is_none());
+        assert!(headless_profile(&format!("{c} --type=renderer"), &roots).is_none());
+        assert!(headless_profile(&c.replace("--enable-automation", ""), &roots).is_none());
+    }
+
+    #[test]
+    fn simulator_device_id_is_read_from_its_folder() {
+        let id = "aaaaaaaa-1111-2222-3333-444444444444";
+        assert_eq!(
+            device_of(&format!("/opt/Sim/Devices/{id}/data/launchd_sim")).as_deref(),
+            Some("AAAAAAAA-1111-2222-3333-444444444444")
+        );
+        assert!(device_of(&format!("/opt/Sim/Devices/{id}")).is_none());
+        assert!(device_of("/opt/Sim/Devices/not-an-id/x").is_none());
+    }
 }

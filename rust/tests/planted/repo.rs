@@ -11,7 +11,6 @@ use swarmjanitor::types::{GitAnswer, OwnerAnswer, Verdict};
 struct World {
     root: PathBuf,
     home: String,
-    repo: String,
     wt: String,
     registry: String,
 }
@@ -48,7 +47,6 @@ fn world(tag: &str) -> World {
     .unwrap();
     World {
         home: root.to_string_lossy().to_string(),
-        repo: repo.to_string_lossy().to_string(),
         wt: wt.to_string_lossy().to_string(),
         registry: registry.to_string_lossy().to_string(),
         root,
