@@ -11,6 +11,17 @@ use swarmjanitor::rulejudge::{judge_process, not_ported, rules, Look};
 use swarmjanitor::shapes::{find, FindCtx, PORTED};
 use swarmjanitor::types::{Process, Verdict};
 
+#[path = "planted/caches.rs"]
+mod caches;
+#[path = "planted/procs.rs"]
+mod procs;
+#[path = "planted/repo.rs"]
+mod repo;
+#[path = "planted/runaway.rs"]
+mod runaway;
+#[path = "planted/tmp.rs"]
+mod tmp;
+
 const FINISHED: &str = "node --test planted-finished.test.mjs";
 const LIVE: &str = "node --test planted-kept.test.mjs";
 
@@ -495,7 +506,7 @@ fn the_planted_quiet_headless_job_of_a_finished_run_goes_and_the_one_of_a_live_r
 }
 
 /// The ported rules that have a planted pair here. A rule ported later without a pair fails the next test.
-const PLANTED_PROCESS: [&str; 11] = [
+const PLANTED_PROCESS: [&str; 14] = [
     "lower-bulk-work",
     "pause-bulk-work",
     "resume-bulk-work",
@@ -507,13 +518,12 @@ const PLANTED_PROCESS: [&str; 11] = [
     "unconnected-tool-server",
     "gone-session-leftover",
     "orphan-headless-browser",
-];
-const PLANTED_FOLDER: [&str; 1] = ["dev-caches"];
-/// Ported rules with no pair yet: each needs state beyond a process or a folder (board runs, session marks, bulk
-/// lists, ports, device use, git, heat). The list only shrinks: a name that has a pair is refused here.
-const NOT_YET_PLANTED: [&str; 18] = [
     "dead-test-runs",
     "idle-tool-servers",
+    "runaway-agent-command",
+];
+const PLANTED_FOLDER: [&str; 17] = [
+    "dev-caches",
     "idle-node-modules",
     "rebuildable-folders",
     "session-scratch",
@@ -531,6 +541,8 @@ const NOT_YET_PLANTED: [&str; 18] = [
     "closed-ticket-folders",
     "playwright-browsers",
 ];
+/// Ported rules with no pair yet. The list only shrinks: a name that has a pair is refused here.
+const NOT_YET_PLANTED: [&str; 0] = [];
 
 #[test]
 fn every_ported_rule_has_a_planted_pair_or_is_named_as_not_yet_planted() {
