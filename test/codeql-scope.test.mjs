@@ -10,7 +10,7 @@ test('codeql runs weekly and on every pull request', () => {
 
 test('swift is picked only for mac/, its workflow or a non pull request run', () => {
   assert.match(yml, /\[ "\$EVENT" != pull_request \]/);
-  assert.match(yml, /\^\(mac\/\|\\\.github\/workflows\/codeql\\\.yml\$\)/);
+  assert.match(yml, /mac\/\* \|[^]*\.github\/workflows\/codeql\.yml/);
 });
 
 test('the matrix is built by the scope job and holds javascript and rust always', () => {
