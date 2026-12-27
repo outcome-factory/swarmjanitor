@@ -579,31 +579,41 @@ fn walk_once<W: Write>(
             ..Tally::default()
         };
         let file = job.cache_file.clone();
+        // The cache is read first and judged after: a line of the file is held (megabytes, for a home folder) only while
+        // it is read, never beside the judge's look. What is kept from it is the entry of each candidate it names.
+        let mut named_by_line: Vec<(Vec<usize>, Verdicts)> = Vec::new();
         if let Some(file) = file.as_deref() {
-            each_chunk(file, |mut chunk| {
+            each_chunk(file, |chunk| {
                 known += chunk.len();
                 let mut named = Vec::new();
-                for (path, _) in chunk.iter() {
+                let mut kept = Verdicts::default();
+                for (path, hit) in chunk.iter() {
                     if let Ok(i) = cands.binary_search_by(|c| c.as_str().cmp(path)) {
                         if !answered[i] {
                             answered[i] = true;
                             named.push(i);
+                            kept.put(path, hit.clone());
                         }
                     }
                 }
-                let candidates = named.iter().map(|i| candidate(cands[*i].clone()));
-                let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-                let part = slow_pass_with(candidates, &mut chunk, now, &mut pacer, look.as_ref());
-                tally.take(
-                    (&mut job.judge, &mut *job.hot, &mut *job.rest),
-                    part,
-                    &mut slow,
-                    &mut recorded,
-                    report,
-                    now,
-                    &rule_of,
-                );
+                if !named.is_empty() {
+                    named_by_line.push((named, kept));
+                }
             });
+        }
+        for (named, mut chunk) in named_by_line {
+            let candidates = named.iter().map(|i| candidate(cands[*i].clone()));
+            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            let part = slow_pass_with(candidates, &mut chunk, now, &mut pacer, look.as_ref());
+            tally.take(
+                (&mut job.judge, &mut *job.hot, &mut *job.rest),
+                part,
+                &mut slow,
+                &mut recorded,
+                report,
+                now,
+                &rule_of,
+            );
         }
         // The candidates no cache line named are asked, a slice at a time.
         let rest: Vec<usize> = (0..cands.len()).filter(|i| !answered[*i]).collect();

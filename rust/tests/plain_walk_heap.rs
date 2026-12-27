@@ -60,7 +60,7 @@ fn the_finder_holds_one_group_of_copies_and_never_the_list_of_plain_folders() {
     let got = plain_copies_walked(roots, &found, &mut top);
     let held = PEAK.load(Ordering::Relaxed) - base;
     assert_eq!(got, want);
-    // The list of 20,000 paths alone is over 1.5 MB; one group of 2,048 copies is about a quarter of that.
+    // The list of 20,000 paths alone is over 1.5 MB; one group of 512 copies is a small part of that.
     assert!(
         held < 700_000,
         "the finder held {held} bytes at its highest over {many} plain folders"

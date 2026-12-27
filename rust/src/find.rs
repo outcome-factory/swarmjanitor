@@ -338,10 +338,10 @@ pub fn plain_copies_of(
 
 /// The names a group of copies holds, as hashes, before the group is matched: a copy's names are held as sorted 64-bit
 /// hashes (8 bytes each, not a string and a table slot), and a group ends when it holds this many.
-const GROUP_NAMES: usize = 8192;
+const GROUP_NAMES: usize = 2048;
 
 /// A group also ends at this many copies, so a home folder of many small folders never holds more than this many paths.
-const GROUP_COPIES: usize = 2048;
+const GROUP_COPIES: usize = 512;
 
 fn name_hash(n: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
