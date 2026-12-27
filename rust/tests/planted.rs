@@ -63,10 +63,16 @@ fn end(pid: i32) {
     let _ = Command::new("kill").arg(pid.to_string()).status();
 }
 
-#[test]
-fn the_planted_finished_test_run_goes_and_the_live_one_is_kept() {
-    let finished = orphan(FINISHED);
-    let mut live = owned(LIVE);
+/// Plants one finished and one live process whose command line is given, judges both by `rule`, and ends them.
+/// Returns the verdicts of (finished, live); a verdict is `None` when the rule did not find the process.
+fn pair(
+    rule: &str,
+    finished_cmd: &str,
+    live_cmd: &str,
+    ctx: &FindCtx,
+) -> (Option<Verdict>, Option<Verdict>) {
+    let finished = orphan(finished_cmd);
+    let mut live = owned(live_cmd);
     std::thread::sleep(Duration::from_millis(300));
     let procs: Vec<Process> = list()
         .into_iter()
@@ -88,26 +94,132 @@ fn the_planted_finished_test_run_goes_and_the_live_one_is_kept() {
         home: "/Users/test".into(),
         ..Look::default()
     };
-    let found = find("orphan-test-run", &procs, &FindCtx::default());
+    let found = find(rule, &procs, ctx);
     let got = |pid: i32| {
         let p = found.iter().find(|p| p.pid == pid).cloned();
-        p.map(|p| judge_process("orphan-test-run", &p, &look))
+        p.map(|p| judge_process(rule, &p, &look))
     };
-    let verdict_finished = got(finished);
-    let verdict_live = got(live.id() as i32);
+    let out = (got(finished), got(live.id() as i32));
     // What the test planted, ended before any assert can leave it running.
     end(finished);
     let _ = live.kill();
     let _ = live.wait();
+    out
+}
+
+/// The finished one is judged for removal; the live one, a child of this test whose parent runs, is kept or not found.
+fn assert_pair(rule: &str, finished_cmd: &str, live_cmd: &str, ctx: &FindCtx) {
+    let (fin, live) = pair(rule, finished_cmd, live_cmd, ctx);
     assert!(
-        matches!(verdict_finished, Some(Verdict::Remove(_))),
-        "the finished test run is judged for removal: {verdict_finished:?}"
+        matches!(fin, Some(Verdict::Remove(_))),
+        "{rule}: the finished one is judged for removal: {fin:?}"
     );
-    // The live one is a child of this test, whose parent runs: kept, or not even found.
     assert!(
-        verdict_live.as_ref().is_none_or(Verdict::is_keep),
-        "the live test run is kept: {verdict_live:?}"
+        live.as_ref().is_none_or(Verdict::is_keep),
+        "{rule}: the live one is kept: {live:?}"
     );
+}
+
+#[test]
+fn the_planted_finished_test_run_goes_and_the_live_one_is_kept() {
+    assert_pair("orphan-test-run", FINISHED, LIVE, &FindCtx::default());
+}
+
+#[test]
+fn the_planted_finished_tool_server_goes_and_the_live_one_is_kept() {
+    let cmd = "npx -y @planted/files-server";
+    assert_pair("unconnected-tool-server", cmd, cmd, &FindCtx::default());
+}
+
+#[test]
+fn the_planted_finished_session_leftover_goes_and_the_live_one_is_kept() {
+    let shell = |n: u8| {
+        format!("/bin/zsh -c source /tmp/planted/.claude/shell-snapshots/snapshot-zsh-{n}.sh && eval 'npm run watch'")
+    };
+    assert_pair(
+        "gone-session-leftover",
+        &shell(1),
+        &shell(2),
+        &FindCtx::default(),
+    );
+}
+
+#[test]
+fn the_planted_finished_headless_browser_goes_and_the_live_one_is_kept() {
+    let root = "/tmp/planted-browser".to_string();
+    let browser = |profile: &str| {
+        format!("{root}/Chromium.app/Contents/MacOS/chrome-headless-shell --headless=new --user-data-dir={root}/{profile}")
+    };
+    let ctx = FindCtx {
+        temp_roots: vec![root.clone()],
+        ..FindCtx::default()
+    };
+    assert_pair(
+        "orphan-headless-browser",
+        &browser("finished-profile"),
+        &browser("kept-profile"),
+        &ctx,
+    );
+}
+
+/// The ported rules that have a planted pair here. A rule ported later without a pair fails the next test.
+const PLANTED_PROCESS: [&str; 4] = [
+    "orphan-test-run",
+    "unconnected-tool-server",
+    "gone-session-leftover",
+    "orphan-headless-browser",
+];
+const PLANTED_FOLDER: [&str; 1] = ["dev-caches"];
+/// Ported rules with no pair yet: each needs state beyond a process or a folder (board runs, session marks, bulk
+/// lists, ports, device use, git, heat). The list only shrinks: a name that has a pair is refused here.
+const NOT_YET_PLANTED: [&str; 25] = [
+    "lower-bulk-work",
+    "pause-bulk-work",
+    "resume-bulk-work",
+    "dead-test-runs",
+    "idle-tool-servers",
+    "gone-job-app",
+    "idle-simulator",
+    "idle-dev-server",
+    "quiet-headless-job",
+    "idle-node-modules",
+    "rebuildable-folders",
+    "session-scratch",
+    "worktrees",
+    "plain-copies",
+    "temp-entries",
+    "private-tmp-folders",
+    "listed-run-folders",
+    "finished-board-runs",
+    "module-caches",
+    "claude-vm-images",
+    "uv-cache-entries",
+    "chrome-copies",
+    "test-folders",
+    "closed-ticket-folders",
+    "playwright-browsers",
+];
+
+#[test]
+fn every_ported_rule_has_a_planted_pair_or_is_named_as_not_yet_planted() {
+    let mut ported: Vec<&str> = PORTED.to_vec();
+    ported.extend(swarmjanitor::foldrules::FOLDER_PORTED);
+    let mut planted: Vec<&str> = PLANTED_PROCESS.to_vec();
+    planted.extend(PLANTED_FOLDER);
+    for r in &ported {
+        let (p, n) = (planted.contains(r), NOT_YET_PLANTED.contains(r));
+        assert!(
+            p || n,
+            "ported rule {r} has no planted pair and is not named as not yet planted"
+        );
+        assert!(
+            !(p && n),
+            "rule {r} has a planted pair: take it off the not-yet list"
+        );
+    }
+    for r in planted.iter().chain(NOT_YET_PLANTED.iter()) {
+        assert!(ported.contains(r), "{r} is not a ported rule");
+    }
 }
 
 #[test]
