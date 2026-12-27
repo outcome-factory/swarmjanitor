@@ -79,7 +79,7 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   walk leaves in `cache.json` only the kept verdicts of the candidates it saw. A walk saves the cache at most once a
   minute as it goes, and a stop saves it too, so the next engine judges nothing again. The file holds one line for
   each 1,000 verdicts and is read one line at a time. The folders of Claude's transcript history are kept beside it
-  in `transcripts.list` (written at most once an hour), so a new engine reads only the folders that changed, not all
+  in `transcripts.list` (the Rust engine keeps its own in `rust-transcripts.list`; each is written at most once an hour), so a new engine reads only the folders that changed, not all
   20,000 of them (3 seconds of its first walk). When the last walk began is kept there
   too: a restart walks for low disk only when no walk began in the last 15 minutes, and for a session end only once
   30 minutes have passed since it began. A restart after a longer gap walks over every folder 15 minutes after its
@@ -108,11 +108,11 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
 - **Guards, beside the loops:** one `top` reading a minute (it costs about 0.8 s of system CPU, so every 5 minutes while fseventsd is under 50 MB) gives fseventsd's memory; past 200 MB it is restarted
   through the Mac app's named helper; with no app, or the helper off, the guard tries the old one-command rule once
   (`sudo -n /usr/bin/killall fseventsd`), which works only where that rule is already there and never asks for a
-  password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
+  password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB, for at most 30 minutes in a row. Every 6 hours the
   code folders are found again, in slices of 50 ms with a rest of 3 s after each, so the search's CPU spreads over
   about four minutes and no minute carries it all; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
-  A start checks a minute after it, or an hour after the last engine's check when that is later.
+  A start checks a minute after it, or 6 hours after the last engine's check when that is later.
 - **Busy Apple services, a little before the Mac is hot:** when CPU stays over 65 percent for 30 seconds or memory
   pressure leaves normal, the services guard pauses the busy Apple background services (photo analysis, the search
   indexer updater, Siri, contacts) and runs debloat, which switches off the unused ones that can stay off (the list
@@ -271,6 +271,9 @@ The process rules that ship, each ending what it matches (marks in brackets):
 | `gone-job-app` | a process whose program (or script) sits in a board run's worktree, once that run is over (`graceMinutes` 2) | one whose run is live, a folder no run names, and every one when no board is set |
 | `orphan-test-run` | a test process (a test file, `--test`, a test runner's worker) whose runner is gone (`graceMinutes` 2) | one whose runner runs |
 | `idle-simulator` | a booted device simulator no process outside its own tree named for `idleMinutes` (30) | one a session used |
+| `dead-test-runs` | a `node --test` run left by a Claude Code session that has ended, with its session's marks on every process above it | one whose session still runs |
+| `idle-tool-servers` | a tool server copy an agent session started, over `idleMinutes` (10) old, that never connected while another copy with the same command line did | the copy that connected |
+| `runaway-agent-command` | one command an agent's shell started that holds over `sharePercent` (40) of the Mac's memory while memory has been critical for `criticalSeconds` (20), and holds no unsaved work | every other command, and one with unsaved work |
 
 The protected list below wins over every rule. A process no rule matches is never ended: the fast line names the five
 largest (`unmatched`, a safe name and its memory), so new rules get written.
@@ -431,7 +434,7 @@ The menu bar window of the Mac app has a Scorecard section. A picker sets the pe
 ## The API for the dashboard
 
 The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
-1.3.0, an example answer for each read and each action). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+1.4.0, an example answer for each read and each action). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
 open it; there is no network port. Reads (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
 `/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
 or by maker), `/v1/totals` (the help so far today), `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number the engine does not record yet is null, never zero), `/v1/plan` (what a run would do now: how many things, how much space, in plain

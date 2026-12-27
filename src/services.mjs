@@ -189,14 +189,15 @@ export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.bu
 		if (s.how === "off") {
 			// The judge is asked before the service is turned off, and again before it is ended or paused.
 			if (!(await allowed(d, s, pid))) continue;
+			// Recorded first, so a timeout or crash during disable still restores it; kept when disable fails.
+			rec.off.push({ label: s.label, ran: Boolean(pid) });
+			writeRecord(dir, rec);
 			const r = await d.run([LAUNCHCTL, "disable", `gui/${d.uid}/${s.label}`]);
 			// macOS refused to keep it off: it is paused instead.
 			if (r.code !== 0) {
 				if (busy.has(pid)) await hold(dir, rec, { ...s, how: "pause" }, pid, d);
 				continue;
 			}
-			rec.off.push({ label: s.label, ran: Boolean(pid) });
-			writeRecord(dir, rec);
 			if (pid && (await allowed(d, s, pid))) d.kill(pid, "SIGKILL");
 		} else if (busy.has(pid)) await hold(dir, rec, s, pid, d);
 	}

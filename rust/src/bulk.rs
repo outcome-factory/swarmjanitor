@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::rulejudge::Look;
 use crate::shapes::split_exe;
 use crate::types::Process;
@@ -263,12 +263,15 @@ fn list_of(text: &str) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     if t.starts_with('[') {
-        let v = jsonv::parse(t)?;
+        let v = json::parse(t)?;
         let items = v.arr();
-        if items.is_empty() && !matches!(v, Value::Arr(_)) {
+        if items.is_empty() && !matches!(v, Json::Arr(_)) {
             return None;
         }
-        return items.iter().map(|x| x.str().map(str::to_string)).collect();
+        return items
+            .iter()
+            .map(|x| x.as_str().map(str::to_string))
+            .collect();
     }
     Some(
         t.lines()
@@ -329,19 +332,6 @@ const TEMP_DIRS: [&str; 4] = [
     "/tmp/",
 ];
 
-fn above<'a>(p: &Process, by_pid: &HashMap<i32, &'a Process>) -> Vec<&'a Process> {
-    let mut out: Vec<&Process> = Vec::new();
-    let mut cur = by_pid.get(&p.ppid).copied();
-    while let Some(c) = cur {
-        if c.pid <= 1 || out.iter().any(|o| o.pid == c.pid) {
-            break;
-        }
-        out.push(c);
-        cur = by_pid.get(&c.ppid).copied();
-    }
-    out
-}
-
 fn subtree(root: &Process, procs: &[Process]) -> Vec<Process> {
     let mut out: Vec<Process> = Vec::new();
     let mut stack = vec![root.clone()];
@@ -364,7 +354,7 @@ pub fn runs(procs: &[Process], l: &Lists, look: &Look) -> Vec<Run> {
         let is_bulk = |q: &Process| any(&l.bulk, &q.command);
         if look.self_pid == Some(p.pid)
             || !is_bulk(p)
-            || above(p, &by_pid).iter().any(|q| is_bulk(q))
+            || crate::proc::above(p, &by_pid).iter().any(|q| is_bulk(q))
         {
             continue;
         }
@@ -382,8 +372,10 @@ pub fn runs(procs: &[Process], l: &Lists, look: &Look) -> Vec<Run> {
             Some(dir) => !TEMP_DIRS.iter().any(|t| format!("{dir}/").starts_with(t)),
             None => true,
         });
-        let under =
-            !l.under.is_empty() && above(p, &by_pid).iter().any(|q| any(&l.under, &q.command));
+        let under = !l.under.is_empty()
+            && crate::proc::above(p, &by_pid)
+                .iter()
+                .any(|q| any(&l.under, &q.command));
         let watched = tree.iter().any(|q| look.watched.contains(&q.pid));
         out.push(Run {
             root: p.pid,
