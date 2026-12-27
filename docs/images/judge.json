@@ -1,0 +1,12 @@
+{
+  "title": "Every folder and program faces five questions in order. A yes, or a check that cannot run, keeps it. Only an item that passes all five is cleared.",
+  "heading": "Every folder and program faces the same questions, in order",
+  "questions": [
+    { "ask": "Protected?", "note": "Downloads, apps", "keepsOn": "yes" },
+    { "ask": "Owner alive?", "note": "a live session", "keepsOn": "yes" },
+    { "ask": "In use?", "note": "open, running", "keepsOn": "yes" },
+    { "ask": "Unsaved work?", "note": "git, plain copy", "keepsOn": "yes" },
+    { "ask": "Idle enough?", "note": "past its mark", "keepsOn": "no" }
+  ],
+  "footer": "A check that fails or cannot run keeps the item."
+}

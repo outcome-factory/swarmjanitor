@@ -1,6 +1,6 @@
 # Commands, settings and removal
 
-The reference for every `swarmjanitor` command, the files it changes, and how to turn the engine off. The [README](../README.md) has the short install. Every command prints `not supported` and exits with code 78 on any system but macOS.
+The reference for every `swarmjanitor` command, the files it changes, and how to turn the engine off. The [contributing guide](../.github/CONTRIBUTING.md#install-and-first-run) has the short install. Every command prints `not supported` and exits with code 78 on any system but macOS.
 
 ## Install in full
 
@@ -85,4 +85,4 @@ The package and command are `swarmjanitor`, the settings folder is `~/.swarmjani
 
 ## Build the Mac app
 
-The window in the README is the Mac app's. `swift build --package-path mac -c release --product swarmjanitor-app` builds `mac/.build/release/swarmjanitor-app`, a menu bar item that reads the engine's `api.sock`. No packaged `Swarm Janitor.app` is released yet; `setup` loads the app's job only when `Swarm Janitor.app` is installed in an Applications folder. `SWARMJANITOR_MADE_UP=1` runs the window on made-up answers of the API contract with no engine, which is how the README picture was made.
+`swift build --package-path mac -c release --product swarmjanitor-app` builds `mac/.build/release/swarmjanitor-app`, a menu bar item that reads the engine's `api.sock`. No packaged `Swarm Janitor.app` is released yet; `setup` loads the app's job only when `Swarm Janitor.app` is installed in an Applications folder. `SWARMJANITOR_MADE_UP=1` runs the window on made-up answers of the API contract with no engine, which shows the window with no engine.

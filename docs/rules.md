@@ -24,6 +24,24 @@ disk is under the low mark (20 percent) one day is enough, since a swarm leaves 
 and scratch folders and a Mac seldom restarts. The backstop is asked before the walks of the in-use, unsaved-work and
 safe-to-touch questions, and the file flags (one `find` each) only for a folder every other question lets go.
 
+## What it clears, in short
+
+The kinds of leftover and when each goes. The sections below name every rule and its marks.
+
+| Leftover | When it goes |
+|---|---|
+| Scratch folders, git worktrees and plain copies of a repository from a finished session | The session is over and nothing uses the folder. With no known session, it has not changed since the last restart and for 7 days (1 day while free disk is under 20 percent). |
+| Folders of a finished run or closed ticket, if you use a task board that starts agents | The run is done, failed or cancelled, or the ticket is closed, and nothing uses the folder. You name the board's records file once in the settings. |
+| Old entries in the temp folders, and old run folders in folders you list | Unchanged for 7 days (14 for the run folders you list) and nothing uses them. |
+| Caches and build folders that can be made again: developer caches, `node_modules`, Swift `.build` folders | Only while free disk is under 20 percent. An idle `node_modules` goes after 7 days. |
+| Programs a gone session left: its process trees, headless browsers, test runs and tool servers | 2 to 5 minutes after the session or program that started them is gone. |
+| Idle dev servers, idle device simulators and headless agent jobs with no output | After 60, 30 and 30 minutes without use. |
+| One command of an agent that holds over 40 percent of the memory | Memory has been critical for 20 seconds and the command holds no unsaved work. |
+| Busy work while the Mac is hot | Lowered or paused, never ended, and resumed once the Mac is cool. |
+| Busy Apple background services, such as photo analysis and Siri | Paused when CPU stays over 65 percent for 30 seconds, and back after 5 calm minutes. |
+
+Run `swarmjanitor preview` to list what a run would do now. It does nothing.
+
 ## Rules
 
 Each rule is one file in `src/rules/`, and both loops run every one: the fast loop the process rules on each

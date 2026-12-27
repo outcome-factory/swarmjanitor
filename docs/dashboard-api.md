@@ -1,6 +1,6 @@
 # The Mac app's window and the API
 
-The [README](../README.md) shows the menu bar window. This page is the reference for its Scorecard section and for the contract the window and any dashboard read.
+The [README](../README.md) says what the tool does. This page is the reference for its Scorecard section and for the contract the window and any dashboard read.
 
 ## The scorecard in the app
 

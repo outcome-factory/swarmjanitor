@@ -29,7 +29,7 @@ The engine runs on macOS only. Linux can build and unit-test the pure parts; a n
 
 ## Docs
 
-The README is the page a new visitor reads: what the tool does, what it clears, what it never touches, how to install and remove it. Engine detail lives in `docs/`: [engine.md](docs/engine.md) (loops, logs, self-test), [rules.md](docs/rules.md) (owners, rules, the judge, the acts), [commands.md](docs/commands.md) (every command, setting and the removal steps) and [dashboard-api.md](docs/dashboard-api.md). Change the guide in the same pull request as the behaviour it describes. A README claim, number or command must have been run or read from code; `test/readme.test.mjs` checks the links and the order of the README. A change to visible README text needs the owner's yes again.
+The README is the page a new visitor reads: what the tool does, what it clears, what it never touches, how to install it. Install, removal and checks live in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md). Engine detail lives in `docs/`: [engine.md](docs/engine.md) (loops, logs, self-test), [rules.md](docs/rules.md) (owners, rules, the judge, the acts), [commands.md](docs/commands.md) (every command, setting and the removal steps) and [dashboard-api.md](docs/dashboard-api.md). Change the guide in the same pull request as the behaviour it describes. A README claim, number or command must have been run or read from code; `test/readme.test.mjs` checks the links, the order of the README and that the picture is rebuilt from its spec. A change to visible README text needs the owner's yes again.
 
 ## Rules
 
