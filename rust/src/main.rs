@@ -203,9 +203,19 @@ fn main() {
     let mut top = |repo: &str| memo.names(repo);
     // The preview's question to the transcript reader: how many transcripts name a probe session.
     let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
-    // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
-    // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
-    let mut look_rules = || "[[],0]".to_string();
+    // The rules part of the look print is the registered rules as `rules.json` left them and the boot minute, as the
+    // Node loop writes it, so a look keep the Node engine stored is answered and its folder is not judged again.
+    let mut look_rules = || {
+        let user = std::fs::read_to_string(dir.join("rules.json"))
+            .ok()
+            .and_then(|t| swarmjanitor::json::parse(&t));
+        let (entries, _) = swarmjanitor::rules::folder_entries(user.as_ref());
+        swarmjanitor::lookprint::node_equal_rules_json(
+            &entries,
+            swarmjanitor::log::now_ms(),
+            swarmjanitor::sys::boot_ms().map(|b| b / 1000),
+        )
+    };
     let reader = transcripts.clone();
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());

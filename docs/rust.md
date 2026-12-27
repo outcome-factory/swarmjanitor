@@ -38,6 +38,10 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 
 The `engine` setting (`node` or `rust`) picks the engine that cleans. The acts (`rust/src/act.rs`) and the setting with its lease (`rust/src/engineswitch.rs`) are the only code of the crate that signals a process or removes a folder, and `tests/no_harm.rs` limits what those two files may name. Each act takes the lease and reads the setting again at that moment, as `src/engine-switch.mjs` does, and a test of the Node suite checks the two follow one protocol. The release binary links only system libraries.
 
+### Attacks on the acts
+
+`rust/tests/attack_acts.rs` and `test/attack-acts.test.mjs` try, with planted things in a test folder only, to make each engine end or remove what it must keep: an id used again, a folder that is in use, gains a file or becomes a link, a name that is not text, a mount point, a failing or cut-off list, a full disk, a crash in a removal, a clock change, both engines at once and broken settings. Each case ends in a keep. An act refuses a mount point and a name that is not text; the Node wait before a force-end counts polls, not the clock. `rust/tests/unsafe_reasons.rs` fails any `unsafe` with no `SAFETY:` comment. `node ops/fuzz-engines.mjs <seed> <process cases> <folder cases>` has the Node engine judge random made-up processes and folders and the Rust tests read them (`SJ_CASES_DIR`); a difference names its case.
+
 ## Memory and CPU budget
 
 Limits, as peak physical footprint in MB. The basis of a row marked estimate is arithmetic, not a measurement.
@@ -187,6 +191,7 @@ A turn drops each part's memory before the next part starts. The plain-copy find
 ### Files the Rust engine may write
 
 - Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
+- A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
 - The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
 - The cache is read and rewritten a line at a time, and is never held whole.
 - A folder's print in the cache is `mtimeMs:ctimeMs:ino`, the order of `folderPrint` in `src/rules.mjs`. A print in another order matches nothing.
@@ -301,4 +306,4 @@ On the dev Mac the walk saw 967,000 folders, and its tree held a name for each: 
 
 ### A root past the cap is counted once a day, and events never read a root whole (2026-12-27)
 
-The loop walks about 38 roots with one walker, which keeps one tree: a root's pass dropped the tree of the root before it, so each timed walk and each event turn that named a folder read every folder of every root again (about 970,000 folders). The loop now counts a root past `TREE_CAP` at most once a day (`BIG_REPEAT`) and between counts reports its last count; an event turn opens only the folders the stream named in a root that has no tree here, and reads nothing for a root the stream did not name. The timed walk still reads every root under the cap each time.
+The loop walks about 38 roots with one walker, which keeps one tree: a root's pass dropped the tree of the root before it, so each timed walk and each event turn that named a folder read every folder of every root again (about 970,000 folders). The loop now counts a root past `TREE_CAP` at most once a week (`BIG_REPEAT`) and between counts reports its last count; the counts are kept in `walk-big.list` of the settings folder (`bigroots.rs`), so a restart does not count a big root again; an event turn opens only the folders the stream named in a root that has no tree here, and reads nothing for a root the stream did not name. The timed walk still reads every root under the cap each time.

@@ -32,7 +32,11 @@ const REPO_RULES: [&str; 8] = [
 ];
 
 fn cases() -> Vec<Value> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases");
+    // `SJ_CASES_DIR` names a folder of random cases the Node engine judged (ops/fuzz-engines.mjs): they are read in its place.
+    let own = std::env::var("SJ_CASES_DIR").ok();
+    let dir = own
+        .as_deref()
+        .unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases"));
     let mut files: Vec<_> = fs::read_dir(dir)
         .expect("test/cases")
         .map(|e| e.expect("entry").path())

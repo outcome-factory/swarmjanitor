@@ -87,3 +87,16 @@ fn the_loops_print_holds_the_owner_list_and_the_boot_minute_node_holds() {
         look_print_rules(true, true, &[], 0, false)
     );
 }
+
+#[test]
+fn the_rules_part_a_walk_gives_the_slow_pass_makes_the_print_the_owning_loop_makes() {
+    use swarmjanitor::lookprint::{node_equal_print, node_equal_rules_json};
+    let (now, boot) = (1_800_000_000_000_i64, 1_799_000_000_i64);
+    let rules = node_equal_rules_json(&[], now, Some(boot));
+    // The empty rules and a boot minute of 0 (what the preview gave before) equal no Node print.
+    assert_ne!(rules, "[[],0]");
+    assert_eq!(
+        look_print(true, true, Some(&rules), false),
+        node_equal_print(&[], now, Some(boot))
+    );
+}

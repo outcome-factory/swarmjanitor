@@ -183,14 +183,29 @@ pub enum Removal {
     Failed(String),
 }
 
+/// True when the folder is on another disk than its parent, or either cannot be read (then it is not removed).
+fn is_mount_point(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return true;
+    };
+    match (path.symlink_metadata(), parent.symlink_metadata()) {
+        (Ok(a), Ok(b)) => a.dev() != b.dev(),
+        _ => true,
+    }
+}
+
 fn remove_folder(
     path: &Path,
     judged: Option<&str>,
     check: &mut dyn FnMut() -> Result<Check, ()>,
     remove: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Removal {
-    let text = path.to_string_lossy();
-    let before = crate::run::folder_print(&text);
+    // A name that is not text would be read as another, look-alike folder (its bad bytes become U+FFFD): never act on it.
+    let Some(text) = path.to_str() else {
+        return Removal::Kept("kept: its name is not plain text, so it was left alone".to_string());
+    };
+    let before = crate::run::folder_print(text);
     if judged.is_none() || before.as_deref() != judged {
         // Gone is not a failed removal: nothing is left to remove.
         return if path.symlink_metadata().is_err() {
@@ -198,6 +213,10 @@ fn remove_folder(
         } else {
             Removal::Changed("it changed since it was judged, or is gone".to_string())
         };
+    }
+    // A mount point holds another disk: removing it would walk into that disk.
+    if is_mount_point(path) {
+        return Removal::Kept("kept: it is a mount point, a folder on another disk".to_string());
     }
     // The reason is plain words: a check that fails keeps the folder.
     let bytes = match check() {
@@ -210,7 +229,7 @@ fn remove_folder(
         }
     };
     // The check reads git and the disk: the folder must still be the one it read.
-    if crate::run::folder_print(&text) != before {
+    if crate::run::folder_print(text) != before {
         return Removal::Changed("it changed while it was checked".to_string());
     }
     match remove(path) {

@@ -13,16 +13,21 @@ static BIG_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 struct Count;
 
+// SAFETY: every method hands its arguments, unchanged, to the system allocator, which holds the contract of `GlobalAlloc`;
+// the counter only reads the layout size.
 unsafe impl GlobalAlloc for Count {
+    // SAFETY: the caller keeps the `GlobalAlloc::alloc` contract, and this passes the layout on as it is.
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         if l.size() >= BIG {
             BIG_BYTES.fetch_add(l.size(), Ordering::Relaxed);
         }
         System.alloc(l)
     }
+    // SAFETY: `p` and `l` are the pair the system allocator gave, as the caller must guarantee.
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         System.dealloc(p, l)
     }
+    // SAFETY: `p`, `l` and `n` are passed on to the system allocator as given; the caller keeps the contract.
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         if n >= BIG && n > l.size() {
             BIG_BYTES.fetch_add(n, Ordering::Relaxed);

@@ -928,7 +928,14 @@ fn run_inner<W: Write>(
         ("preview", Value::Bool(true)),
     ]);
     let mut done = 0;
-    let mut walker = Walker::new();
+    let mut walker = match job
+        .as_ref()
+        .and_then(|j| j.cache_file.as_deref())
+        .and_then(Path::parent)
+    {
+        Some(dir) => Walker::with_state(dir.join(crate::bigroots::BIG_FILE)),
+        None => Walker::new(),
+    };
     let mut spells = Spells::default();
     let mut carried: Option<Open> = spell
         .as_ref()
