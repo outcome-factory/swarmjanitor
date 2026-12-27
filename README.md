@@ -1,6 +1,6 @@
 # swarmjanitor
 
-<a href="https://github.com/oficiallyAkshay/clonometer"><img alt="clones of this repository, last seven days and all time" src="https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/oficiallyAkshay/swarmjanitor/badges/clones.json&query=$.badge&label=clones&logo=github&logoColor=white"></a>
+<img alt="clones of this repository, last seven days and all time" src="https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/outcome-factory/swarmjanitor/badges/clones.json&query=$.badge&label=clones&logo=github&logoColor=white">
 
 One background engine that keeps a Mac's disk, memory and CPU in check while a swarm of agents works.
 It runs on macOS only: on any other system every command prints `not supported` and exits with code 78.
@@ -19,7 +19,7 @@ It runs on macOS only: on any other system every command prints `not supported` 
 - **`swarmjanitor retire`** first copies the old logs into `~/.swarmjanitor/old/<tool>/`, where `report --before`
   reads them. Then it unloads and deletes the jobs `dev.virama`, `io.github.trash-panda.tick` and
   `io.github.trash-panda.app`, removes Trash Panda's session-start and session-end hooks, quits and deletes `Virama.app` and
-  `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` (from npm's global folder and from `~/.local`) and deletes
+  `Trash Panda.app`, uninstalls the packages `virama` and the scoped Trash Panda package (from npm's global folder and from `~/.local`) and deletes
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard still tries the same one-command rule when the Mac app's helper is off).
 - **`swarmjanitor update`** moves the installed git checkout to the newest release, never to a merge between two releases. It

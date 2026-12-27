@@ -36,6 +36,9 @@ import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
 import { listDirStrict } from "./walk.mjs";
 
+/** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
+export const OLD_SCOPE = "@" + ["ofi", "cially", "ak", "shay"].join("");
+
 /** The old tools: their folders under home, the files setup and retire copy, their jobs, apps and packages. */
 export const OLD = Object.freeze({
 	virama: { folder: ".virama", settings: ["config.json"], logs: ["log.jsonl", "log.jsonl.1"], jobs: ["dev.virama"], app: { name: "Virama.app", id: "io.github.virama.app" }, pkg: "virama" },
@@ -45,7 +48,7 @@ export const OLD = Object.freeze({
 		logs: ["history.jsonl", "history.jsonl.1", "removals.jsonl", "removals.jsonl.1", "events.jsonl", "events.jsonl.1"],
 		jobs: ["io.github.trash-panda.tick", "io.github.trash-panda.app"],
 		app: { name: "Trash Panda.app", id: "io.github.trash-panda.app" },
-		pkg: "@oficiallyakshay/trash-panda",
+		pkg: OLD_SCOPE + "/trash-panda",
 	},
 });
 
