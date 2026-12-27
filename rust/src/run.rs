@@ -21,7 +21,7 @@ use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -467,7 +467,31 @@ fn walk_once<W: Write>(
     // The look keeps of the cache answer only under this walk's own look. The Rust loop that owns the file has its
     // look print in `job.look`; otherwise the print is taken (once) from the judge, and only when the cache holds keeps.
     let keep_list = if owns {
-        cache.as_ref().map(|c| c.keeps()).unwrap_or_default()
+        // A cache that holds many look keeps keeps only those its candidates' verdicts name.
+        cache
+            .as_ref()
+            .map(|c| {
+                if c.keeps_len() > MANY_KEEPS {
+                    let named: HashSet<u32> = c
+                        .verdicts
+                        .iter()
+                        .filter(|(p, _)| {
+                            cands
+                                .binary_search_by(|x| x.as_str().cmp(p.as_str()))
+                                .is_ok()
+                        })
+                        .filter_map(|(_, h)| match h {
+                            crate::cache::Hit::Look(n) => Some(*n),
+                            crate::cache::Hit::Held(h) => Some(h.number),
+                            crate::cache::Hit::Own(_) => None,
+                        })
+                        .collect();
+                    c.keeps_named(Some(&named))
+                } else {
+                    c.keeps()
+                }
+            })
+            .unwrap_or_default()
     } else {
         // A cache that holds many look keeps keeps only those its candidates' verdicts name: the other entries stay
         // empty in their place, so the list is not held whole.
