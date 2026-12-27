@@ -9,7 +9,7 @@
  * The Rust engine (rust/src/engineswitch.rs) follows the same lease and the same file.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
@@ -50,6 +50,21 @@ function takeLease(dir) {
 	return false;
 }
 
+const holdsLease = (dir) => {
+	try {
+		return Number.parseInt(readFileSync(leaseFile(dir), "utf8"), 10) === process.pid;
+	} catch {
+		return false;
+	}
+};
+
+/** Renews the lease of this process (its file time), so a long act is never stale. Does nothing when the lease names another process or is gone. */
+export function touchLease(dir) {
+	try {
+		if (holdsLease(dir)) utimesSync(leaseFile(dir), new Date(), new Date());
+	} catch {}
+}
+
 /**
  * Runs `fn` under the lease when `settings.json` of `dir` names `engine` now (`null` asks for no such check). Gives `fn`'s result, or
  * `{ refused: true, why }` when the setting names the other engine or the lease stays held for `waitMs`.
@@ -67,8 +82,9 @@ export async function withEngineLease(dir, engine, fn, { waitMs = LEASE_WAIT_MS,
 		if (engine !== null && named !== engine) return { refused: true, why: `the engine setting names ${named}, not ${engine}` };
 		return await fn();
 	} finally {
+		// Only a lease that still names this process: another engine may hold the file now.
 		try {
-			unlinkSync(leaseFile(dir));
+			if (holdsLease(dir)) unlinkSync(leaseFile(dir));
 		} catch {}
 	}
 }

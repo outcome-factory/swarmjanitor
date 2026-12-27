@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
-import { withEngineLease } from "./engine-switch.mjs";
+import { touchLease, withEngineLease } from "./engine-switch.mjs";
 import { isAlive, samePid } from "./proc.mjs";
 import { listDir, walkDirs } from "./walk.mjs";
 
@@ -156,9 +156,12 @@ async function mayRemove(item, judged, { size = null } = {}) {
  * more just before. One `removeMany` could not delete is deleted alone by `remove`. Gives one result for each, in
  * order: removeFolder's, or `{ error }` when its delete failed.
  */
-async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null } = {}) {
+async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null, touch = () => {} } = {}) {
 	const ready = [];
-	for (const { item, judged } of entries) ready.push(await mayRemove(item, judged, { size }));
+	for (const { item, judged } of entries) {
+		ready.push(await mayRemove(item, judged, { size }));
+		touch();
+	}
 	const going = [];
 	ready.forEach((r, i) => {
 		if (!r.go) return;
@@ -166,6 +169,7 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 		else ready[i] = { go: false, result: { removed: false, ...(existsNow(entries[i].item.path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
 	});
 	const left = new Set(going.length ? await removeMany(going) : []);
+	touch();
 	const out = [];
 	for (const [i, r] of ready.entries()) {
 		if (r.go && left.has(entries[i].item.path)) {
@@ -174,6 +178,8 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 			} catch (error) {
 				out.push({ error });
 				continue;
+			} finally {
+				touch();
 			}
 		}
 		out.push(r.result);
@@ -329,7 +335,7 @@ export function realAct({ report, engineDir, ...deps }) {
 		return queue.run(() => gated(async () => {
 			// A test's own `remove` with no `removeMany` deletes each folder alone: nothing real is deleted by the batch.
 			const removeMany = deps.removeMany ?? (deps.remove ? async (paths) => paths : platform.removeTrees);
-			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany });
+			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany, touch: () => engineDir && touchLease(engineDir) });
 			const records = [];
 			const out = results.map((r, i) => {
 				if (r.error) return r;
