@@ -54,15 +54,9 @@ public enum ScorecardView {
         return .card(card)
     }
 
-    /// The names of the windows, in plain words.
-    public static func title(_ window: String) -> String {
-        switch window {
-        case "6h": return "Last 6 hours"
-        case "1d": return "Last day"
-        case "1w": return "Last week"
-        case "1mo": return "Last month"
-        default: return window
-        }
+    /// The scorecard window that matches the period picked in the window: both use the same names ("6h", "1d", "1w", "1mo").
+    public static func window(_ card: Scorecard, for period: Dashboard.Period) -> Scorecard.Window? {
+        card.windows.first { $0.window == period.rawValue }
     }
 
     public struct Row: Equatable, Sendable, Identifiable {
