@@ -207,8 +207,8 @@ test("act-hold-gone: a process that exits between the list read and the call is 
 	await new Promise((r) => child.once("exit", r));
 	// It still reads as alive when the check before the list ran: the call is what finds it gone.
 	const alive = () => true;
-	for (const how of ["slow", "lower", "pause"]) assert.deepEqual(await holdProcess(proc, how, { processes: async () => stale, alive }), { held: false, why: "it is gone" }, how);
-	assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: async () => stale, alive }), { held: false, why: "it is gone" });
+	for (const how of ["slow", "lower", "pause"]) assert.deepEqual(await holdProcess(proc, how, { processes: async () => stale, alive }), { held: false, gone: true, why: "it is gone" }, how);
+	assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: async () => stale, alive }), { held: false, gone: true, why: "it is gone" });
 	// Any other failure of the call still throws.
 	const failing = { processes: async () => stale, alive, priority: async () => Promise.reject(Object.assign(new Error("Command failed"), { code: 1 })) };
 	await assert.rejects(holdProcess(proc, "slow", failing), /Command failed/);
