@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
@@ -34,6 +34,7 @@ import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
+import { listDirStrict } from "./walk.mjs";
 
 /** The old tools: their folders under home, the files setup and retire copy, their jobs, apps and packages. */
 export const OLD = Object.freeze({
@@ -255,7 +256,7 @@ function cachedRoots(dir) {
 function refusedFolders(dir) {
 	return cachedRoots(dir).filter((r) => {
 		try {
-			readdirSync(r);
+			listDirStrict(r);
 			return false;
 		} catch (e) {
 			return e?.code === "EPERM" || e?.code === "EACCES";
