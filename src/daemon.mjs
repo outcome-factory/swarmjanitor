@@ -84,7 +84,7 @@ import { createHeavyTrial } from "./heavy-trial.mjs";
 import { heavyCommands } from "./rules/runaway-agent-command.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
-import { readTop, realMb, withRealMemory } from "./memreader.mjs";
+import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
@@ -103,7 +103,7 @@ import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
-import { SPELL, memorySpells } from "./spells.mjs";
+import { SPELL, memorySpells, passPrint } from "./spells.mjs";
 import { createSizer } from "./sizer.mjs";
 import { loadStore, saveStore, sizeStore, statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
@@ -369,16 +369,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	let reading = false;
 	let known = false;
 	const memMark = coolMark();
-	// One `top` reading at most every 10 seconds, shared by the passes of a memory spell (a test passes `topText`).
-	let topAt = -Infinity;
-	let topText = null;
-	const topReader = async () => {
-		if (Date.now() - topAt >= 10_000) {
-			topAt = Date.now();
-			topText = await (actDeps.topText ?? readTop)();
-		}
-		return topText;
-	};
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
 	// True while the last fast pass of a memory spell past its pause mark had nothing left to end.
@@ -414,9 +404,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		endedSessions: () => endedSessions(dir),
 		lastSlowAt: cache.data.walkedAt ?? null,
 		onFast: async ({ processes }) => {
-			// While memory is short every process is ranked and logged by the memory macOS counts (compressed memory
-			// included), not its resident size, which a compressed or swapped process shows far too small.
-			if (memMark.pressed()) withRealMemory(processes, await topReader());
+			// Each process carries `memMb`, its footprint from the probe (compressed memory included, see probe.mjs), so
+			// the ranking and the log use the memory macOS counts, not its resident size.
 			const seen = { kept: [], unmatched: [] };
 			const onSeen = (p, v, kind) => {
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
