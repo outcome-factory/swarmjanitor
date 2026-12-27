@@ -402,9 +402,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// Where the running walk is, for the line that ends a hung one: the stage it is in and the last rule it judged.
 	// `epoch` moves when the watch ends a hung loop: that walk stops at its next item and never meets the next walk.
 	let epoch = 0;
+	// The running pass's line writer (onSlow): the watch calls it with "hung" when it ends the pass.
+	let openPass = null;
 	const at = { stage: null, stageAt: 0, rule: null, ruleAt: 0 };
 	const engine = createEngine({
-		onHung: () => epoch++,
+		onHung: () => (epoch++, openPass?.("hung")),
 		where: () => ({ stage: at.stage, stageMs: at.stage ? Date.now() - at.stageAt : null, lastRule: at.rule, lastRuleMs: at.rule ? Date.now() - at.ruleAt : null }),
 		sample: () => {
 			const { freePct, freeBytes } = platform.diskSpace();
@@ -499,19 +501,28 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				since = performance.now();
 				handed({ pass: sofar });
 			};
-			// One full-pass line in results.jsonl: the highest memory read during the pass, and whether it is the first pass of this code.
+			// One full-pass line in results.jsonl for each pass that ends, however it ends: the highest memory read during the
+			// pass, whether it ran whole, and how it ended (`rest`: why it was cut short, null when whole). A pass cut short by hot
+			// memory, a lost look, the watch (hung) or a pause is not whole, so the proof never counts it. It is written once.
 			const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
 			let peakMb = rssMb();
 			const peakTimer = setInterval(() => (peakMb = Math.max(peakMb, rssMb())), 1000);
 			peakTimer.unref();
-			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
+			let cutBy = null;
+			const finish = (rest) => {
+				clearInterval(peakTimer);
+				if (openPass !== finish) return;
+				openPass = null;
+				const afterUpdate = cache.data.passCommit !== commit;
+				cache.data.passCommit = commit;
+				appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate, whole: rest === null, rest });
+			};
+			openPass = finish;
+			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass: (sofar) => ((cutBy = sofar.rest === "memory hot" ? "memory hot" : null), onPass(sofar)), paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
 			whole
 				.then((out) => {
-					clearInterval(peakTimer);
-					if (stopped || out?.paused || out?.rest === "memory hot") return;
-					const afterUpdate = cache.data.passCommit !== commit;
-					cache.data.passCommit = commit;
-					appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate });
+					if (stopped) return clearInterval(peakTimer);
+					finish(out?.paused ? "paused" : (cutBy ?? out?.rest ?? null));
 				})
 				.catch(() => clearInterval(peakTimer));
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
@@ -629,7 +640,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const cooling = holdForMemory();
 		if (cooling) await cooling;
 		// A pass waits for its look only until its end: a look that is still read then is let go.
-		const looking = look({ processes: listProcesses, dir, cache, settings, log });
+		// The look has a limit of its own (lookMaxMs): a reader that never answers ends the walk, never a pass for 90 minutes.
+		let lookLate;
+		const looking = Promise.race([look({ processes: listProcesses, dir, cache, settings, log }), new Promise((r) => (lookLate = setTimeout(r, marks.lookMaxMs ?? MARKS.lookMaxMs)))]).finally(() => clearTimeout(lookLate));
 		let late;
 		let looked = await timed("look", () => (limited() ? Promise.race([looking, new Promise((r) => (late = setTimeout(r, endMs - (performance.now() - began))))]) : looking));
 		clearTimeout(late);
@@ -640,6 +653,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				looking.catch(() => {});
 				return { candidates: 0, rest: "time", stages };
 			}
+			if (!looked) return { candidates: 0, rest: "look", stages };
 		}
 		// Low space is read once for the walk: it shortens the backstop, so the walk asks again the keeps it can lift.
 		const seen = { ...looked, lowSpace: memory || diskMark.pressed() };
