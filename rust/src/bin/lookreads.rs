@@ -228,51 +228,6 @@ fn main() {
                 &format!("gitMs {git:.1} flagsMs {:.1} flagged {n}", cpu_ms() - t1),
             );
         }
-        "looks" => {
-            // The look a walk takes for its print (owners only) against the whole look, `passes` times each, the reader
-            // of processes kept as the loop keeps it inside one walk and dropped after it.
-            let home = std::env::var("HOME").unwrap_or_default();
-            let sp = SessionPaths::under(&home);
-            let conf = swarmjanitor::lookconf::LookConf {
-                protected: Some(Vec::new()),
-                ..Default::default()
-            };
-            let uid = current_uid();
-            let passes = arg(&args, 2);
-            let mut kept = Kept::default();
-            take_look(&sp, &mut kept, 0, 0, uid, None);
-            let t0 = cpu_ms();
-            for _ in 0..passes {
-                swarmjanitor::lookread::take_owners_look(
-                    &sp,
-                    &mut Kept::default(),
-                    0,
-                    0,
-                    uid,
-                    None,
-                    &conf,
-                )
-                .procs_readable();
-            }
-            let owners = (cpu_ms() - t0) / passes as f64;
-            let t1 = cpu_ms();
-            for _ in 0..passes {
-                swarmjanitor::lookread::take_look_with(
-                    &sp,
-                    &mut Kept::default(),
-                    0,
-                    0,
-                    uid,
-                    None,
-                    &conf,
-                );
-            }
-            let whole = (cpu_ms() - t1) / passes as f64;
-            done(
-                "looks",
-                &format!("ownersLookMs {owners:.3} wholeLookMs {whole:.3}"),
-            );
-        }
         "procs" => {
             let all = args.get(2).is_some_and(|a| a == "all");
             let uid = current_uid();
