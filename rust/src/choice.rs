@@ -135,6 +135,22 @@ fn last_id(path: &Path) -> Option<String> {
     json::parse(line)?.get("id")?.as_str().map(str::to_string)
 }
 
+/// The pass's own clock, by wall time and not by turn count: due at the first call, then every `CHOICE_EVERY_S`.
+#[derive(Debug, Default)]
+pub struct Clock {
+    next_ms: Option<i64>,
+}
+
+impl Clock {
+    pub fn due(&mut self, now_ms: i64) -> bool {
+        if self.next_ms.is_some_and(|n| now_ms < n) {
+            return false;
+        }
+        self.next_ms = Some(now_ms + crate::consts::CHOICE_EVERY_S as i64 * 1000);
+        true
+    }
+}
+
 /// Judges the facts in `dir` that have no verdict yet and appends each verdict to `choice-rust.jsonl`. Gives how many.
 pub fn pass(dir: &Path) -> usize {
     let out = dir.join(OUT);
@@ -183,6 +199,18 @@ mod tests {
             owner: owner.into(),
             stop,
         }
+    }
+
+    #[test]
+    fn the_clock_is_due_at_once_and_then_by_wall_time() {
+        let mut c = Clock::default();
+        let step = crate::consts::CHOICE_EVERY_S as i64 * 1000;
+        assert!(c.due(5_000));
+        assert!(!c.due(5_000 + step - 1));
+        assert!(c.due(5_000 + step));
+        // Turn counts do not matter: a late check after a long turn is due once, not many times.
+        assert!(c.due(5_000 + step * 10));
+        assert!(!c.due(5_000 + step * 10 + 1));
     }
 
     #[test]
