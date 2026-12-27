@@ -155,7 +155,11 @@ fn main() {
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
     let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
     let mut level = swarmjanitor::pressure_level;
-    let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
+    // The walk's rest also keeps the report's figures current: a first walk can outlast the hour the compare reads.
+    let mut rest = || {
+        swarmjanitor::report::refresh(&report, swarmjanitor::log::now_ms());
+        std::thread::sleep(Duration::from_millis(WALK_REST_MS));
+    };
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
     // The transcript reader is fed by the same stream: its history folder is watched too and the reader trusts every

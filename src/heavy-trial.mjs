@@ -41,7 +41,7 @@ export const VARIANTS = [
 	{ name: "shell", missing: "no agent's shell started it", mb: 500, shell: false },
 ];
 
-const waitFor = async (check, ms = 4000) => {
+const waitFor = async (check, ms = 15_000) => {
 	for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
 		const v = check();
 		if (v) return v;
@@ -98,7 +98,8 @@ export async function runHeavyTrial({ view, variant, readProcesses = readProcess
 			const r = await endProcess(g, { processes: readProcesses });
 			if (r.ended && g.pid === first) endedAt = now();
 		}
-		const ended = !isAlive(first);
+		// A killed process can stay listed for a moment before it is reaped: look again before calling it alive.
+		const ended = Boolean(await waitFor(() => !isAlive(first), 3000));
 		return { ended, keptAlive: isAlive(other), sec: ended ? Math.round(((endedAt ?? now()) - t0) / 1000) : null, missing: variant.missing };
 	} catch (e) {
 		return { error: String(e?.message ?? e) };
