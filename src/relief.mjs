@@ -218,7 +218,15 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			save();
 		}
 		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item), rule: item.rule ?? null });
-		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered);
+		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered || r.resumed);
+	};
+
+	/** Drops a hold's record only once the resume signal went out: with no process list it stays, and a later resume sends it. */
+	const unhold = async (p) => {
+		const sent = await one({ ...p, act: "resume", waste: true });
+		if (!sent) return;
+		paused = paused.filter((q) => q !== p);
+		save();
 	};
 
 	return {
@@ -299,20 +307,12 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		async resume(pressed = () => false, { cpuHot = false } = {}) {
 			// A hold made for CPU heat ends with the CPU spell, whatever memory does.
 			const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
-			for (const p of [...list]) {
-				await one({ ...p, act: "resume", waste: true });
-				paused = paused.filter((q) => q !== p);
-				save();
-			}
+			for (const p of [...list]) await unhold(p);
 		},
 
 		/** Undoes each hold `protects(held)` covers: a hold an earlier run left on a process this run now protects. */
 		async release(protects) {
-			for (const p of paused.filter((q) => protects(q))) {
-				await one({ ...p, act: "resume", waste: true });
-				paused = paused.filter((q) => q !== p);
-				save();
-			}
+			for (const p of paused.filter((q) => protects(q))) await unhold(p);
 		},
 	};
 }

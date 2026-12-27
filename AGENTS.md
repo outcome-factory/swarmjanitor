@@ -31,3 +31,5 @@ The engine runs on macOS only. Linux can build and unit-test the pure parts; a n
 
 - Public repository: no personal name, email, path or machine detail in code, commits or notes.
 - Every memory or CPU claim carries a measurement or a source link. The result goes on the ticket as proof, and the pull request text can quote it; it never goes in a file of this repository. docs/rust.md holds limits, rules and design choices only.
+- A pull request that changes rust/ is not merged until its Mac measurement and its cargo test, clippy and fmt results are on the ticket; a follow-up ticket is not opened for a missing proof.
+- A pull request that deletes a file, a test above all, names it and says where its work went or why it is no longer needed.

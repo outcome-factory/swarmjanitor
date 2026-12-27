@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, utimesSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { judge } from "../src/judge.mjs";
 import plainCopies from "../src/rules/plain-copies.mjs";
 import worktrees from "../src/rules/worktrees.mjs";
 import { defaultRepoRoots } from "../src/worktrees-find.mjs";
@@ -234,4 +235,26 @@ test("worktrees-anywhere: the default roots are the known repositories' parent f
 	// A home folder that cannot be resolved is still compared by its literal path.
 	const missing = join(real, "gone");
 	assert.deepEqual(defaultRepoRoots([{ realRepo: join(missing, "code", "a") }, { realRepo: join(missing, "b") }], missing), [join(missing, "code")]);
+});
+
+test("plain-copies: a new file under a cache name that git does not ignore keeps the copy", async () => {
+	const fx = scene();
+	const dir = join(fx.code, "cov-copy");
+	mkdirSync(join(dir, "coverage"), { recursive: true });
+	writeFileSync(join(dir, ".gitignore"), "node_modules/\n*.log\n");
+	writeFileSync(join(dir, "a.txt"), "a\n");
+	writeFileSync(join(dir, "coverage", "x.js"), "new\n");
+	const v = await judged(plainCopies, ctxOf(fx), lookOf(fx), {});
+	assert.equal(keptReason(v, dir), "its files match no commit on the remote");
+});
+
+test("worktrees: a worktree locked after the finder saw it is kept", async () => {
+	const fx = scene();
+	const path = fx.wt("late");
+	const found = await worktrees.find(ctxOf(fx), { ...worktrees.marks });
+	const c = found.find((f) => f.path === path);
+	assert.ok(c && !c.rec.locked, "the finder saw it unlocked");
+	git(fx.repo, "worktree", "lock", path);
+	const v = await judge(worktrees.name, { ...c, look: lookOf(fx), now: LATER });
+	assert.match(v.keep, /locked/);
 });

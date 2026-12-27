@@ -12,7 +12,6 @@ final class Model: ObservableObject {
     @Published var runMessage: String?
     @Published var period: Dashboard.Period = .day
     @Published var card: ScorecardView.Reading?
-    @Published var window = "1d"
     private let get: ApiTransport
     private let post: ApiPoster
 
@@ -63,8 +62,8 @@ struct SpaceGraph: View {
                         .fill(bar.period == chosen ? Color.accentColor : Color.secondary.opacity(0.4))
                         .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
                         .opacity(bar.bytes == nil ? 0.25 : 1)
-                    Text(bar.period.title).font(.caption2).foregroundStyle(.secondary)
-                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 9)).foregroundStyle(.secondary)
+                    Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
+                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -108,7 +107,7 @@ struct DashboardView: View {
             Divider()
             SpaceSection(model: space)
             Divider()
-            ScorecardSection(card: model.card, window: $model.window)
+            ScorecardSection(card: model.card, period: model.period)
             Divider()
             Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
@@ -122,7 +121,7 @@ struct DashboardView: View {
 
 struct ScorecardSection: View {
     let card: ScorecardView.Reading?
-    @Binding var window: String
+    let period: Dashboard.Period
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -132,12 +131,7 @@ struct ScorecardSection: View {
             case .some(.engineOff): Text("No scorecard: Swarm Janitor is not running").font(.callout).foregroundStyle(.secondary)
             case .some(.unreadable): Text("The scorecard is in a form this app does not know").font(.callout).foregroundStyle(.secondary)
             case .some(.card(let c)):
-                Picker("Period", selection: $window) {
-                    ForEach(c.windows, id: \.window) { Text(ScorecardView.title($0.window)).tag($0.window) }
-                }
-                .pickerStyle(.menu)
-                .accessibilityLabel("Scorecard period")
-                if let w = c.windows.first(where: { $0.window == window }) ?? c.windows.first {
+                if let w = ScorecardView.window(c, for: period) {
                     ForEach(ScorecardView.rows(w.numbers)) { row in
                         HStack(alignment: .firstTextBaseline) {
                             Text(row.label).font(.callout)

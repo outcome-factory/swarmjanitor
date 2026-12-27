@@ -7,7 +7,7 @@
 
 use crate::clifiles;
 use crate::consts::VERSION;
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -238,9 +238,9 @@ struct RuleStat {
     last: Option<String>,
 }
 
-fn count(r: &Value, key: &str) -> i64 {
+fn count(r: &Json, key: &str) -> i64 {
     r.get(key)
-        .and_then(Value::num)
+        .and_then(Json::as_f64)
         .filter(|n| !n.is_nan())
         .unwrap_or(0.0) as i64
 }
@@ -263,9 +263,9 @@ fn stats(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i32 
         let Ok(text) = std::fs::read_to_string(ctx.dir.join(name)) else {
             continue;
         };
-        lines.extend(text.split('\n').filter_map(jsonv::parse).filter(|l| {
-            l.get("at").and_then(Value::str).is_some()
-                && matches!(l.get("rules"), Some(Value::Obj(_)) | Some(Value::Arr(_)))
+        lines.extend(text.split('\n').filter_map(json::parse).filter(|l| {
+            l.get("at").and_then(Json::as_str).is_some()
+                && matches!(l.get("rules"), Some(Json::Obj(_)) | Some(Json::Arr(_)))
         }));
     }
     let (mut fast, mut slow) = (0, 0);
@@ -273,7 +273,7 @@ fn stats(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i32 
     let mut rules: BTreeMap<String, RuleStat> = BTreeMap::new();
     let mut kinds: BTreeMap<String, &str> = BTreeMap::new();
     for l in &lines {
-        let at = l.get("at").and_then(Value::str).unwrap_or("");
+        let at = l.get("at").and_then(Json::as_str).unwrap_or("");
         let Some(t) = parse_iso(at).map(|t| t as f64) else {
             continue;
         };
@@ -281,13 +281,13 @@ fn stats(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i32 
             continue;
         }
         first.get_or_insert_with(|| at.to_string());
-        let loop_name = l.get("loop").and_then(Value::str).unwrap_or("");
+        let loop_name = l.get("loop").and_then(Json::as_str).unwrap_or("");
         match loop_name {
             "fast" => fast += 1,
             "slow" => slow += 1,
             _ => {}
         }
-        if let Some(Value::Obj(map)) = l.get("rules") {
+        if let Some(Json::Obj(map)) = l.get("rules") {
             for (name, r) in map {
                 let s = rules.entry(name.clone()).or_default();
                 let (cand, goes) = (count(r, "candidates"), count(r, "goes"));
@@ -355,7 +355,7 @@ fn services(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i
     match word {
         None => {
             let text = std::fs::read_to_string(ctx.dir.join("services-acted.json")).ok();
-            let Some(rec) = text.as_deref().and_then(jsonv::parse) else {
+            let Some(rec) = text.as_deref().and_then(json::parse) else {
                 out.push_str(if json {
                     "{\"acted\":false}\n"
                 } else {
@@ -369,7 +369,7 @@ fn services(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i
                 return 0;
             }
             let n = |k: &str| rec.get(k).map_or(0, |v| v.arr().len());
-            let at = rec.get("at").and_then(Value::str).unwrap_or("undefined");
+            let at = rec.get("at").and_then(Json::as_str).unwrap_or("undefined");
             let sys = if n("system") > 0 {
                 format!(
                     ", {} switched off through the helper",

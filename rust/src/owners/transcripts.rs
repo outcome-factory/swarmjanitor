@@ -166,8 +166,10 @@ impl<'a> Rd<'a> {
         Rd { b, at: 0 }
     }
     fn take(&mut self, n: usize) -> &'a [u8] {
-        let s = &self.b[self.at..self.at + n];
-        self.at += n;
+        // Past the end, take what is left: a damaged chunk reads as empty, never panics.
+        let end = self.at.saturating_add(n).min(self.b.len());
+        let s = &self.b[self.at.min(end)..end];
+        self.at = end;
         s
     }
     fn u16(&mut self) -> usize {
@@ -197,7 +199,7 @@ fn decode(r: &mut Rd) -> (String, Node) {
     let mut files = Vec::new();
     for _ in 0..r.u32() {
         let mut s = String::new();
-        if r.take(1)[0] == 0 {
+        if r.take(1).first() == Some(&0) {
             push_uuid(&mut s, r.take(16));
         } else {
             s.push_str(&String::from_utf8_lossy(r.name()));
@@ -238,7 +240,7 @@ fn same(r: &mut Rd, path: &mut String, top: bool) -> bool {
         }
     }
     for _ in 0..r.u32() {
-        if r.take(1)[0] == 0 {
+        if r.take(1).first() == Some(&0) {
             r.take(16);
         } else {
             r.name();
@@ -268,7 +270,7 @@ fn visit(
     }
     for _ in 0..r.u32() {
         let start = path.len();
-        if r.take(1)[0] == 0 {
+        if r.take(1).first() == Some(&0) {
             push_uuid(path, r.take(16));
         } else {
             path.push_str(&String::from_utf8_lossy(r.name()));
@@ -301,8 +303,13 @@ struct Chunk {
 const NOT_OWN: u32 = u32::MAX;
 
 fn chunk_name(data: &[u8]) -> &str {
-    let n = u16::from_le_bytes([data[0], data[1]]) as usize;
-    std::str::from_utf8(&data[2..2 + n]).unwrap_or("")
+    let Some(&[a, b]) = data.get(..2).and_then(|h| <&[u8; 2]>::try_from(h).ok()) else {
+        return "";
+    };
+    let n = u16::from_le_bytes([a, b]) as usize;
+    data.get(2..2 + n)
+        .and_then(|d| std::str::from_utf8(d).ok())
+        .unwrap_or("")
 }
 
 /// The chunks. After a look that loaded the list they lie in the mapped file (clean file pages, not charged to the
@@ -325,10 +332,7 @@ struct Kept {
 
 /// FNV-1a folded to 32 bits; a collision only makes a look scan one more chunk.
 fn name_hash(name: &str) -> u32 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in name.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = super::fnv1a(name);
     (h ^ (h >> 32)) as u32
 }
 
@@ -640,6 +644,14 @@ fn parse_list(map: Mapped, history_dir: &str) -> Option<(Kept, i64)> {
         start += u64::from(len);
     }
     let data_at = at;
+    // Each chunk must hold at least its name, or the list is damaged.
+    let mut from = data_at;
+    for c in &chunks {
+        let chunk = b.get(from..from.checked_add(c.len as usize)?)?;
+        let n = u16::from_le_bytes(chunk.get(..2)?.try_into().ok()?) as usize;
+        chunk.get(2..2 + n)?;
+        from += c.len as usize;
+    }
     if data_at as u64 + start + LIST_END.len() as u64 != b.len() as u64
         || &b[b.len() - LIST_END.len()..] != LIST_END
     {
@@ -680,9 +692,7 @@ struct ShortHit {
 /// A 64-bit FNV-1a hash of `s`: the kept answers are keyed by the hash of a transcript's path, so the path is not kept
 /// as text (about 60 bytes for each of 20,000 transcripts).
 fn hash_of(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    super::fnv1a(s)
 }
 
 /// The hash of a list of strings, each cut off from the next.
@@ -898,6 +908,10 @@ pub struct Transcripts {
     /// The looks a reader answered from its derived result, one lookup for all its sessions, in all.
     pub derived_kept: u64,
 }
+
+/// The folder list of this engine, in the state folder. The Node engine keeps its own list in `transcripts.list` in
+/// another format, so each engine writes only a file of its own and neither rebuilds from the other's write.
+pub const LIST_FILE: &str = "rust-transcripts.list";
 
 impl Transcripts {
     pub fn new(history_dir: &str, store: Option<&str>) -> Transcripts {
@@ -2592,6 +2606,55 @@ fn scratch_numbers(line: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rust_run_leaves_the_node_list_byte_identical() {
+        let root = std::env::temp_dir().join(format!("sj-own-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("history").join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("00000000-0000-4000-8000-000000000001.jsonl"),
+            "{}\n",
+        )
+        .unwrap();
+        let state = root.join("state");
+        fs::create_dir_all(&state).unwrap();
+        let node = b"{\"v\":1,\"folder\":\"proj\"}\n";
+        fs::write(state.join("transcripts.list"), node).unwrap();
+        let history = fs::canonicalize(root.join("history")).unwrap();
+        let list = state.join(LIST_FILE);
+        let mut t = Transcripts::for_loop(history.to_str().unwrap(), list.to_str());
+        t.look();
+        let kept = fs::read(state.join("transcripts.list")).unwrap();
+        let own = list.exists();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(kept, node);
+        assert!(own, "the Rust list is written to its own file");
+    }
+
+    #[test]
+    fn a_list_with_a_chunk_too_short_to_name_its_folder_is_no_list() {
+        let dir = "/h";
+        let mut b = Vec::new();
+        b.extend_from_slice(LIST_MAGIC);
+        b.extend_from_slice(&0i64.to_le_bytes());
+        b.extend_from_slice(&(dir.len() as u16).to_le_bytes());
+        b.extend_from_slice(dir.as_bytes());
+        b.extend_from_slice(&[0u8; 16]);
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.push(0);
+        b.extend_from_slice(LIST_END);
+        let path = std::env::temp_dir().join(format!("sj-short-chunk-{}", std::process::id()));
+        fs::write(&path, &b).unwrap();
+        let map = Mapped::open(path.to_str().unwrap()).unwrap();
+        let got = parse_list(map, dir);
+        let _ = fs::remove_file(&path);
+        assert!(got.is_none());
+    }
 
     #[test]
     fn a_packed_folder_encodes_as_the_node_of_the_same_names_does() {

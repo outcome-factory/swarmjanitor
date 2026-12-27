@@ -12,7 +12,7 @@ use swarmjanitor::foldrules::{
     judge_module_cache, judge_playwright_build, judge_test_folder, judge_uv_entry, judge_vm_image,
     FOLDER_PORTED,
 };
-use swarmjanitor::jsonv::{self, Value};
+use swarmjanitor::json::{self, Json};
 use swarmjanitor::judge::Look;
 use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::{Answer, Item};
@@ -31,7 +31,7 @@ const REPO_RULES: [&str; 8] = [
     "plain-copies",
 ];
 
-fn cases() -> Vec<Value> {
+fn cases() -> Vec<Json> {
     // `SJ_CASES_DIR` names a folder of random cases the Node engine judged (ops/fuzz-engines.mjs): they are read in its place.
     let own = std::env::var("SJ_CASES_DIR").ok();
     let dir = own
@@ -46,7 +46,7 @@ fn cases() -> Vec<Value> {
     files
         .iter()
         .flat_map(|f| {
-            jsonv::parse(&fs::read_to_string(f).expect("read"))
+            json::parse(&fs::read_to_string(f).expect("read"))
                 .expect("valid json")
                 .arr()
                 .to_vec()
@@ -65,22 +65,22 @@ fn root(tag: &str) -> PathBuf {
 const NOW_MS: i64 = 1_800_000_000_000;
 const DAY_MS: i64 = 86_400_000;
 
-fn plant(root: &std::path::Path, tree: &[Value], now_ms: i64) {
+fn plant(root: &std::path::Path, tree: &[Json], now_ms: i64) {
     let rs = root.to_string_lossy().to_string();
     for e in tree {
-        let p = root.join(e.get("path").and_then(Value::str).unwrap());
-        match e.get("type").and_then(Value::str) {
+        let p = root.join(e.get("path").and_then(Json::as_str).unwrap());
+        match e.get("type").and_then(Json::as_str) {
             Some("file") => {
                 fs::create_dir_all(p.parent().unwrap()).unwrap();
-                let n = e.get("bytes").and_then(Value::num).unwrap_or(1.0) as usize;
-                match e.get("content").and_then(Value::str) {
+                let n = e.get("bytes").and_then(Json::as_f64).unwrap_or(1.0) as usize;
+                match e.get("content").and_then(Json::as_str) {
                     Some(c) => fs::write(&p, fill(c, &rs)).unwrap(),
                     None => fs::write(&p, vec![b'x'; n]).unwrap(),
                 }
             }
             Some("link") => {
                 fs::create_dir_all(p.parent().unwrap()).unwrap();
-                let to = fill(e.get("to").and_then(Value::str).unwrap(), &rs);
+                let to = fill(e.get("to").and_then(Json::as_str).unwrap(), &rs);
                 std::os::unix::fs::symlink(to, &p).unwrap();
             }
             _ => fs::create_dir_all(&p).unwrap(),
@@ -88,13 +88,13 @@ fn plant(root: &std::path::Path, tree: &[Value], now_ms: i64) {
     }
     // Ages last, deepest first, so planting a child does not move its folder's time.
     for e in tree.iter().rev() {
-        if e.get("type").and_then(Value::str) == Some("link") {
+        if e.get("type").and_then(Json::as_str) == Some("link") {
             continue;
         }
-        let days = e.get("ageDays").and_then(Value::num).unwrap_or(60.0);
+        let days = e.get("ageDays").and_then(Json::as_f64).unwrap_or(60.0);
         let at = std::time::UNIX_EPOCH
             + std::time::Duration::from_millis((now_ms - (days * DAY_MS as f64) as i64) as u64);
-        let p = root.join(e.get("path").and_then(Value::str).unwrap());
+        let p = root.join(e.get("path").and_then(Json::as_str).unwrap());
         fs::File::open(&p).unwrap().set_modified(at).unwrap();
     }
 }
@@ -103,11 +103,11 @@ fn fill(s: &str, root: &str) -> String {
     s.replace("$ROOT", root)
 }
 
-fn strings(v: Option<&Value>, root: &str) -> Vec<String> {
-    v.map(Value::arr)
+fn strings(v: Option<&Json>, root: &str) -> Vec<String> {
+    v.map(Json::arr)
         .unwrap_or(&[])
         .iter()
-        .filter_map(|x| x.str().map(|s| fill(s, root)))
+        .filter_map(|x| x.as_str().map(|s| fill(s, root)))
         .collect()
 }
 
@@ -117,42 +117,45 @@ fn uid() -> u32 {
         .unwrap()
 }
 
-fn case_procs(c: &Value, root: &std::path::Path) -> Vec<swarmjanitor::types::ProcRef> {
+fn case_procs(c: &Json, root: &std::path::Path) -> Vec<swarmjanitor::types::ProcRef> {
     let rs = root.to_string_lossy().to_string();
     let alive = c
         .get("alive")
-        .map(Value::arr)
+        .map(Json::arr)
         .unwrap_or(&[])
         .iter()
         .map(|n| swarmjanitor::types::ProcRef {
-            pid: n.num().unwrap() as i32,
+            pid: n.as_f64().unwrap() as i32,
             ppid: 1,
             uid: uid(),
             command: "sleep".into(),
             started_ms: 0,
         });
     c.get("processes")
-        .map(Value::arr)
+        .map(Json::arr)
         .unwrap_or(&[])
         .iter()
         .map(|p| swarmjanitor::types::ProcRef {
-            pid: p.get("pid").and_then(Value::num).unwrap() as i32,
+            pid: p.get("pid").and_then(Json::as_f64).unwrap() as i32,
             ppid: 1,
             uid: uid(),
-            command: fill(p.get("command").and_then(Value::str).unwrap(), &rs),
+            command: fill(p.get("command").and_then(Json::as_str).unwrap(), &rs),
             started_ms: 0,
         })
         .chain(alive)
         .collect()
 }
 
-fn look(c: &Value, root: &std::path::Path) -> Look {
+fn look(c: &Json, root: &std::path::Path) -> Look {
     let open = c
         .get("openFiles")
-        .map(Value::arr)
+        .map(Json::arr)
         .unwrap_or(&[])
         .iter()
-        .filter_map(|x| x.str().map(|s| root.join(s).to_string_lossy().to_string()))
+        .filter_map(|x| {
+            x.as_str()
+                .map(|s| root.join(s).to_string_lossy().to_string())
+        })
         .collect();
     Look {
         read: true,
@@ -162,7 +165,7 @@ fn look(c: &Value, root: &std::path::Path) -> Look {
         cwds: Some(Vec::new()),
         open_paths: Some(open),
         procs: Some(case_procs(c, root)),
-        low_space: c.get("lowSpace").and_then(Value::bool).unwrap_or(true),
+        low_space: c.get("lowSpace").and_then(Json::as_bool).unwrap_or(true),
         ..Look::default()
     }
 }
@@ -171,12 +174,12 @@ fn look(c: &Value, root: &std::path::Path) -> Look {
 fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
     let mut ran = 0;
     for c in cases().iter().filter(|c| c.get("tree").is_some()) {
-        let name = c.get("rule").and_then(Value::str).unwrap();
+        let name = c.get("rule").and_then(Json::as_str).unwrap();
         // The five repository rules need real git repositories to plant (`repo_folders.rs` holds their cases); the three temp rules have `temp_rules.rs`.
         if !FOLDER_PORTED.contains(&name) || REPO_RULES.contains(&name) {
             continue;
         }
-        let id = c.get("id").and_then(Value::str).unwrap();
+        let id = c.get("id").and_then(Json::as_str).unwrap();
         let r = root(&format!("c{ran}"));
         let rs = r.to_string_lossy().to_string();
         plant(&r, c.get("tree").unwrap().arr(), NOW_MS);
@@ -186,11 +189,11 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             let dirs = strings(ctx.and_then(|x| x.get("devCacheDirs")), &rs);
             let gomod = ctx
                 .and_then(|x| x.get("goModCacheDir"))
-                .and_then(Value::str)
+                .and_then(Json::as_str)
                 .map(|s| fill(s, &rs));
             let gobin = ctx
                 .and_then(|x| x.get("goBin"))
-                .and_then(Value::str)
+                .and_then(Json::as_str)
                 .map(str::to_string);
             find_dev_caches(&dirs, gomod.as_deref(), gobin.as_deref(), uid())
                 .iter()
@@ -198,13 +201,13 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
                 .collect()
         } else if name == "uv-cache-entries" {
             let uv = c.get("uv").unwrap();
-            let dir = r.join(uv.get("cacheDir").and_then(Value::str).unwrap());
+            let dir = r.join(uv.get("cacheDir").and_then(Json::as_str).unwrap());
             let holders: Vec<i32> = uv
                 .get("holders")
-                .map(Value::arr)
+                .map(Json::arr)
                 .unwrap_or(&[])
                 .iter()
-                .filter_map(|x| x.num().map(|n| n as i32))
+                .filter_map(|x| x.as_f64().map(|n| n as i32))
                 .collect();
             let procs = l.procs.clone().unwrap();
             find_uv_entries(&dir.to_string_lossy(), Some(&holders), &procs)
@@ -224,9 +227,9 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             let tickets: Vec<(String, String)> = c.get("boards").unwrap().arr()[0]
                 .get("tickets")
                 .map(|t| match t {
-                    Value::Obj(m) => m
+                    Json::Obj(m) => m
                         .iter()
-                        .map(|(k, v)| (k.clone(), v.str().unwrap_or("").to_string()))
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
                         .collect(),
                     _ => Vec::new(),
                 })
@@ -258,9 +261,9 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             let runs: Vec<(String, String)> = c.get("boards").unwrap().arr()[0]
                 .get("runs")
                 .map(|t| match t {
-                    Value::Obj(m) => m
+                    Json::Obj(m) => m
                         .iter()
-                        .map(|(k, v)| (k.clone(), v.str().unwrap_or("").to_string()))
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
                         .collect(),
                     _ => Vec::new(),
                 })
@@ -295,7 +298,7 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             let dirs: Vec<String> = fill(
                 c.get("marks")
                     .and_then(|x| x.get("moduleCacheDirs"))
-                    .and_then(Value::str)
+                    .and_then(Json::as_str)
                     .unwrap_or(""),
                 &rs,
             )
@@ -303,9 +306,9 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             .map(str::to_string)
             .collect();
             let mut repo_paths: Vec<String> = Vec::new();
-            for repo in ctx.and_then(|x| x.get("repos")).map_or(&[][..], Value::arr) {
-                for rec in repo.get("records").map_or(&[][..], Value::arr) {
-                    let p = fill(rec.get("path").and_then(Value::str).unwrap(), &rs);
+            for repo in ctx.and_then(|x| x.get("repos")).map_or(&[][..], Json::arr) {
+                for rec in repo.get("records").map_or(&[][..], Json::arr) {
+                    let p = fill(rec.get("path").and_then(Json::as_str).unwrap(), &rs);
                     if !repo_paths.contains(&p) {
                         repo_paths.push(p);
                     }
@@ -318,7 +321,7 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
         } else if name == "playwright-browsers" {
             let root = ctx
                 .and_then(|x| x.get("playwrightRoot"))
-                .and_then(Value::str)
+                .and_then(Json::as_str)
                 .map(|s| fill(s, &rs));
             find_playwright_builds(root.as_deref(), &[])
                 .iter()
@@ -328,7 +331,7 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             let listed = c
                 .get("marks")
                 .and_then(|x| x.get("testDirs"))
-                .and_then(Value::str)
+                .and_then(Json::as_str)
                 .map(|d| fill(d, &rs))
                 .unwrap_or_default();
             let dirs: Vec<String> = listed.split(':').map(str::to_string).collect();
@@ -340,7 +343,7 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             // No session record names these folders: the owner is not known to be over, so the idle days rule.
             let scratch = fill(
                 ctx.and_then(|x| x.get("scratchRoot"))
-                    .and_then(Value::str)
+                    .and_then(Json::as_str)
                     .unwrap(),
                 &rs,
             );
@@ -365,27 +368,27 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
                 .collect()
         };
         for e in c.get("expect").unwrap().arr() {
-            let path = r.join(e.get("path").and_then(Value::str).unwrap());
+            let path = r.join(e.get("path").and_then(Json::as_str).unwrap());
             let path = path.to_string_lossy().to_string();
             let got = &found
                 .iter()
                 .find(|(p, _)| *p == path)
                 .unwrap_or_else(|| panic!("{id}: {path} is not found"))
                 .1;
-            match e.get("verdict").and_then(Value::str).unwrap() {
+            match e.get("verdict").and_then(Json::as_str).unwrap() {
                 "go" => {
                     assert!(
                         matches!(got, Verdict::Remove(_)),
                         "{id}: {path} gave {got:?}"
                     );
                     assert_eq!(
-                        e.get("act").and_then(Value::str),
+                        e.get("act").and_then(Json::as_str),
                         Some(rule(name).unwrap().act.as_str())
                     );
                 }
                 _ => assert_eq!(
                     got,
-                    &Verdict::Keep(e.get("reason").and_then(Value::str).unwrap().to_string()),
+                    &Verdict::Keep(e.get("reason").and_then(Json::as_str).unwrap().to_string()),
                     "{id}: {path}"
                 ),
             }

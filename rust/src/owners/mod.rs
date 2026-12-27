@@ -20,6 +20,13 @@ pub mod process;
 pub mod set;
 pub mod transcripts;
 
+/// The 64-bit FNV-1a hash of `s`. The owner readers key names by it; a caller that needs less folds or masks the result.
+pub fn fnv1a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// What one owner reader says of one item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -557,6 +564,13 @@ pub fn chosen_processes(procs: &[Process], roots: &[i32]) -> Vec<Process> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fnv1a_matches_the_published_vectors() {
+        assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a("foobar"), 0x8594_4171_f739_67e8);
+    }
 
     fn p(pid: i32, ppid: i32) -> Process {
         Process {

@@ -629,7 +629,7 @@ function copyWithRust(tree = { id: "t1" }) {
 
 test("rust-build-command: low priority, locked dependencies, release", () => {
 	const c = rustBuildCommand("/opt/made-up/cargo");
-	assert.deepEqual(c, { file: "/usr/bin/nice", args: ["-n", "19", "/opt/made-up/cargo", "build", "--release", "--locked"] });
+	assert.deepEqual(c, { file: "/usr/bin/nice", args: ["-n", "19", "/opt/made-up/cargo", "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
 });
 
 test("rust-built-only-when-rust-changed: setup and update build once, again only when the rust tree differs", async () => {

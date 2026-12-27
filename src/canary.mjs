@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { platform } from "./platform/index.mjs";
 import { workSaved } from "./judge.mjs";
 import { isAlive } from "./proc.mjs";
+import { errorClass } from "./metrics.mjs";
 
 export const CANARY_EVERY_MS = 60 * 60_000;
 // A test run by shape (a script host running a `.test.mjs` file), so the process rules match it; its parent, the engine, is alive.
@@ -105,7 +106,7 @@ export function createCanary({ dir, commit = null, now = Date.now, log = () => {
 				plant();
 				held.retest = retesting;
 			} catch (e) {
-				log({ canary: { error: String(e?.message ?? e) } });
+				log({ canary: "not planted", error: String(e?.message ?? e), class: errorClass("canary", e) });
 				cleanup();
 				return false;
 			}
