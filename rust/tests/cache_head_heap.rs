@@ -19,15 +19,20 @@ fn grow(n: usize) {
     PEAK.fetch_max(now, Ordering::Relaxed);
 }
 
+// SAFETY: every method passes its arguments straight to the system allocator, which this trait is meant to wrap; the
+// counters only add and subtract the requested sizes.
 unsafe impl GlobalAlloc for Count {
+    // SAFETY: the layout and pointer are the caller's, passed on unchanged.
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         grow(l.size());
         System.alloc(l)
     }
+    // SAFETY: the layout and pointer are the caller's, passed on unchanged.
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         LIVE.fetch_sub(l.size(), Ordering::Relaxed);
         System.dealloc(p, l)
     }
+    // SAFETY: the layout and pointer are the caller's, passed on unchanged.
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         LIVE.fetch_sub(l.size(), Ordering::Relaxed);
         grow(n);
