@@ -1065,7 +1065,7 @@ fn run_inner<W: Write>(
         done += 1;
         report.turns = done;
         if let Some(file) = report_file {
-            report.write(file, now_ms());
+            crate::report::write_if_due(&report, file, now_ms());
         }
     }
     if let Some(s) = spell.as_ref() {
@@ -1310,6 +1310,8 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
         assert!(text.contains("\"programsStarted\":0"), "{text}");
+        // The gate keeps the file at the first turn: 300 turns inside ten seconds write it once.
+        assert!(text.contains("\"turns\":1,"), "{text}");
     }
 
     #[test]
