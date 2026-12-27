@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -720,4 +720,20 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 	const again = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok });
 	assert.ok(again.changes.includes("loaded the job io.github.swarmjanitor.rust"));
 	assert.equal((await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok })).changes.length, 0);
+});
+
+test("setup-writes-claude-settings-by-rename: the hook is written to a temp file renamed over the settings, through a link, leaving no temp file", async () => {
+	const home = newHome();
+	const real = join(home, "dotfiles", "claude-settings.json");
+	write(real, { model: "made-up" });
+	const link = claudeSettingsPath(home);
+	mkdirSync(join(link, ".."), { recursive: true });
+	symlinkSync(real, link);
+	const before = statSync(real).ino;
+	const r = await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [], ...fakeLaunchctl() });
+	assert.deepEqual(r.problems, []);
+	assert.ok(lstatSync(link).isSymbolicLink());
+	assert.notEqual(statSync(real).ino, before);
+	assert.ok(json(real).hooks);
+	assert.deepEqual(readdirSync(join(real, "..")), ["claude-settings.json"]);
 });
