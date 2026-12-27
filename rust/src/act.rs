@@ -382,7 +382,7 @@ mod tests {
         std::fs::write(top.join("a/b/f"), "x").unwrap();
         std::fs::write(top.join("vol/keep"), "y").unwrap();
         let mount = top.join("vol");
-        let r = sys::remove_tree_with(&top, &|p| p == mount);
+        let r = sys::remove_tree_with(&top, &|p, _| p == mount);
         assert!(r.is_err());
         assert!(top.join("vol/keep").exists());
         assert!(!top.join("a").exists());
