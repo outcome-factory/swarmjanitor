@@ -450,3 +450,27 @@ test("clone-folder: a folder of cloned files counts the rise in free disk, never
 	assert.equal(acts[0].listedBytes, 50);
 	rmSync(root, { recursive: true, force: true });
 });
+
+test("act-prune: git no longer lists a linked worktree the engine removed, and a batch prunes each repository once", async () => {
+	const root = scratch("prune");
+	const repo = join(root, "repo");
+	mkdirSync(repo);
+	git(repo, "init", "-q", "-b", "main");
+	git(repo, "commit", "-q", "--allow-empty", "-m", "first");
+	const trees = ["one", "two", "three"].map((n) => join(root, n));
+	trees.forEach((t, i) => git(repo, "worktree", "add", "-q", "-b", `b${i}`, t));
+	const rm = async (p) => rmSync(p, { recursive: true });
+	const item = (p) => ({ path: p, check: async () => null });
+
+	assert.deepEqual(await removeFolder(item(trees[0]), folderPrint(trees[0]), { remove: rm }), { removed: true });
+	assert.equal(git(repo, "worktree", "list").includes(trees[0]), false);
+	// The branch of the removed worktree can be switched to again.
+	git(repo, "switch", "-q", "b0");
+
+	const pruned = [];
+	const prune = async (r) => pruned.push(r);
+	const act = realAct({ report: { act() {}, acts() {} }, removeMany: async (paths) => (paths.forEach((p) => rmSync(p, { recursive: true })), []), remove: rm, size: async () => 1, prune });
+	await act.many(trees.slice(1).map((p) => ({ path: p, rule: "old", verdict: { remove: "old" }, item: item(p), judged: folderPrint(p) })));
+	assert.equal(pruned.length, 1);
+	assert.equal(existsSync(join(pruned[0], "worktrees")), true);
+});
