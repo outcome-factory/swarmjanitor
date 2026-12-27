@@ -101,16 +101,20 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 }
 
 const REPORT = "rust-report.json";
+const REPORT_MAX_AGE_MS = 2 * 60_000; // two probe asks, which come once a minute
 
 /**
  * The Rust preview's last report, `rust-report.json` in the settings folder: `{ own, programs, acts, differs }` with
  * memory as physical footprint in MB, CPU in ms, and `acts` (what the preview would have done) and `differs` (its
  * verdicts that differ from the Node engine's) counted from its start. Null when it is absent or unreadable.
  */
-export function readRustReport(dir) {
+export function readRustReport(dir, { now = Date.now, maxAgeMs = REPORT_MAX_AGE_MS } = {}) {
 	try {
 		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
 		if (!r || typeof r !== "object") return null;
+		// A dead preview leaves its last report: older than two probe asks it is no sample, not a free preview.
+		const at = Date.parse(r.at);
+		if (Number.isFinite(at) && now() - at > maxAgeMs) return null;
 		if (r.own && r.programs) return r;
 		// A report of an older binary (before `own` and `programs`) holds the footprint and CPU time at the top: the
 		// preview that has not been rebuilt yet still counts, and the program count it kept stays.
