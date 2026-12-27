@@ -1,5 +1,5 @@
 //! The one file the Rust engine writes: `rust-spell.json` in the settings folder, the open memory spell kept while no
-//! engine runs (the Node engine keeps its own `spell.json` the same way, `src/spells.mjs`, so neither takes the other's). This is the only source file
+//! engine runs (the Node engine keeps its own spell file the same way, `src/spells.mjs`, so neither takes the other's). This is the only source file
 //! that `tests/no_harm.rs` lets name a write, a rename or a remove, and it holds no other path: the name is the
 //! constant below, never an argument.
 
