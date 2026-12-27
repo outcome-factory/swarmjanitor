@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -629,7 +629,7 @@ function copyWithRust(tree = { id: "t1" }) {
 
 test("rust-build-command: low priority, locked dependencies, release", () => {
 	const c = rustBuildCommand("/opt/made-up/cargo");
-	assert.deepEqual(c, { file: "/usr/bin/nice", args: ["-n", "19", "/opt/made-up/cargo", "build", "--release", "--locked"] });
+	assert.deepEqual(c, { file: "/usr/bin/nice", args: ["-n", "19", "/opt/made-up/cargo", "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
 });
 
 test("rust-built-only-when-rust-changed: setup and update build once, again only when the rust tree differs", async () => {
@@ -733,4 +733,20 @@ test("update-auto: each problem line goes to platform.notify once, and a failing
 		{ title: "Swarm Janitor", body: "rolled back: b" },
 	]);
 	await notifyProblems([], () => assert.fail("no problem, no notice"));
+});
+
+test("setup-writes-claude-settings-by-rename: the hook is written to a temp file renamed over the settings, through a link, leaving no temp file", async () => {
+	const home = newHome();
+	const real = join(home, "dotfiles", "claude-settings.json");
+	write(real, { model: "made-up" });
+	const link = claudeSettingsPath(home);
+	mkdirSync(join(link, ".."), { recursive: true });
+	symlinkSync(real, link);
+	const before = statSync(real).ino;
+	const r = await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [], ...fakeLaunchctl() });
+	assert.deepEqual(r.problems, []);
+	assert.ok(lstatSync(link).isSymbolicLink());
+	assert.notEqual(statSync(real).ino, before);
+	assert.ok(json(real).hooks);
+	assert.deepEqual(readdirSync(join(real, "..")), ["claude-settings.json"]);
 });
