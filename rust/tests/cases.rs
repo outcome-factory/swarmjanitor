@@ -8,7 +8,7 @@ use swarmjanitor::json::{self, Json};
 use swarmjanitor::owners::board::Board;
 use swarmjanitor::owners::SessionMarks;
 use swarmjanitor::rulejudge::{judge_process, not_ported, rule, HeadlessJob, Look};
-use swarmjanitor::shapes::{find, FindCtx, OpenFile, PORTED};
+use swarmjanitor::shapes::{find, ported, FindCtx, OpenFile};
 use swarmjanitor::types::{Process, Verdict};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -291,7 +291,7 @@ fn look(c: &Json, procs: Vec<Process>) -> Look {
 fn check_process_case(c: &Json) -> usize {
     let mut ran = 0;
     let name = c.get("rule").and_then(Json::as_str).unwrap();
-    if !PORTED.contains(&name) {
+    if !ported().contains(&name) {
         return 0;
     }
     let id = c.get("id").and_then(Json::as_str).unwrap();
@@ -415,7 +415,7 @@ fn a_rule_not_ported_keeps_every_process_it_is_given() {
     assert!(!names.contains(&"worktrees") && !names.contains(&"dead-test-runs"));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
         let name = c.get("rule").and_then(Json::as_str).unwrap();
-        if PORTED.contains(&name) {
+        if ported().contains(&name) {
             continue;
         }
         let procs = world(c);
