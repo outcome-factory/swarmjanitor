@@ -26,7 +26,7 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { constants, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRODUCT, isClass } from "../src/metrics.mjs";
@@ -36,6 +36,10 @@ export const POSTHOG_PROJECT = 673207;
 export const LINEAR_URL = "https://api.linear.app/graphql";
 export const LABEL = "dev.swarmjanitor.error-tickets";
 const HOUR_MS = 60 * 60_000;
+/** The most tickets one pass files: the write key is public, so anyone can post made-up classes. The rest wait for the next pass. */
+export const MAX_FILED_PER_PASS = 5;
+/** A class is real only when an E-code kind is an errno name of this platform (ENOENT yes, EFORGED no). */
+const realClass = (c) => isClass(c) && (!/^E[A-Z0-9]+$/.test(c.split(":")[1]) || Object.hasOwn(constants.errno, c.split(":")[1]));
 
 export const marker = (cls) => `[sj-error ${cls}]`;
 const MARKER = /\[sj-error ([^\]\s]+)\]/;
@@ -55,7 +59,7 @@ export async function errorClasses({ key, fetchImpl = fetch }) {
 	});
 	if (!res.ok) throw new Error(`PostHog query failed: ${res.status}`);
 	const body = await res.json();
-	return (body.results ?? []).filter(([c]) => isClass(c)).map(([cls, first]) => ({ cls, first: Date.parse(first) }));
+	return (body.results ?? []).filter(([c]) => realClass(c)).map(([cls, first]) => ({ cls, first: Date.parse(first) }));
 }
 
 /** One Linear GraphQL call; throws on an HTTP or GraphQL error, never with the key in the message. */
@@ -129,7 +133,7 @@ export async function pass({ posthogKey, linearKey, parent, fetchImpl = fetch, n
 	let reason;
 	if (fresh.length && !dryRun) {
 		const p = await parentOf(linear, parent);
-		for (const { cls } of fresh) {
+		for (const { cls } of fresh.slice(0, MAX_FILED_PER_PASS)) {
 			try {
 				const data = await linear("mutation($i: IssueCreateInput!) { issueCreate(input: $i) { success issue { identifier } } }", {
 					i: { teamId: p.teamId, parentId: p.id, stateId: p.stateId, labelIds: p.labelIds, title: `Fix the Swarm Janitor error ${marker(cls)}`, description: description(cls) },
