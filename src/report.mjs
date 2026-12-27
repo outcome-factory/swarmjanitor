@@ -213,6 +213,8 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		log({ day: { from: new Date(dayFrom).toISOString(), to: new Date(to).toISOString(), acts, ...(share === null ? {} : { unknownShare: Math.round(share * 1000) / 1000 }), unmatched } });
 		dayFrom = to;
 		acts = {};
+		// Acts of a finished day can no longer be taken back out of a sum.
+		counted.clear();
 		stamp("day", dayFrom);
 		save();
 	};
@@ -294,6 +296,8 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 			sum.freedMb = Math.max(0, sum.freedMb - e.freedMb);
 			unsaved = true;
 		},
+		/** How many things have acts held for taking back. */
+		countedSize: () => counted.size,
 		sawFast(seen) {
 			last.fast = seen;
 			sawFast = true;
