@@ -247,6 +247,11 @@ mod tests {
             let (d, inside, worst) = (d.clone(), inside.clone(), worst.clone());
             threads.push(std::thread::spawn(move || {
                 if i == 3 {
+                    // Switch only once an act is inside, so a slow thread start cannot
+                    // make every act refuse before any ran.
+                    while worst.load(Ordering::SeqCst) == 0 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                     let _ = set_engine(&d, Engine::Node, LEASE_WAIT);
                     return;
                 }

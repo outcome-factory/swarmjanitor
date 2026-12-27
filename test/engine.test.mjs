@@ -439,7 +439,7 @@ test("self-gc: the watch collects the heap once it is 20 MB over what the last c
 	assert.equal(MARKS.selfGcGrowMb, 20);
 });
 
-test("self-cap: memory over 150 MB stops the engine once, so launchd starts it again fresh", () => {
+test("self-cap: memory over 150 MB calls the over watch once (the engine logs it and stays up)", () => {
 	let rss = 149;
 	const over = [];
 	const watch = selfWatch({ now: () => 0, rssMb: () => rss, line: () => ({}), onOver: (mb) => over.push(mb) });
@@ -486,7 +486,7 @@ test("self-sampler-short-window: a reading under one second after the start give
 	// The short reading kept the baseline, so this line covers all 730 ms over the 60 s
 	assert.equal(full.cpuMs, 730);
 	assert.equal(full.cpuSec, 60);
-	assert.equal(full.avgPct, 1.22);
+	assert.equal(full.avgPct, 1.217, "the share of its own window, cpuMs over cpuSec");
 	assert.ok(full.hourPct <= 100);
 });
 
@@ -507,9 +507,26 @@ test("self-average: the self line gives the CPU average since the start and over
 	assert.equal(line.cpuPct, 0.5);
 	assert.equal(line.cpuMs, 300);
 	assert.equal(line.cpuSec, 60);
-	// Since the start: 56.7 s in 90 minutes. The last hour (minutes 30 to 90): 18 s, the walk no longer in it.
-	assert.equal(line.avgPct, 1.05);
+	// The line's own window (one minute: 0.3 s), never the time since the start, so a start burst does not stay in it. The last hour (minutes 30 to 90): 18 s.
+	assert.equal(line.avgPct, 0.5);
 	assert.equal(line.hourPct, 0.5);
+});
+
+test("self-average-restart: after a start burst each line's avgPct is its own window share, so the plain mean equals the time-weighted share", () => {
+	let us = 0;
+	let t = 0;
+	const read = selfSampler({ memoryUsage: () => ({ rss: 0, heapUsed: 0 }), cpuUsage: () => ({ user: us, system: 0 }), now: () => t });
+	const lines = [];
+	for (const [ms, sec] of [[48_000, 60], [600, 60], [600, 60], [600, 60]]) {
+		us += ms * 1000;
+		t += sec * 1000;
+		lines.push(read());
+	}
+	assert.equal(lines[0].avgPct, 80);
+	assert.equal(lines[3].avgPct, 1);
+	const mean = lines.reduce((a, l) => a + l.avgPct, 0) / lines.length;
+	const share = (lines.reduce((a, l) => a + l.cpuMs, 0) / lines.reduce((a, l) => a + l.cpuSec, 0) / 10);
+	assert.equal(Math.round(mean * 100) / 100, Math.round(share * 100) / 100);
 });
 
 test("self-meter: the self line is Swarm Janitor's own CPU over the window, as a percent of one core", async () => {

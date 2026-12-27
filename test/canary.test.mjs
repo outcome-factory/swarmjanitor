@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { openCache } from "../src/cache.mjs";
-import { CANARY_EVERY_MS, createCanary, haltFile, isHalted, resume } from "../src/canary.mjs";
+import { PROCESS_SCRIPT, CANARY_EVERY_MS, createCanary, haltFile, isHalted, resume } from "../src/canary.mjs";
 import { isAlive } from "../src/proc.mjs";
 import { slowPass } from "../src/slow.mjs";
 
@@ -129,7 +129,7 @@ test("canary-retest-clears: on new code the self-test plants at once, even while
 	assert.equal(s.canary.tick(), true, "the retest plants at once, inside the hour and while halted");
 	const { goes } = await slowPass({ finders: [s.canary.finder], cache: s.cache });
 	await s.canary.afterRun(goes);
-	assert.deepEqual(canaryLines(s.lines), [{ planted: 3, survived: 3, lost: [], cleared: "earlier Canary lost: in-use." }]);
+	assert.deepEqual(canaryLines(s.lines), [{ planted: 3, survived: 3, lost: [], cleared: "earlier Canary lost: in-use.", by: "self-test on new code" }]);
 	assert.equal(isHalted(s.dir), false, "the halt is lifted with no hand step");
 	assert.deepEqual(s.alerts, []);
 	// The retest is one run: the next plant waits for its hour again.
@@ -174,4 +174,20 @@ test("canary-judge-keeps-unsaved: the unsaved canary is a real checkout kept onl
 	const command = spawnSync("ps", ["-o", "command=", "-p", String(proc.pid)], { encoding: "utf8" }).stdout.trim();
 	assert.equal(testShaped(command), true, command);
 	canary.stop();
+});
+
+test("canary-process-lives: the planted process has no time limit and ends only when its parent is gone", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "canary-proc-"));
+	const script = join(dir, "idle.test.mjs");
+	writeFileSync(script, PROCESS_SCRIPT);
+	assert.doesNotMatch(PROCESS_SCRIPT, /setTimeout/, "no fixed lifetime that a long walk can outlast");
+	// A parent that starts the script, reports its pid, then ends.
+	const parent = spawnSync(process.execPath, ["-e", `const c = require("node:child_process").spawn(process.execPath, [${JSON.stringify(script)}], { stdio: "ignore", detached: true }); c.unref(); console.log(c.pid); setTimeout(() => {}, 1500);`], { encoding: "utf8" });
+	const pid = Number(parent.stdout.trim());
+	assert.ok(pid > 0);
+	for (let i = 0; i < 100 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+	const ended = !isAlive(pid);
+	if (!ended) process.kill(pid, "SIGKILL");
+	rmSync(dir, { recursive: true, force: true });
+	assert.equal(ended, true, "the process ends when its parent is gone");
 });
