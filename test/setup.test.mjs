@@ -294,6 +294,7 @@ function fakeGit(state, calls = []) {
 		if (cmd[0] === "tag") return state.release ? "v0.1.1\nv0.1.0\n" : "";
 		if (cmd[0] === "rev-list") return state.held ? "0\n" : "1\n";
 		if (cmd[0] === "rev-parse") return `${cmd[1] === "HEAD" ? state.head : cmd[1] === "HEAD:rust" ? (state.tree ?? state.head) : state.release}\n`;
+		if (cmd[0] === "merge-base" && state.unmerged) throw new Error("exit 1");
 		if (cmd[0] === "checkout") state.head = cmd.at(-1);
 		// The files that differ between the code the engine runs and the installed copy: a Node file unless the test names others.
 		if (cmd[0] === "diff") return state.diff ?? "src/a.mjs\0";
@@ -301,7 +302,21 @@ function fakeGit(state, calls = []) {
 	};
 }
 
-const LOOK = ["git rev-parse HEAD", "git fetch -q --no-tags origin +refs/tags/v*:refs/tags/v*", "git tag -l v*.*.* --sort=-v:refname", "git rev-parse v0.1.1^{commit}"];
+const LOOK = ["git rev-parse HEAD", "git fetch -q --no-tags origin +refs/tags/v*:refs/tags/v* +refs/heads/main:refs/remotes/origin/main", "git tag -l v*.*.* --sort=-v:refname", "git rev-parse v0.1.1^{commit}"];
+
+test("update-auto: a release tag on a commit that is not on origin/main leaves the copy in place", () => {
+	const dir = newHome();
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const calls = [];
+	const state = { head: "c1", release: "c2", unmerged: true };
+	const r = update({ dir, root, auto: true, git: fakeGit(state, calls), launchctl: () => {}, uid: 501, dry });
+	assert.deepEqual(r.changes, []);
+	assert.match(r.problems[0], /not on origin\/main/);
+	assert.equal(state.head, "c1");
+	assert.ok(!calls.some((c) => c.includes("checkout")));
+}, );
 
 test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
 	const dir = newHome();
@@ -314,7 +329,7 @@ test("update-auto: does nothing while auto-update is off; pulls a checkout and r
 	assert.deepEqual(calls, []);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
-	assert.deepEqual(calls, [...LOOK, "git rev-list --count HEAD..c2", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	assert.deepEqual(calls, [...LOOK, "git rev-list --count HEAD..c2", "git merge-base --is-ancestor c2 refs/remotes/origin/main", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	// Already up to date: no checkout, no restart.
 	calls.length = 0;
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
