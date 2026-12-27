@@ -41,7 +41,7 @@ export const resume = (dir) => rmSync(haltFile(dir), { force: true });
  * `afterRun(goes)` checks, logs, alerts and cleans up after a pass. `stop()` removes what is planted. With `retest` (the
  * engine runs new code) the first tick plants at once, halted or not, and a clean run of that plant lifts the halt.
  */
-export function createCanary({ dir, commit = null, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity, retest = false, phaseMs = 0 }) {
+export function createCanary({ dir, commit = null, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity, retest = false, phaseMs = 0, onLost = () => {} }) {
 	const root = join(dir, "canary");
 	let last = lastAt;
 	let held = null;
@@ -129,6 +129,7 @@ export function createCanary({ dir, commit = null, now = Date.now, log = () => {
 			log({ canary: { planted, survived: planted - lost.length, lost, ...(cleared !== null && { cleared, by: "self-test on new code" }) } });
 			cleanup();
 			if (!lost.length) return;
+			onLost(lost);
 			const body = `Canary lost: ${lost.join(", ")}. Removals are stopped until you look and run swarmjanitor resume.`;
 			writeFileSync(haltFile(dir), `${new Date(now()).toISOString()}${commit ? ` on ${commit}` : ""} ${body}\n`);
 			await notify({ title: "Swarm Janitor", body });

@@ -58,6 +58,9 @@ pub struct Look {
     /// The git answer and the file flags of a folder are read by the judge itself, at the question that needs them
     /// (4 and the last), so a folder kept sooner costs neither scan. `false`: the item and `system_flagged` give them.
     pub scan_when_asked: bool,
+    /// The session marks of each process the loop read from the kernel (`owners::session_marks`). A program whose
+    /// marks tie it to a live session is owned by it, though no reader named an owner.
+    pub marks: std::collections::HashMap<i32, crate::owners::SessionMarks>,
 }
 
 pub(crate) struct Out {
@@ -436,6 +439,29 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
     }
 }
 
+/// Whether the marks of `p` tie it to a live session (as `dead-test-runs` reads them): the Claude process the marks name
+/// runs and started no later than `p`, or another process shows the same session id with a live Claude process.
+fn marked_live(p: &Process, look: &Look) -> bool {
+    let (Some(mine), Some(procs)) = (look.marks.get(&p.pid), look.procs.as_ref()) else {
+        return false;
+    };
+    let runs = |pid: i32, since: i64| {
+        pid > 1 && procs.iter().any(|q| q.pid == pid && q.started_ms <= since)
+    };
+    if mine.pid.is_some_and(|c| runs(c, p.started_ms)) {
+        return true;
+    }
+    let Some(id) = mine.session.as_deref() else {
+        return false;
+    };
+    procs.iter().any(|q| {
+        q.pid != p.pid
+            && look.marks.get(&q.pid).is_some_and(|m| {
+                m.session.as_deref() == Some(id) && m.pid.is_none_or(|c| runs(c, q.started_ms))
+            })
+    })
+}
+
 fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
     // What no rule touches: a process on the protected list.
     if let Ok(Some(hit)) = protected_hit(look, None, &p.command) {
@@ -450,6 +476,7 @@ fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
         OwnerAnswer::NotMine => return keep("the process is no longer in the list").q(2),
         OwnerAnswer::Mine { .. } => "alive",
         OwnerAnswer::Over { .. } => "over",
+        OwnerAnswer::Unknown if marked_live(p, look) => "alive",
         OwnerAnswer::Unknown => "unknown",
     };
     // 5: protected (a list that cannot be read keeps).

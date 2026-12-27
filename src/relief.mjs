@@ -38,13 +38,24 @@ export function holdsBytes(path, want) {
 	return bytes >= want;
 }
 
-/** True when a folder is at `path` again. */
-function isFolderNow(path) {
+/** True when a folder is at `path` again and was made or changed at or after `since` (ms): the removed one is not still there. */
+function isFolderNow(path, since = 0) {
 	try {
-		return lstatSync(path).isDirectory();
+		const st = lstatSync(path);
+		return st.isDirectory() && Math.max(st.mtimeMs, st.ctimeMs, st.birthtimeMs) >= since;
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Whether a process that came back was started by its own schedule: launchd (process 1) is its parent. A program with
+ * another parent that is alive in the list was started again by its owner, so it was in use. Unknown when the list does
+ * not name the parent; unknown is never a fault.
+ */
+export function startedByOwner(p, processes) {
+	if (!Number.isFinite(p?.ppid) || p.ppid <= 1) return false;
+	return processes.some((q) => q.pid === p.ppid);
 }
 
 /** The error codes of an act the system refuses for want of permission: trying again changes nothing. */
@@ -96,7 +107,7 @@ function writeList(file, list) {
  * nothing. `actMany(items)`, when given, removes many folders as one act and gives one such result for each, in
  * order, or `{ error }` where its delete failed. `dir` keeps the paused list and the respawning names.
  */
-export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {}, onBack = () => {} }) {
+export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {}, onBack = () => {}, onChecked = () => {} }) {
 	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
@@ -206,17 +217,33 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			endedDay.set(keyOf(item), now());
 			save();
 		}
-		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item) });
+		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item), rule: item.rule ?? null });
 		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered);
 	};
 
 	return {
-		/** Marks as respawning what came back within `respawnMs` of its end: `processes` the fresh process list. */
+		/**
+		 * Marks as respawning what came back within `respawnMs` of its end: `processes` the fresh process list. Each removal
+		 * or stop is checked once, and `onChecked({ rule, stop, back, fault })` hears it: `back` when the folder is there
+		 * again and newer than its removal, or the same command runs again; `fault` when it is no scheduled start (a
+		 * folder, or a program whose parent is alive and is not launchd). A check ends when it comes back, or when the
+		 * 10 minutes pass with nothing back.
+		 */
 		observe({ processes = [] } = {}) {
 			const t = now();
+			const list = processes ?? [];
 			for (const [key, e] of ended) {
-				if (t - e.at > marks.respawnMs) ended.delete(key);
-				else if (e.folder ? isFolderNow(key) : (processes ?? []).some((p) => p.command === key && (p.started ?? 0) >= e.at)) cameBack(key);
+				const stop = !e.folder;
+				const again = stop ? list.find((p) => p.command === key && (p.started ?? 0) >= e.at) : null;
+				const back = e.folder ? isFolderNow(key, e.at) : Boolean(again);
+				if (back) {
+					const fault = e.folder || startedByOwner(again, list);
+					cameBack(key);
+					onChecked({ rule: e.rule, stop, back: true, fault });
+				} else if (t - e.at > marks.respawnMs) {
+					ended.delete(key);
+					onChecked({ rule: e.rule, stop, back: false, fault: false });
+				}
 			}
 		},
 
