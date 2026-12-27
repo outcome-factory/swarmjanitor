@@ -12,13 +12,14 @@ use crate::events::Dirty;
 use crate::find::{find_found, plain_copies_walked, scratch_candidates, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
+use crate::readings::Pressure;
 use crate::readings::Source;
 use crate::report::Report;
 use crate::slow::{
     record_judged as record_checked, slow_pass_with, Candidate, Look as SlowLook, SlowPass,
 };
-use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
+use crate::spells::{MemorySpells, Seen};
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
 use std::collections::{HashMap, HashSet};
@@ -824,21 +825,6 @@ pub struct SpellJob<'a> {
     pub level: &'a mut dyn FnMut() -> Option<i32>,
 }
 
-fn log_spell<W: Write>(log: &mut Log<W>, c: &Closed) {
-    let mut fields = vec![
-        ("engine", Value::Str("rust")),
-        ("event", Value::Str("memorySpell")),
-        ("start", Value::Int(c.start)),
-        ("end", Value::Int(c.end)),
-        ("sec", Value::Int((c.end - c.start + 500) / 1000)),
-        ("peak", Value::Str(&c.peak)),
-    ];
-    if let Some(cut) = c.cut {
-        fields.push(("cut", Value::Str(cut)));
-    }
-    log.write(&fields);
-}
-
 /// As `run_with`, with the memory spell when `spell` is given: a spell open at the stop is kept in `spell.json` and the
 /// next start goes on with it, as the Node engine does.
 pub fn run_spells<W: Write>(
@@ -936,11 +922,10 @@ fn run_inner<W: Write>(
         Some(dir) => Walker::with_state(dir.join(crate::bigroots::BIG_FILE)),
         None => Walker::new(),
     };
-    let mut spells = Spells::default();
-    let mut carried: Option<Open> = spell
-        .as_ref()
-        .and_then(|s| spellfile::take(&s.dir))
-        .and_then(|text| parse_open(&text));
+    let mut spells = MemorySpells::new(&std::env::var("HOME").unwrap_or_default());
+    if let Some(text) = spell.as_ref().and_then(|s| spellfile::take(&s.dir)) {
+        spells.carry_in(&text);
+    }
     let mut last_level = 1;
     let mut report = Report::default();
     let mut kept_at: HashMap<String, i64> = HashMap::new();
@@ -996,6 +981,8 @@ fn run_inner<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
+                let seen: Vec<Seen> = list.iter().map(Seen::from).collect();
+                spells.saw_processes(&seen);
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
@@ -1033,8 +1020,9 @@ fn run_inner<W: Write>(
             }
         }
         if let Some(s) = spell.as_mut() {
-            if let Some(c) = spells.update((s.level)(), now_ms(), &mut carried) {
-                log_spell(log, &c);
+            let pressure = (s.level)().and_then(Pressure::from_level);
+            if let Some(line) = spells.update(now_ms(), pressure) {
+                log.write_object(&line);
             }
         }
         // The saved facts of the Node engine's choices, judged again; the verdicts are written down and nothing is done.
@@ -1062,10 +1050,7 @@ fn run_inner<W: Write>(
     if let Some(s) = spell.as_ref() {
         let now = now_ms();
         // A spell still carried (no reading came) is kept as it was; an open one was hot up to the stop.
-        let text = spells
-            .stop_text(now)
-            .or_else(|| carried.as_ref().map(|c| open_text(c, c.last_hot)));
-        if let Some(text) = text {
+        if let Some(text) = spells.carry_json(now) {
             let _ = spellfile::save(&s.dir, &text);
         }
     }
