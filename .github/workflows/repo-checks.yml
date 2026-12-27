@@ -90,8 +90,14 @@ jobs:
       - name: osv-scanner
         if: ${{ !cancelled() }}
         run: |
+          # A lockfile with no package from a registry (no "source =" line) has nothing to scan: the scanner then writes no report.
+          if ! grep -q '^source = ' rust/Cargo.lock; then echo "rust/Cargo.lock holds no outside package: nothing to scan"; exit 0; fi
           test -s osv-head.json || { echo "::error::osv-scanner left no report for the head lockfile"; exit 1; }
-          test -s osv-base.json || { echo "::error::osv-scanner left no report for the base lockfile"; exit 1; }
+          if grep -q '^source = ' osv-base/Cargo.lock; then
+            test -s osv-base.json || { echo "::error::osv-scanner left no report for the base lockfile"; exit 1; }
+          else
+            echo '{"results":[]}' > osv-base.json
+          fi
           node .github/scripts/osv-new.mjs osv-head.json osv-base.json
 
       - name: lychee
