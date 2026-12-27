@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, postJson, readJob, removeTree, removeTrees, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
+import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, postJson, readJob, removeTree, removeTrees, rmTree, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
 import { createRelief } from "../src/relief.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
@@ -97,14 +97,25 @@ test("remove-read-only: a folder whose own folders are read-only is removed, whe
 	assert.equal(statSync(base).mode & 0o777, 0o700, "the parent is left as it was");
 });
 
+test("rm-stops-at-mounts: both rm argument lists carry -x, so a volume mounted inside a folder is left alone", async () => {
+	const seen = [];
+	const execImpl = async (bin, args) => void seen.push(args);
+	await rmTree("/x", { execImpl });
+	await removeTrees(["/a", "/b"], { execImpl });
+	assert.equal(seen.length, 2);
+	for (const args of seen) assert.ok(args[0] === "-rfx" || args.includes("--one-file-system"));
+	assert.deepEqual(seen.map((a) => a.slice(a.indexOf("--"))), [["--", "/x"], ["--", "/a", "/b"]]);
+});
+
 test("remove-trees: many folders go with one rm for each 200, and what rm could not delete is named", async () => {
 	const { base, root } = readOnlyTree();
 	const folders = Array.from({ length: 250 }, (_, i) => join(base, `f${i}`));
 	for (const f of folders) mkdirSync(join(f, "inner"), { recursive: true });
 	const runs = [];
 	const execImpl = (bin, args) => {
-		runs.push(args.length - 2);
+		runs.push(args.length - args.indexOf("--") - 1);
 		return promisify(execFile)(bin, args);
+
 	};
 	assert.deepEqual(await removeTrees([...folders, root], { execImpl }), [root]);
 	assert.deepEqual(runs, [200, 51]);
