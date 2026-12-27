@@ -42,8 +42,12 @@ public enum Probe {
 
     /// Footprint in KB and count of the programs `parent` has running now, this process left out.
     public static func programs(of parent: pid_t) -> (kb: UInt64, count: Int) {
-        let mine = processes().filter { $0.ppid == parent && $0.pid != getpid() }
-        return (mine.reduce(0) { $0 + footprintKb($1.pid) }, mine.count)
+        let bytes = proc_listchildpids(parent, nil, 0)
+        guard bytes > 0 else { return (0, 0) }
+        var pids = [pid_t](repeating: 0, count: Int(bytes) + 64) // zeros stay where the kernel wrote less
+        _ = proc_listchildpids(parent, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        let mine = pids.filter { $0 > 0 && $0 != getpid() }
+        return (mine.reduce(0) { $0 + footprintKb($1) }, mine.count)
     }
 
     /// Resident memory of process `pid` in KB; 0 when the kernel does not give it.
