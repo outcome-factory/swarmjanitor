@@ -3,12 +3,12 @@
 
 use std::fs;
 
-use swarmjanitor::foldrules::{find_finished_board_runs, FOLDER_PORTED};
+use swarmjanitor::foldrules::{find_finished_board_runs, folder_ported};
 use swarmjanitor::rulejudge::not_ported;
 
 #[test]
 fn finished_board_runs_is_no_longer_named_as_not_ported() {
-    assert!(FOLDER_PORTED.contains(&"finished-board-runs"));
+    assert!(folder_ported().contains(&"finished-board-runs"));
     assert!(!not_ported().contains(&"finished-board-runs"));
 }
 

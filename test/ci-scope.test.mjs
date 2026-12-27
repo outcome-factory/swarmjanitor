@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { scope } from "../ops/ci-scope.mjs";
 
@@ -29,19 +29,18 @@ test("the command reads NUL-separated paths, a path with a line break or quote i
 	assert.equal(run(""), "none\n");
 });
 
-// The jobs of ci.yml: the Mac checks run as two jobs at once, and the cheap Rust checks come before the release build.
+// The jobs of ci.yml: one Mac job (a second one waited hours in the Mac queue), and the cheap Rust checks come before the release build.
 const ci = readFileSync(fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)), "utf8");
 const job = (name) => ci.split(/^  (?=[a-z]+:\n)/m).find((part) => part.startsWith(`${name}:`)) ?? "";
 
-test("the Mac checks run as a Rust job and a Node and Swift job, and the ci job needs both", () => {
-	const mac = job("mac"), node = job("node"), gate = job("ci");
-	assert.match(node, /runs-on: macos-26/);
-	assert.match(node, /needs\.linux\.outputs\.mac == 'all'/);
-	assert.match(node, /swift test --package-path mac/);
-	assert.match(node, /npm test/);
-	assert.doesNotMatch(mac, /npm test|swift test/);
-	assert.match(gate, /needs: \[linux, mac, node\]/);
-	assert.match(gate, /NODE: \$\{\{ needs\.node\.result \}\}/);
+test("the Mac checks run as one Mac job, Swift and Node tests only for scope all, and ci needs it", () => {
+	const mac = job("mac"), gate = job("ci");
+	assert.equal(job("node"), "");
+	assert.equal((ci.match(/runs-on: macos/g) ?? []).length, 1);
+	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'all'\n\s+run: swift test --package-path mac/);
+	assert.match(mac, /node --test/);
+	assert.match(gate, /needs: \[linux, mac\]/);
+	assert.doesNotMatch(gate, /needs\.node/);
 });
 
 test("cargo test and clippy run before the release build and the memory bar", () => {
@@ -51,4 +50,21 @@ test("cargo test and clippy run before the release build and the memory bar", ()
 	assert.ok(at("cargo test --locked") < at("cargo build --release"));
 	assert.ok(at("cargo clippy") < at("cargo build --release"));
 	assert.ok(at("cargo build --release") < at("Peak memory"));
+});
+
+// The Node tests split between the systems: each file runs once, and the Mac job takes only the files that need a Mac.
+test("every Node test file runs on exactly one system, and the Mac list names real files", async () => {
+	const { files, MAC_BOUND } = await import("../ops/node-tests.mjs");
+	const all = readdirSync(fileURLToPath(new URL(".", import.meta.url))).filter((f) => f.endsWith(".test.mjs")).map((f) => `test/${f}`).sort();
+	const mac = files("mac"), linux = files("linux");
+	assert.deepEqual([...mac, ...linux].sort(), all);
+	assert.equal(mac.length, MAC_BOUND.length);
+	assert.equal(new Set(MAC_BOUND).size, MAC_BOUND.length);
+	assert.ok(linux.length > mac.length);
+});
+
+test("the Linux job runs the Node tests that need no Mac, and the mac job only the Mac-bound ones", () => {
+	assert.match(job("linux"), /node ops\/node-tests\.mjs linux/);
+	assert.match(job("mac"), /node ops\/node-tests\.mjs mac/);
+	assert.doesNotMatch(job("mac"), /npm test/);
 });
