@@ -284,33 +284,37 @@ test("retire-keeps-before-numbers: after retire, with the old folders gone, repo
 	assert.match(out.stdout, /Items removed: 1 \(worktree 1\)/);
 });
 
-/** A git whose copy is at `state.head` and whose remote main is at `state.main`; records each call. */
+/** A git whose copy is at `state.head` and whose newest release is at `state.release` (null: none yet); records each call. */
 function fakeGit(state, calls = []) {
 	return (args) => {
 		const cmd = args.slice(2);
 		calls.push(`git ${cmd.join(" ")}`);
-		if (cmd[0] === "rev-parse") return `${cmd[1] === "HEAD" ? state.head : state.main}\n`;
+		if (cmd[0] === "tag") return state.release ? "v0.1.1\nv0.1.0\n" : "";
+		if (cmd[0] === "rev-list") return state.held ? "0\n" : "1\n";
+		if (cmd[0] === "rev-parse") return `${cmd[1] === "HEAD" ? state.head : state.release}\n`;
 		if (cmd[0] === "checkout") state.head = cmd.at(-1);
 		return "";
 	};
 }
+
+const LOOK = ["git rev-parse HEAD", "git fetch -q --no-tags origin +refs/tags/v*:refs/tags/v*", "git tag -l v*.*.* --sort=-v:refname", "git rev-parse v0.1.1^{commit}"];
 
 test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
 	const dir = newHome();
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
 	const calls = [];
-	const git = fakeGit({ head: "c1", main: "c2" }, calls);
+	const git = fakeGit({ head: "c1", release: "c2" }, calls);
 	const launchctl = (args) => calls.push(`launchctl ${args.join(" ")}`);
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
 	assert.deepEqual(calls, []);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
-	assert.deepEqual(calls, ["git rev-parse HEAD", "git fetch -q origin main", "git rev-parse FETCH_HEAD", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	assert.deepEqual(calls, [...LOOK, "git rev-list --count HEAD..c2", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	// Already up to date: no checkout, no restart.
 	calls.length = 0;
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
-	assert.deepEqual(calls, ["git rev-parse HEAD", "git fetch -q origin main", "git rev-parse FETCH_HEAD"]);
+	assert.deepEqual(calls, LOOK);
 	// Not a checkout (the package is private, so nothing is installed from npm): no copy to read is named.
 	const r = update({ dir, root: newHome(), launchctl, uid: 501, dry });
 	assert.deepEqual(r.changes, []);
@@ -359,7 +363,7 @@ test("update-rebuilds-probe: a pulled checkout builds the probe again before the
 	const c = copyWithPackage();
 	mkdirSync(join(c.root, ".git"));
 	const order = [];
-	const git = fakeGit({ head: "c1", main: "c2" });
+	const git = fakeGit({ head: "c1", release: "c2" });
 	const swift = (args) => {
 		order.push("swift");
 		c.swift(args);
@@ -374,22 +378,35 @@ test("update-builds-missing-probe: an up-to-date copy with no probe builds it on
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const c = copyWithPackage();
 	mkdirSync(join(c.root, ".git"));
-	const git = fakeGit({ head: "c1", main: "c1" });
+	const git = fakeGit({ head: "c1", release: "c1" });
 	const launchctl = () => assert.fail("no restart");
 	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501, dry }), { changes: ["built the probe"], problems: [] });
 	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501, dry }), { changes: [], problems: [] });
 	assert.equal(c.calls.length, 1);
 });
 
-test("update-follows-main: a copy on a commit main does not hold (a squash-merged branch) moves to main", () => {
+test("update-follows-release: a copy on a commit no release holds (a squash-merged branch) moves to the release", () => {
 	const dir = newHome();
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
-	const state = { head: "branch-commit", main: "squashed" };
+	const state = { head: "branch-commit", release: "squashed" };
 	const r = update({ dir, root, auto: true, git: fakeGit(state), launchctl: () => {}, uid: 501, dry });
 	assert.deepEqual(r.changes, ["updated the installed copy and restarted the engine"]);
 	assert.equal(state.head, "squashed");
+});
+
+test("update-only-to-a-release: with no release yet, or a copy that holds the newest one already, nothing moves and nothing restarts", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	runningOn(dir, "later-main");
+	const launchctl = () => assert.fail("no restart");
+	for (const state of [{ head: "later-main", release: null }, { head: "later-main", release: "c1", held: true }]) {
+		assert.deepEqual(update({ dir, root, auto: true, git: fakeGit(state), launchctl, uid: 501, dry }), { changes: [], problems: [] });
+		assert.equal(state.head, "later-main");
+	}
 });
 
 /** The engine as a running engine leaves it: its lock (this live test process) and the code it started from. */
@@ -404,7 +421,7 @@ test("update-restarts-stale-engine: a copy another program pulled restarts an en
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
 	// Another program (a git pull) already moved the copy to c2; the engine still runs c1.
-	const git = fakeGit({ head: "c2", main: "c2" });
+	const git = fakeGit({ head: "c2", release: "c2" });
 	const restarts = [];
 	const launchctl = (args) => restarts.push(args.join(" "));
 	runningOn(dir, "c1");
@@ -425,18 +442,18 @@ test("update-restarts-stale-engine: a copy another program pulled restarts an en
 	assert.equal(restarts.length, 3);
 });
 
-test("update-waits-for-walk: a checkout's engine that walks is left to restart itself; a walk over 15 minutes old holds nothing", () => {
+test("update-waits-for-walk: an engine that walks is left alone and a later run restarts it, once; a walk over 15 minutes old holds nothing", () => {
 	const dir = newHome();
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
-	const git = fakeGit({ head: "c2", main: "c2" });
+	const git = fakeGit({ head: "c2", release: "c2" });
 	const restarts = [];
 	const launchctl = (args) => restarts.push(args.join(" "));
 	const now = Date.now();
 	runningOn(dir, "c1");
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - 60_000 });
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now }).changes, ["left the engine to restart on c2 once its walk ends"]);
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now }).changes, ["the engine walks: a later run restarts it on c2"]);
 	assert.deepEqual(restarts, []);
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - WALK_HOLD_MS });
 	update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now });
@@ -526,13 +543,13 @@ test("engine-job-reload: the update run loads the engine job again when its file
 	assert.equal(l.loaded.size, 0);
 });
 
-test("update-dry-start-refuses: a new main whose engine does not load is not installed, the old copy keeps running, and the fault is reported once", () => {
+test("update-dry-start-refuses: a new release whose engine does not load is not installed, the old copy keeps running, and the fault is reported once", () => {
 	const dir = newHome();
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
 	const calls = [];
-	const state = { head: "c1", main: "c2" };
+	const state = { head: "c1", release: "c2" };
 	const git = fakeGit(state, calls);
 	const dried = [];
 	const bad = (_root, commit) => (dried.push(commit), "SyntaxError: made-up import");
@@ -547,8 +564,8 @@ test("update-dry-start-refuses: a new main whose engine does not load is not ins
 	// The same commit is not tried again and not reported again.
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry: bad }), { changes: [], problems: [] });
 	assert.deepEqual(dried, ["c2"]);
-	// A later main is tried, and installs once it loads.
-	state.main = "c3";
+	// A later release is tried, and installs once it loads.
+	state.release = "c3";
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl: () => {}, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
 	assert.equal(state.head, "c3");
 });
@@ -558,15 +575,15 @@ test("update-rolls-back: an engine that is down at three runs in a row sends the
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
-	const state = { head: "c1", main: "c1" };
+	const state = { head: "c1", release: "c1" };
 	const git = fakeGit(state);
 	const restarts = [];
 	const launchctl = (args) => restarts.push(args.join(" "));
 	// c1 runs: it becomes the last good commit.
 	runningOn(dir, "c1");
 	update({ dir, root, auto: true, git, launchctl, uid: 501, dry });
-	// main moves to c2, which loads in the dry start but fails at every real start: no engine runs.
-	state.main = "c2";
+	// The release moves to c2, which loads in the dry start but fails at every real start: no engine runs.
+	state.release = "c2";
 	rmSync(join(dir, "engine.pid"));
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
 	assert.equal(state.head, "c2");
@@ -604,7 +621,7 @@ function copyWithRust(tree = { id: "t1" }) {
 		if (cargo.fail) throw new Error("error: made-up compile failure\nmore");
 		write(binary, `binary of ${tree.id}`);
 	};
-	const git = (args) => (args[2] === "rev-parse" && args[3] === "HEAD:rust" ? `${tree.id}\n` : args[3] === "HEAD" || args[3] === "FETCH_HEAD" ? "c1\n" : "");
+	const git = (args) => (args[2] === "rev-parse" && args[3] === "HEAD:rust" ? `${tree.id}\n` : args[2] === "tag" ? "v0.1.0\n" : args[2] === "rev-list" ? "1\n" : args[2] === "rev-parse" ? "c1\n" : "");
 	return { root, cargo, builds, binary, git, tree, script: join(root, "bin", "swarmjanitor.mjs") };
 }
 
@@ -651,7 +668,7 @@ test("rust-no-cargo: the Node engine goes on, the status says why, a second run 
 	const dir = join(home, ".swarmjanitor");
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const launch = [];
-	const moved = update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "FETCH_HEAD" ? "c2\n" : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
+	const moved = update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? "c2\n" : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
 	assert.deepEqual(moved.changes, ["updated the installed copy and restarted the engine"]);
 	assert.deepEqual(launch, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	assert.equal(c.builds.length, 1);
@@ -662,7 +679,7 @@ test("rust-build-fails: the last good binary stays, the status says why, the Rus
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const c = copyWithRust();
 	const launch = [];
-	const run = () => update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "FETCH_HEAD" ? `c${launch.length + 2}\n` : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
+	const run = () => update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? `c${launch.length + 2}\n` : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
 	run();
 	assert.equal(readFileSync(c.binary, "utf8"), "binary of t1");
 	const before = launch.length;

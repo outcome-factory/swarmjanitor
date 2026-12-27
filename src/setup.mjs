@@ -492,10 +492,10 @@ function defaultDry(root, commit) {
 
 /**
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
- * unless settings.json holds `"autoUpdate": true`. The engine restarts whenever the code it started from differs from
- * the installed copy, however the copy got there: this run, or another program's `git pull`; while a git checkout's
- * engine walks (engineWalking), it is left to restart itself once the walk ends, when its minute check sees the new commit.
- * A new main is loaded in a dry start (`dry`) before the switch: when it fails the installed copy stays and the fault is
+ * unless settings.json holds `"autoUpdate": true`. A git checkout moves only to a release (the newest version tag), never
+ * to a merge between two releases; a copy that already holds the release stays where it is. The engine restarts whenever the
+ * code it started from differs from the installed copy, and only this run restarts it: while it walks (engineWalking) it is
+ * left alone, and the first run after the walk restarts it, so one release is one restart. A new release is loaded in a dry start (`dry`) before the switch: when it fails the installed copy stays and the fault is
  * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
@@ -516,13 +516,16 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 	let installed;
 	try {
 		if (existsSync(join(root, ".git"))) {
-			// Main as the remote has it, whatever the copy's own history: a copy left on another commit, or one main's
-			// squash merges have passed, still follows. A local edit that main changes stops the checkout and is named.
+			// The newest release, whatever the copy's own history: a copy left on another commit still follows. One that holds
+			// the release already (a clone of a later main) waits for the next. A local edit the release changes stops the
+			// checkout and is named.
 			const before = git(["-C", root, "rev-parse", "HEAD"]).trim();
-			git(["-C", root, "fetch", "-q", "origin", "main"]);
-			const candidate = git(["-C", root, "rev-parse", "FETCH_HEAD"]).trim();
+			git(["-C", root, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v*:refs/tags/v*"]);
+			const release = git(["-C", root, "tag", "-l", "v*.*.*", "--sort=-v:refname"]).split("\n")[0].trim();
+			const candidate = release ? git(["-C", root, "rev-parse", `${release}^{commit}`]).trim() : before;
 			installed = before;
-			if (candidate !== before && candidate !== state.bad && candidate !== state.rejected) {
+			const newer = candidate !== before && Number(git(["-C", root, "rev-list", "--count", `HEAD..${candidate}`])) > 0;
+			if (newer && candidate !== state.bad && candidate !== state.rejected) {
 				const fault = dry(root, candidate);
 				if (fault) {
 					state.rejected = candidate;
@@ -585,7 +588,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 	const problems = [];
 	const built = buildProbe(root, swift);
 	if (built.error) problems.push(`probe not rebuilt: ${built.error}`);
-	if (existsSync(join(root, ".git")) && engineWalking(dir, { alive, now })) return out({ changes: [`left the engine to restart on ${installed} once its walk ends`], problems });
+	if (existsSync(join(root, ".git")) && engineWalking(dir, { alive, now })) return out({ changes: [`the engine walks: a later run restarts it on ${installed}`], problems });
 	const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 	try {
 		loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);

@@ -1,0 +1,46 @@
+# One release a day at most: the commit of main that passed the daily run of every check, when the code an installed copy
+# runs changed since the last release (ops/release.mjs). An installed copy updates only to a release, so its engine
+# restarts at most once a day. A day whose daily run fails, or gets no Mac, has no release: the next day's takes its changes.
+# A run started by hand releases main as it is, for a fix that cannot wait; check that its pull request was green.
+name: release
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' || github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the tag and its release
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node ops/release.mjs)
+          if [ -z "$version" ]; then
+            echo "No release: nothing an installed copy runs changed." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$version" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$version" --generate-notes
+          echo "Released $version" >> "$GITHUB_STEP_SUMMARY"

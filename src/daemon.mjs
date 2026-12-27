@@ -281,7 +281,7 @@ const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many:
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -323,7 +323,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sizer = createSizer({ dir, store: folders, hot: () => stopped || engine.state.verdict === "hot", onEnd: () => packHeap?.() });
 	report ??= createReport({ onSizes: (by) => sizeStore(folders, by), log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
-	// and leaves it to restart itself while `walkSince` names a running walk.
+	// and waits for a later run while `walkSince` names a running walk.
 	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
 	record();
 	const bin = probePath();
@@ -763,7 +763,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
 	checkTickets();
-	let codeAt = Date.now();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
 	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeFileSync(peakFile, `${JSON.stringify(o)}\n`) };
@@ -790,13 +789,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!holdsLock(dir)) return stop(1, "lock lost");
 			self.tick();
 			if (stopped) return;
-			if (commit && Date.now() - codeAt >= (marks.codeEveryMs ?? MARKS.codeEveryMs)) {
-				codeAt = Date.now();
-				const now = codeCommit();
-				// A running walk ends first, up to the 15-minute walk mark: a restart would cut it, and the walks after it with it.
-				const walking = engine.state.slowSince !== null && Date.now() - engine.state.slowSince < (marks.slowEveryMs ?? MARKS.slowEveryMs);
-				if (now && now !== commit && !walking) return stop(OVER_CODE, `code moved from ${commit} to ${now}`);
-			}
 			engine.tick();
 			sizer.tick();
 			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });

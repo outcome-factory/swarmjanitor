@@ -46,7 +46,6 @@ export const MARKS = {
 	selfEveryMs: 60_000,
 	// How often the probe is asked for the compare reading. Each ask walks the whole process table once, so six a minute cost more than the rest of the engine.
 	probeAskEveryMs: 60_000,
-	codeEveryMs: 60_000,
 	selfMaxMb: 150,
 	selfGcGrowMb: 20,
 	selfHourMs: 60 * 60_000,
