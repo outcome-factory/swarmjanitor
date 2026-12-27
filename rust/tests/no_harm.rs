@@ -412,7 +412,9 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
     run_spells(&mut log, Some(1), Duration::ZERO, None, Some(job));
     let text = String::from_utf8(log.into_inner()).unwrap();
     assert!(
-        text.contains("\"event\":\"memorySpell\"") && text.contains("\"cut\":\"engine stopped\""),
+        text.contains("\"memorySpell\":{")
+            && text.contains("\"freedMb\":0")
+            && text.contains("\"cut\":\"engine stopped\""),
         "{text}"
     );
     assert!(!dir.join("spell.json").exists());

@@ -313,9 +313,13 @@ impl MemorySpells {
     }
 
     /// The text of an open spell for the next engine (`spell.json` of Node), or `None` when no spell is open.
-    /// It was hot up to `now`.
+    /// It was hot up to `now`; a spell still carried (no reading came) is kept as it was.
     pub fn carry_json(&self, now: i64) -> Option<String> {
-        let c = self.cur.as_ref()?;
+        let (c, now) = match (&self.cur, &self.carried) {
+            (Some(c), _) => (c, now),
+            (None, Some(c)) => (c, c.last_hot),
+            (None, None) => return None,
+        };
         let t = &c.tried;
         let mut kept = Obj::new();
         for (k, n) in &t.kept {
@@ -518,6 +522,11 @@ mod tests {
         let line = d.update(700_000, Some(Pressure::Warn)).unwrap();
         assert!(line.contains("engine stopped"), "{line}");
         assert!(d.longer_than(701_000, 1000) && !d.longer_than(701_000, 5000));
+
+        // A spell carried and not yet read is kept as it was, hot up to its own last hot time.
+        let mut f = MemorySpells::new("/h");
+        f.carry_in(&text);
+        assert!(f.carry_json(900_000).unwrap().contains("\"lastHot\":60000"));
 
         // Text that is no spell is ignored.
         let mut e = MemorySpells::new("/h");
