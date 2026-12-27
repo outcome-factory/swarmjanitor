@@ -16,7 +16,11 @@ const MINUTE: i64 = 60_000;
 const USER: u32 = 501;
 
 fn cases() -> Vec<Value> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases");
+    // `SJ_CASES_DIR` names a folder of random cases the Node engine judged (ops/fuzz-engines.mjs): they are read in its place.
+    let own = std::env::var("SJ_CASES_DIR").ok();
+    let dir = own
+        .as_deref()
+        .unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases"));
     let mut files: Vec<_> = fs::read_dir(dir)
         .expect("test/cases")
         .map(|e| e.expect("entry").path())
@@ -225,78 +229,114 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
     }
 }
 
+/// One ported process case against the verdict Node gave it: how many verdicts it held. Panics when they differ.
+fn check_process_case(c: &Value) -> usize {
+    let mut ran = 0;
+    let name = c.get("rule").and_then(Value::str).unwrap();
+    if !PORTED.contains(&name) {
+        return 0;
+    }
+    let id = c.get("id").and_then(Value::str).unwrap();
+    let procs = world(c);
+    let l = look(c, procs.clone());
+    let ctx = FindCtx {
+        scratch_root: Some("/var/scratch/claude-501".into()),
+        temp_roots: vec!["/tmp".into()],
+        boards: l.boards.clone(),
+        headless_pids: l.headless.keys().copied().collect(),
+        hot: heat(c, "memHot") || heat(c, "cpuHot"),
+        now_ms: l.now_ms,
+        idle_minutes: 10.0,
+        open_files: open_files(c),
+        never_touch_set: false,
+        mem_hot: heat(c, "memHot"),
+        marks: l.marks.clone(),
+        launchd_pids: l.launchd_pids.clone(),
+    };
+    let found = if name.ends_with("-bulk-work") {
+        bulk::find(name, &procs, l.bulk_marks.as_ref().unwrap(), &l)
+    } else {
+        find(name, &procs, &ctx)
+    };
+    for e in c.get("expect").unwrap().arr() {
+        let pid = e.get("pid").and_then(Value::num).unwrap() as i32;
+        let p = found
+            .iter()
+            .find(|p| p.pid == pid)
+            .unwrap_or_else(|| panic!("{id}: {pid} is not found"));
+        let got = judge_process(name, p, &l);
+        match e.get("verdict").and_then(Value::str).unwrap() {
+            "go" => {
+                assert!(
+                    matches!(got, Verdict::Remove(_)),
+                    "{id}: {pid} gave {got:?}"
+                );
+                assert_eq!(
+                    e.get("act").and_then(Value::str),
+                    Some(rule(name).unwrap().act.as_str()),
+                    "{id}"
+                );
+            }
+            _ => assert_eq!(
+                got,
+                Verdict::Keep(e.get("reason").and_then(Value::str).unwrap().to_string()),
+                "{id}: {pid}"
+            ),
+        }
+        ran += 1;
+    }
+    let mut left: Vec<i32> = procs
+        .iter()
+        .map(|p| p.pid)
+        .filter(|pid| !found.iter().any(|f| f.pid == *pid))
+        .collect();
+    left.sort();
+    let want: Vec<i32> = c
+        .get("left")
+        .unwrap()
+        .arr()
+        .iter()
+        .map(|v| v.num().unwrap() as i32)
+        .collect();
+    assert_eq!(left, want, "{id}: the processes the rule leaves");
+    ran
+}
+
 #[test]
 fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
     let mut ran = 0;
+    let mut failed = Vec::new();
+    // Random cases (`SJ_CASES_DIR`) are all run and every difference is named; the recorded ones stop at the first.
+    let many = std::env::var("SJ_CASES_DIR").is_ok();
+    std::panic::set_hook(Box::new(|_| {}));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
-        let name = c.get("rule").and_then(Value::str).unwrap();
-        if !PORTED.contains(&name) {
+        if !many {
+            ran += check_process_case(c);
             continue;
         }
-        let id = c.get("id").and_then(Value::str).unwrap();
-        let procs = world(c);
-        let l = look(c, procs.clone());
-        let ctx = FindCtx {
-            scratch_root: Some("/var/scratch/claude-501".into()),
-            temp_roots: vec!["/tmp".into()],
-            boards: l.boards.clone(),
-            headless_pids: l.headless.keys().copied().collect(),
-            hot: heat(c, "memHot") || heat(c, "cpuHot"),
-            now_ms: l.now_ms,
-            idle_minutes: 10.0,
-            open_files: open_files(c),
-            never_touch_set: false,
-            mem_hot: heat(c, "memHot"),
-            marks: l.marks.clone(),
-            launchd_pids: l.launchd_pids.clone(),
-        };
-        let found = if name.ends_with("-bulk-work") {
-            bulk::find(name, &procs, l.bulk_marks.as_ref().unwrap(), &l)
-        } else {
-            find(name, &procs, &ctx)
-        };
-        for e in c.get("expect").unwrap().arr() {
-            let pid = e.get("pid").and_then(Value::num).unwrap() as i32;
-            let p = found
-                .iter()
-                .find(|p| p.pid == pid)
-                .unwrap_or_else(|| panic!("{id}: {pid} is not found"));
-            let got = judge_process(name, p, &l);
-            match e.get("verdict").and_then(Value::str).unwrap() {
-                "go" => {
-                    assert!(
-                        matches!(got, Verdict::Remove(_)),
-                        "{id}: {pid} gave {got:?}"
-                    );
-                    assert_eq!(
-                        e.get("act").and_then(Value::str),
-                        Some(rule(name).unwrap().act.as_str()),
-                        "{id}"
-                    );
-                }
-                _ => assert_eq!(
-                    got,
-                    Verdict::Keep(e.get("reason").and_then(Value::str).unwrap().to_string()),
-                    "{id}: {pid}"
-                ),
-            }
-            ran += 1;
+        match std::panic::catch_unwind(|| check_process_case(c)) {
+            Ok(n) => ran += n,
+            Err(e) => failed.push(
+                e.downcast_ref::<String>()
+                    .cloned()
+                    .unwrap_or_else(|| "a difference".to_string()),
+            ),
         }
-        let mut left: Vec<i32> = procs
-            .iter()
-            .map(|p| p.pid)
-            .filter(|pid| !found.iter().any(|f| f.pid == *pid))
-            .collect();
-        left.sort();
-        let want: Vec<i32> = c
-            .get("left")
-            .unwrap()
-            .arr()
-            .iter()
-            .map(|v| v.num().unwrap() as i32)
-            .collect();
-        assert_eq!(left, want, "{id}: the processes the rule leaves");
     }
+    let _ = std::panic::take_hook();
+    if many {
+        println!(
+            "{ran} process verdicts agree, {} cases differ",
+            failed.len()
+        );
+    }
+    assert!(
+        failed.is_empty(),
+        "{} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+
     assert!(ran >= 30, "the cases ran: {ran}");
 }
 
