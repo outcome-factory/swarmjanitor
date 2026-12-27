@@ -125,6 +125,9 @@ pub struct LookSpec {
 /// the verdict for one folder. The verdicts are counted and logged, never acted on.
 pub trait Judge {
     fn begin(&mut self);
+    /// Called once a walk has judged its folders: the judge lets go of the look it took, so the process list it holds
+    /// is not kept between two walks. The next `begin` takes a new look.
+    fn end(&mut self) {}
     fn ask(&mut self, path: &str) -> Verdict;
     /// The verdict with the number of the question that decided it, which the cache records beside a keep. A judge
     /// that gives no number answers 0.
@@ -161,9 +164,6 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
     /// The look of the loop: with it, the candidates are put to the judge and one `look` line is logged.
     pub look: Option<LookJob<'a>>,
-    /// Where the session records live. With it, each process turn loads the desktop and headless readers and the
-    /// `processes` line says how many loaded (`readers`), so a `not mine` of a board can become a firm answer.
-    pub owners: Option<crate::owners::set::OwnerPaths>,
 }
 
 /// The loop's look as a job of the process turn. `all` gives the whole process list, read only when the turn has
@@ -670,6 +670,9 @@ fn walk_once<W: Write>(
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
     drop(std::mem::take(&mut slow.asked));
+    if let Some(j) = job.judge.as_deref_mut() {
+        j.end();
+    }
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {
             // The head line is kept as it was read; the verdicts are what this walk saw and judged.
@@ -952,24 +955,10 @@ fn run_inner<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
-                let mut set = p
-                    .owners
-                    .as_ref()
-                    .map(|paths| crate::owners::set::OwnerSet::load(paths, &list));
-                let readers = set.as_ref().map(|s| s.loaded());
-                let counts = set.as_mut().map(|s| s.count_processes(&list));
-                let c = |f: fn((usize, usize, usize, usize)) -> usize| {
-                    Value::Int(counts.map_or(-1, |c| f(c) as i64))
-                };
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
-                    ("readers", Value::Int(readers.map_or(-1, |n| n as i64))),
-                    ("mine", c(|c| c.0)),
-                    ("over", c(|c| c.1)),
-                    ("notMine", c(|c| c.2)),
-                    ("unknown", c(|c| c.3)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
                 if let (Some(l), false) = (p.look.as_mut(), list.is_empty()) {
@@ -1044,7 +1033,6 @@ mod tests {
             every_turns: 2,
             read: &mut read,
             look: None,
-            owners: None,
         };
         run_jobs(
             &mut log,
@@ -1073,7 +1061,6 @@ mod tests {
                 source: crate::lookloop::LookSource::new(None, 501),
                 all: &mut all,
             }),
-            owners: None,
         };
         run_jobs(
             &mut log,
@@ -1200,23 +1187,15 @@ mod tests {
     }
 
     #[test]
-    fn the_process_turn_loads_the_session_readers_and_says_how_many() {
-        let dir = std::env::temp_dir().join(format!("sj-run-own-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (sessions, history) = (dir.join("sessions"), dir.join("history"));
-        std::fs::create_dir_all(&sessions).unwrap();
-        std::fs::create_dir_all(&history).unwrap();
+    fn the_process_turn_loads_no_session_reader() {
+        // Loading the readers at each process turn held about 2.9 MB at the engine's highest, for a count that only
+        // went to the log, so the turn logs the candidates and nothing about readers.
         let mut log = Log::new(Vec::new());
         let mut read = || vec![crate::types::Process::default()];
         let procs = ProcessJob {
             every_turns: 1,
             read: &mut read,
             look: None,
-            owners: Some(crate::owners::set::OwnerPaths {
-                headless_sessions: sessions.to_str().map(str::to_string),
-                history: history.to_str().map(str::to_string),
-                ..Default::default()
-            }),
         };
         run_jobs(
             &mut log,
@@ -1229,9 +1208,10 @@ mod tests {
             None,
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
-        // The headless reader and the process reader load.
-        assert!(text.contains("\"readers\":2"), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(text.contains("\"event\":\"processes\""), "{text}");
+        for gone in ["readers", "\"mine\"", "\"over\"", "notMine", "unknown"] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
     }
 
     #[test]
