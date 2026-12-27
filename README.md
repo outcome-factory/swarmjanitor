@@ -87,8 +87,8 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
   system refuses for want of permission (EACCES) is only named for a day after.
 - **Self line, every minute:** its own resident memory, heap, the memory outside the heap that node knows of
-  (`externalMb`, and the buffers among it, `arrayBuffersMb`) and CPU over that minute (`cpuPct`), its CPU average
-  since the engine started (`avgPct`, CPU time over uptime) and over the last hour (`hourPct`), each a percent of one
+  (`externalMb`, and the buffers among it, `arrayBuffersMb`) and CPU over that minute (`cpuPct`), its CPU share of that
+  line's own window (`avgPct`, as `minutePct`; never since the start, which a restart inflates) and over the last hour (`hourPct`), each a percent of one
   core, read from the system's own CPU time of the engine, the programs it ran and its probe (the hour line's reading;
   with no probe, the node process's alone), and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
   hide a peak.
