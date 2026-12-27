@@ -13,26 +13,14 @@ use crate::rulejudge::rule;
 use crate::types::Verdict;
 use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
-/// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 17] = [
-    "idle-node-modules",
-    "rebuildable-folders",
-    "session-scratch",
-    "worktrees",
-    "plain-copies",
-    "temp-entries",
-    "private-tmp-folders",
-    "listed-run-folders",
-    "finished-board-runs",
-    "module-caches",
-    "dev-caches",
-    "claude-vm-images",
-    "uv-cache-entries",
-    "chrome-copies",
-    "test-folders",
-    "closed-ticket-folders",
-    "playwright-browsers",
-];
+/// The folder rules, from `src/facts.json`: every one has its finding code and checks ported here.
+pub fn folder_ported() -> Vec<&'static str> {
+    crate::rulejudge::rules()
+        .iter()
+        .filter(|r| r.folder)
+        .map(|r| r.name.as_str())
+        .collect()
+}
 
 /// The least a developer cache must hold to be worth removing (`RELIEF.backMinBytes`).
 pub const BACK_MIN_BYTES: u64 = 1024 * 1024;

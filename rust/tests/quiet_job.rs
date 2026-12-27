@@ -7,7 +7,7 @@ use std::fs;
 use swarmjanitor::owners::board::Board;
 use swarmjanitor::owners::headless;
 use swarmjanitor::rulejudge::{judge_process, HeadlessJob, Look};
-use swarmjanitor::shapes::{find, FindCtx, PORTED};
+use swarmjanitor::shapes::{find, ported, FindCtx};
 use swarmjanitor::types::{Process, Verdict};
 
 const RULE: &str = "quiet-headless-job";
@@ -54,7 +54,7 @@ fn look(quiet_min: i64, cwd: Option<&str>, boards: Vec<Board>) -> Look {
 
 #[test]
 fn the_rule_is_ported_and_finds_only_the_jobs_the_session_files_name() {
-    assert!(PORTED.contains(&RULE));
+    assert!(ported().contains(&RULE));
     let other = Process { pid: 9, ..job() };
     let ctx = FindCtx {
         headless_pids: vec![700],
