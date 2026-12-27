@@ -19,6 +19,8 @@ mod repo;
 mod tmp;
 #[path = "planted/caches.rs"]
 mod caches;
+#[path = "planted/runaway.rs"]
+mod runaway;
 
 const FINISHED: &str = "node --test planted-finished.test.mjs";
 const LIVE: &str = "node --test planted-kept.test.mjs";
@@ -504,7 +506,7 @@ fn the_planted_quiet_headless_job_of_a_finished_run_goes_and_the_one_of_a_live_r
 }
 
 /// The ported rules that have a planted pair here. A rule ported later without a pair fails the next test.
-const PLANTED_PROCESS: [&str; 13] = [
+const PLANTED_PROCESS: [&str; 14] = [
     "lower-bulk-work",
     "pause-bulk-work",
     "resume-bulk-work",
@@ -518,6 +520,7 @@ const PLANTED_PROCESS: [&str; 13] = [
     "orphan-headless-browser",
     "dead-test-runs",
     "idle-tool-servers",
+    "runaway-agent-command",
 ];
 const PLANTED_FOLDER: [&str; 17] = [
     "dev-caches",
