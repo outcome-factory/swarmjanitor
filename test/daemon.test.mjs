@@ -479,6 +479,16 @@ test("history-written: a fast pass with a find and a slow pass each leave one hi
 	assert.doesNotMatch(readFileSync(historyFile(scene.dir), "utf8"), /folders/, "no path in the log");
 });
 
+test("memory-hold-cap: memory that never cools holds a pass only for memHoldMaxMs, then the pass ends and logs its hold", async () => {
+	const scene = boardScene();
+	const text = readFileSync(scene.probe, "utf8");
+	writeFileSync(scene.probe, text.replace("say({ pressure: 1 });", "say({ pressure: 2 });"));
+	const held = (l) => typeof l.heldMs === "number" && l.heldMs > 0;
+	const lines = await runScene(scene, (l) => l.some(held), { marks: { ...MARKS, memHoldMaxMs: 1000 } });
+	const pass = lines.find(held);
+	assert.ok(pass.heldMs < 3000, `held ${pass.heldMs} ms with a cap of 1000`);
+});
+
 test("memory-hold-walk: while memory is hot the slow walk waits and removes nothing; once cool it goes on", async () => {
 	const scene = boardScene();
 	// The stand-in probe says warn at once and normal after 2.5 seconds.
