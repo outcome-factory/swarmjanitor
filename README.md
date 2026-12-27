@@ -18,7 +18,7 @@ Swarm Janitor runs in the background on a Mac where Claude Code and other coding
 | Leftover | When it goes |
 |---|---|
 | Scratch folders, git worktrees and plain copies of a repository from a finished session | The session is over and nothing uses the folder. With no known session, it has not changed since the last restart and for 7 days (1 day while free disk is under 20 percent). |
-| Folders of a finished agent-board run or a closed ticket | The run is done, failed or cancelled, or the ticket is closed, and nothing uses the folder. You list your board once. |
+| Folders of a finished run or closed ticket, if you use a task board that starts agents | The run is done, failed or cancelled, or the ticket is closed, and nothing uses the folder. You name the board's records file once in the settings. |
 | Old entries in the temp folders, and old run folders in folders you list | Unchanged for 7 days (14 for the run folders you list) and nothing uses them. |
 | Caches and build folders that can be made again: developer caches, `node_modules`, Swift `.build` folders | Only while free disk is under 20 percent. An idle `node_modules` goes after 7 days. |
 | Programs a gone session left: its process trees, headless browsers, test runs and tool servers | 2 to 5 minutes after the session or program that started them is gone. |
@@ -84,7 +84,7 @@ All of them sit in `~/.swarmjanitor` and take effect when you save the file.
 |---|---|
 | Switch one rule off | In `rules.json`, write `{ "dev-caches": { "on": false } }`. |
 | Protect an app | In `rules.json`, write `{ "protected": ["Notes Plus"] }`. |
-| Let it tell a finished board run from a live one | In `settings.json`, list your board's records file and run folder under `boards`. |
+| Let it tell a finished task-board run from a live one | In `settings.json`, list your board's records file and run folder under `boards`. |
 | Turn auto-update off | In `settings.json`, set `"autoUpdate": false`. |
 | Send anonymous counts | Run `swarmjanitor metrics on`. They are off until you do. |
 
