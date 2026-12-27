@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { platform, within } from "./platform/index.mjs";
 
 // The system calls (free space, folder size, the open-file list) are the platform's.
-export const { DATA_VOLUME, diskSpace, duBytes, openFilePaths } = platform;
+export const { duBytes, openFilePaths } = platform;
 
 /**
  * `dir` as path.join spells it, with its separator: a name read from a folder listing, added to it, is the path

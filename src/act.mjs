@@ -254,7 +254,7 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 }
 
 /** Chrome's code-signing copies (and anything else named like them) are cloned files: they share blocks with their original. */
-export const isCloneFolder = (path) => String(path).split("/").some((n) => n.endsWith(".code_sign_clone"));
+const isCloneFolder = (path) => String(path).split("/").some((n) => n.endsWith(".code_sign_clone"));
 /** A folder holds files something else may still hold: a file with a link count above 1 (hard links), within the first 2000 entries. */
 export function holdsSharedFiles(path, budget = { left: 2000 }) {
 	let found = false;

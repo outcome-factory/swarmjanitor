@@ -39,10 +39,10 @@ export const STATUS_LIST_MAX = 20;
 export const statusFile = (dir) => join(dir, "status.json");
 
 /** The most characters of one recorded reason. */
-export const WHY_MAX = 240;
+const WHY_MAX = 240;
 
 /** The judge's own reason for a verdict: a keep or a remove that says why; none when it gives only a flag. */
-export function reasonOf(verdict) {
+function reasonOf(verdict) {
 	const r = typeof verdict.keep === "string" ? verdict.keep : typeof verdict.remove === "string" ? verdict.remove : null;
 	return r && r.length > WHY_MAX ? `${r.slice(0, WHY_MAX - 1)}…` : r;
 }
@@ -58,7 +58,7 @@ export function stateOf(verdict) {
 const zeros = () => Object.fromEntries(STATES.map((s) => [s, 0]));
 
 /** The file that keeps one entry per folder across walks, beside `status.json`. */
-export const foldersFile = (dir) => join(dir, "status-folders.json");
+const foldersFile = (dir) => join(dir, "status-folders.json");
 
 /**
  * The last status per folder, kept across walks: `path -> { rule, agent, session, state, bytes, alive }`. A walk that saw

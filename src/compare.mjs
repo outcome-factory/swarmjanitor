@@ -12,8 +12,8 @@ import { ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const MB_DECIMALS = 3;
-export const CPU_DECIMALS = 1;
+const MB_DECIMALS = 3;
+const CPU_DECIMALS = 1;
 
 /** The smallest possible program, an empty one that sleeps, read as a physical footprint on the dev Mac (docs/rust.md, 2026-12-24). */
 export const EMPTY_PROGRAM_MB = 1.2;
@@ -22,7 +22,7 @@ const round = (n, d) => Math.round(n * 10 ** d) / 10 ** d;
 const num = (v) => (Number.isFinite(v) ? v : 0);
 
 /** One engine's hour from its recorded samples (oldest first), or null when it has none. */
-export function engineHour(samples) {
+function engineHour(samples) {
 	if (!Array.isArray(samples) || samples.length === 0) return null;
 	const part = (key) => {
 		const mbs = samples.map((s) => num(s[key]?.mb));

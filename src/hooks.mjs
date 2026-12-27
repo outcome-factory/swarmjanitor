@@ -19,7 +19,7 @@ import { closeSync, openSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 
 /** Setting name -> the event a script sees in SWARMJANITOR_EVENT. */
-export const EVENTS = Object.freeze({ onHot: "hot", onCPUHot: "cpu-hot", onRAMHot: "ram-hot", onCold: "cold", onCPUCold: "cpu-cold", onRAMCold: "ram-cold" });
+const EVENTS = Object.freeze({ onHot: "hot", onCPUHot: "cpu-hot", onRAMHot: "ram-hot", onCold: "cold", onCPUCold: "cpu-cold", onRAMCold: "ram-cold" });
 export const SCRIPT_KEYS = Object.freeze(Object.keys(EVENTS));
 export const DEFAULT_TIMEOUT_SEC = 60;
 

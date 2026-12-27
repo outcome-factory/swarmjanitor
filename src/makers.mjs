@@ -20,7 +20,7 @@ export const FIELDS = ["app", "company", "type", "source", "agent", "session"];
 const DATA = JSON.parse(readFileSync(new URL("./makers.json", import.meta.url), "utf8"));
 const APPS = DATA.apps.map((e) => ({ ...e, re: e.match ? new RegExp(e.match, "i") : null }));
 export const MAKER_TYPES = Object.freeze({ ...DATA.types });
-export const MAKER_READERS = Object.freeze({ ...DATA.readers });
+const MAKER_READERS = Object.freeze({ ...DATA.readers });
 
 /** The remote of the git checkout at `path` as `host/owner/name`, without any sign-in part; `unknown` when none. */
 export function gitSource(path, read = (p) => readFileSync(p, "utf8")) {

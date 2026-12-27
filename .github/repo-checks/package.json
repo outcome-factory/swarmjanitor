@@ -1,0 +1,10 @@
+{
+  "name": "swarmjanitor-repo-checks-tools",
+  "private": true,
+  "description": "The npm tools of the repo-checks workflow, pinned so Dependabot can raise each one.",
+  "devDependencies": {
+    "@avifen/agnix": "0.68.0",
+    "jscpd": "5.4.4",
+    "knip": "6.58.0"
+  }
+}

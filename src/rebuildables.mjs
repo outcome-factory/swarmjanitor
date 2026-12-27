@@ -17,7 +17,7 @@ import { platform, isInside } from "./platform/index.mjs";
 import { pathKeys } from "./probes.mjs";
 import { findCodeRepos, repoAnswers } from "./worktrees-find.mjs";
 
-export const execFileP = promisify(execFile);
+const execFileP = promisify(execFile);
 
 /**
  * The judge's checks for these kinds read `cwds`, `open` and `lowSpace` at the top of the item; the slow loop gives

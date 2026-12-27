@@ -22,7 +22,7 @@ export function examplesOf(spec = JSON.parse(readFileSync(CONTRACT, "utf8"))) {
 }
 
 /** The contract's actions by path: `{ [path]: { [status]: example } }`. */
-export function actionsOf(spec = JSON.parse(readFileSync(CONTRACT, "utf8"))) {
+function actionsOf(spec = JSON.parse(readFileSync(CONTRACT, "utf8"))) {
 	const out = {};
 	for (const [path, item] of Object.entries(spec.paths)) if (item.post) out[path] = Object.fromEntries(Object.entries(item.post.responses).map(([status, r]) => [status, r.content["application/json"].example]));
 	return out;

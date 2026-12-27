@@ -27,7 +27,7 @@ export const CANARY_EVERY_MS = 60 * 60_000;
 // A test run by shape (a script host running a `.test.mjs` file), so the process rules match it; its parent, the engine, is alive.
 // It has no time limit of its own: a walk that waits out a memory hold ran 3.6 hours, longer than the 2 hours it once lived, and the
 // process ended by itself and was counted lost. It ends when the engine that planted it is gone, or when the engine kills it.
-export const WATCH_MS = 1000;
+const WATCH_MS = 1000;
 export const PROCESS_SCRIPT = `const parent = process.ppid;\nsetInterval(() => {\n\ttry {\n\t\tprocess.kill(parent, 0);\n\t} catch (e) {\n\t\tif (e.code !== "EPERM") process.exit(0);\n\t}\n}, ${WATCH_MS});\n`;
 
 export const haltFile = (dir) => join(dir, "halt");
