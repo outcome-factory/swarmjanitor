@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use swarmjanitor::foldrules::{find_module_caches, judge_module_cache, FOLDER_PORTED};
+use swarmjanitor::foldrules::{find_module_caches, folder_ported, judge_module_cache};
 use swarmjanitor::judge::Look;
 use swarmjanitor::lookprint::sha256;
 use swarmjanitor::rulejudge::not_ported;
@@ -117,6 +117,6 @@ fn an_unread_list_keeps_and_nothing_listed_finds_nothing() {
 
 #[test]
 fn module_caches_is_no_longer_named_as_not_ported() {
-    assert!(FOLDER_PORTED.contains(&"module-caches"));
+    assert!(folder_ported().contains(&"module-caches"));
     assert!(!not_ported().contains(&"module-caches"));
 }
