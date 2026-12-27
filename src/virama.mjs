@@ -29,7 +29,7 @@ const BUILT_IN_NEVER_TOUCH = Object.freeze([
 ]);
 
 /** The shipped list of a run holding a match, which is lowered and never paused: a git command holds a lock. */
-export const LOWER_ONLY = "(^|/)git( |$)";
+const LOWER_ONLY = "(^|/)git( |$)";
 
 /** The entries of a list mark: a JSON array of strings when it starts with "[", else one entry a line. */
 function listOf(text) {
@@ -104,9 +104,9 @@ export const neverEndAny = (procs, lists) => procs.map((p) => neverEndReason(p, 
 
 // ── the shape of things ─────────────────────────────────────────────────────
 
-export const SHELL = /^-?(sh|bash|zsh|dash)$/;
+const SHELL = /^-?(sh|bash|zsh|dash)$/;
 export const isShell = (p) => SHELL.test(basename(splitExe(p.command)[0] ?? ""));
-export const keyOf = (p) => `${p.pid}@${p.startKey}`;
+const keyOf = (p) => `${p.pid}@${p.startKey}`;
 
 /** True while `p` is still in `procs` as the same process: same number, same start. */
 export const sameProcess = (procs, p) => procs.some((q) => q.pid === p.pid && q.startKey === p.startKey);

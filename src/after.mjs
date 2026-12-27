@@ -53,7 +53,7 @@ const median = (xs) => {
  * the same path and removed again, or a process of the same rule and name ended again. Such an act won nothing, so its
  * amount is taken out of the total; only the last act of a chain counts, and only if nothing comes back after it.
  */
-export function cameBack(lines) {
+function cameBack(lines) {
 	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}` : `folder:${a.target}`);
 	const acts = lines.filter((l) => l.act?.done && (l.act.act === "remove" || l.act.act === "end") && Number.isFinite(timeOf(l))).map((l) => ({ line: l, t: timeOf(l), key: keyOf(l.act) }));
 	acts.sort((a, b) => a.t - b.t);

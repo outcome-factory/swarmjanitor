@@ -53,7 +53,7 @@ function isFolderNow(path, since = 0) {
  * another parent that is alive in the list was started again by its owner, so it was in use. Unknown when the list does
  * not name the parent; unknown is never a fault.
  */
-export function startedByOwner(p, processes) {
+function startedByOwner(p, processes) {
 	if (!Number.isFinite(p?.ppid) || p.ppid <= 1) return false;
 	return processes.some((q) => q.pid === p.ppid);
 }

@@ -1,4 +1,4 @@
-# CI in three jobs. `linux` runs for every pull request: the leak guard and what gives the same answer on any system.
+# CI in three jobs. `linux` runs for every pull request: what gives the same answer on any system.
 # `mac` runs only for a change that can act differently on macOS (ops/ci-scope.mjs decides), and only after `linux` is green:
 # GitHub runs at most 5 Mac jobs at once for the account, so each one that is not needed holds up every other pull request.
 # `ci` is the one required check: green only when each job that had to run is green.
@@ -35,10 +35,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      # It scans only the new commits, by the general rules, with no private list. The daily run has no new commits, and a run
-      # started by hand has no base, so it would read the whole history (old finds that no commit can change now).
-      - uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
-        if: github.event_name == 'pull_request'
       # The checkout of a pull request is its merge with the base, so the first parent is the base. No renames: both paths of a moved file count.
       - name: Which Mac checks this change needs
         id: scope

@@ -21,22 +21,22 @@ import { judge } from "./judge.mjs";
 import { appendResults, readResults } from "./results.mjs";
 
 export const FACTS = "choice-facts.jsonl";
-export const FACTS_OLD = "choice-facts.old.jsonl";
+const FACTS_OLD = "choice-facts.old.jsonl";
 export const RUST_OUT = "choice-rust.jsonl";
-export const RUST_OUT_OLD = "choice-rust.old.jsonl";
-export const ROLL_BYTES = 5 * 1024 * 1024;
+const RUST_OUT_OLD = "choice-rust.old.jsonl";
+const ROLL_BYTES = 5 * 1024 * 1024;
 /** One kept item in this many is saved. */
-export const KEPT_SAMPLE = 50;
+const KEPT_SAMPLE = 50;
 /** Items one hour compares at most, so a busy hour stays small. */
 export const HOUR_LIMIT = 500;
 /** Planted programs fill program-stopped up to this many readings in `WINDOW_MS`. */
 export const PLANT_TARGET = 30;
-export const WINDOW_MS = 6 * 60 * 60 * 1000;
+const WINDOW_MS = 6 * 60 * 60 * 1000;
 
 const OWNER = { alive: "mine", over: "over", none: "none", unknown: "unknown" };
 
 /** The verdict as one word. */
-export const classOf = (v) => (v.keep !== undefined ? "keep" : v.pause ? "pause" : "remove");
+const classOf = (v) => (v.keep !== undefined ? "keep" : v.pause ? "pause" : "remove");
 
 /** The facts of one judged item, or null for a kind that is neither a folder nor a program. */
 export function factOf(it, v) {
@@ -94,7 +94,7 @@ const lines = (dir, names) =>
 	});
 
 /** The group of a fact. */
-export const groupOf = (f) => `${f.kind}-${f.node === "keep" ? "kept" : f.kind === "folder" ? "removed" : "stopped"}`;
+const groupOf = (f) => `${f.kind}-${f.node === "keep" ? "kept" : f.kind === "folder" ? "removed" : "stopped"}`;
 
 /**
  * The hour's readings: each saved item that the Rust preview has judged and that is newer than `afterId`, one reading each.
@@ -128,7 +128,7 @@ export function writeChoiceHour(dir, state = {}, now = Date.now()) {
 }
 
 /** How many real and planted programs were stopped in the window, from `results.jsonl`. */
-export function stoppedCount(dir, now = Date.now()) {
+function stoppedCount(dir, now = Date.now()) {
 	const rows = readResults(dir, now - WINDOW_MS).filter((r) => r.check === "same-choice" && r.group === "program-stopped");
 	return { real: rows.filter((r) => r.real).length, planted: rows.filter((r) => !r.real).length };
 }

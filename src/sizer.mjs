@@ -16,11 +16,11 @@ import { statusRows, writeStatus } from "./status.mjs";
  * A niced du uses about half a second of CPU for each second it runs: a 20 s pass cost 10 s of CPU, 17 to 21 percent of one
  * core in its minute. 8 s is about 4 s of CPU, 7 percent of a core in the minute, and the 2 minute gap keeps the same sizing time an hour.
  */
-export const SIZER_MARKS = { budgetMs: 8_000, gapMs: 120_000, startMs: 60_000 };
+const SIZER_MARKS = { budgetMs: 8_000, gapMs: 120_000, startMs: 60_000 };
 
 /** A parent with at least this many unsized children has them measured in batches of one du each, not one du for each child. */
-export const BULK_MIN = 8;
-export const BULK_BATCH = 25;
+const BULK_MIN = 8;
+const BULK_BATCH = 25;
 
 export const sizesFile = (dir) => join(dir, "sizes.json");
 

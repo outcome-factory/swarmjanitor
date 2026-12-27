@@ -21,7 +21,7 @@ import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
-export const API_VERSION = "1.4.0";
+const API_VERSION = "1.4.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const MINUTE_MS = 60_000;

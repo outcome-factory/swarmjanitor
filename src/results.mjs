@@ -20,7 +20,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { join } from "node:path";
 
 export const resultsFile = (dir) => join(dir, "results.jsonl");
-export const KEEP_MS = 60 * 24 * 60 * 60_000;
+const KEEP_MS = 60 * 24 * 60 * 60_000;
 
 /** Appends one line (`at` added). A line that cannot be written is lost, never an error. */
 export function appendResult(dir, line, { now = Date.now } = {}) {

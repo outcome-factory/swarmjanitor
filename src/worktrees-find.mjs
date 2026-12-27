@@ -19,7 +19,7 @@ import { parseWorktreePorcelain } from "./worktree-git.mjs";
 const execFileP = promisify(execFile);
 
 /** The test seams of `ctx`, each with its production default. */
-export function seams(ctx = {}) {
+function seams(ctx = {}) {
 	return {
 		execImpl: ctx.execImpl ?? execFileP,
 		home: ctx.home ?? homedir(),
@@ -116,7 +116,7 @@ function rootsOf(mark) {
 }
 
 /** One repository, resolved and checked, or null when it does not qualify. */
-export async function resolveRepo(baseRepo, { home, execImpl, gitMemo = null }) {
+async function resolveRepo(baseRepo, { home, execImpl, gitMemo = null }) {
 	try {
 		const realRepo = realpathSync(baseRepo);
 		if (!isInside(realRepo, realpathSync(home))) return null;

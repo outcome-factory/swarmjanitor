@@ -338,7 +338,7 @@ const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnp
 /** A folder under 1 MB frees nothing worth the act, and a tool often makes it again at once. */
 const worthRemoving = ({ path }) => (holdsBytes(path, RELIEF.backMinBytes) ? null : "it is under 1 MB, too small to free anything");
 // A tool in daily use makes its cache again within minutes of its removal, so a cache whose newest file changed within this time stays.
-export const DEV_CACHE_USED_MS = 60 * 60 * 1000;
+const DEV_CACHE_USED_MS = 60 * 60 * 1000;
 function usedLately({ path, now = Date.now() }) {
 	return changeAfter(path, now - DEV_CACHE_USED_MS, undefined, false) === null ? null : "a file in it changed within the last hour, or that could not be checked";
 }
@@ -1180,7 +1180,7 @@ function questions(kind, { rule, marks }) {
  * What no rule matches: a folder in the temp, scratch and code folders is judged by the owner questions and the
  * backstop alone; a process is only named, since ending an unknown process is unsafe.
  */
-export const NO_RULE = {
+const NO_RULE = {
 	"no-rule-folder": {
 		name: "no-rule-folder",
 		about: "a folder no rule matches",
