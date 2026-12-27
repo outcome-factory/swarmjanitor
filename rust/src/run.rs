@@ -9,7 +9,7 @@ use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdi
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::{find_found, find_plain, plain_copies_in, scratch_candidates, TopNames};
+use crate::find::{find_found, plain_copies_walked, scratch_candidates, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
 use crate::readings::Source;
@@ -440,11 +440,11 @@ fn walk_once<W: Write>(
             .collect();
     // A plain copy (a folder with no .git) is a candidate when its top-level names match a repository's remote default
     // branch; the names are read from each repository's .git folder, so no program starts. Only a loop given the
-    // names reader looks, and it lists the folders once more, because the packed set above keeps no plain copy.
+    // names reader looks, and it walks the folders once more, because the packed set above keeps no plain copy; no list of
+    // the plain folders is held, only one group of copies at a time.
     let mut plain_of: Vec<(String, String)> = Vec::new();
     if let Some(top) = job.top_names.as_deref_mut() {
-        let plain = find_plain(&job.roots);
-        plain_of = plain_copies_in(&plain, &found, top);
+        plain_of = plain_copies_walked(&job.roots, &found, top);
         tagged.extend(plain_of.iter().map(|(p, _)| (p.clone(), 0)));
     }
     // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
