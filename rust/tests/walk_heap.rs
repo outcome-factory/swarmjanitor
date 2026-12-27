@@ -47,7 +47,7 @@ fn a_first_pass_allocates_about_the_bytes_its_tree_holds() {
     let (mut hot, mut rest) = (|| false, || ());
     let mut pacer = Pacer::new(&mut hot, &mut rest);
     pacer.slice_ms = u64::MAX;
-    let mut w = Walker::new();
+    let mut w = Walker::with_cap(100_000);
     BIG_BYTES.store(0, Ordering::Relaxed);
     let got = w.pass_with(&r, &mut pacer, &mut |_| ());
     let asked = BIG_BYTES.load(Ordering::Relaxed);
