@@ -182,6 +182,21 @@ impl Report {
     }
 }
 
+/// Writes the report only when the gate is open: at most once in `REFRESH_MS`, the last write being at `last_ms`.
+/// A turn runs every second and the file is read once an hour, so the other writes are cost with no reader.
+fn write_gated(report: &Report, file: &Path, at_ms: i64, last_ms: i64) -> bool {
+    if !due(at_ms, last_ms) {
+        return false;
+    }
+    report.write(file, at_ms);
+    true
+}
+
+/// A turn's report, written at most once in `REFRESH_MS`. Gives true when it wrote.
+pub fn write_if_due(report: &Report, file: &Path, at_ms: i64) -> bool {
+    write_gated(report, file, at_ms, LAST_AT_MS.load(Ordering::Relaxed))
+}
+
 /// Whether a refresh at `at_ms` is due, the last report having been written at `last_ms`.
 fn due(at_ms: i64, last_ms: i64) -> bool {
     at_ms - last_ms >= REFRESH_MS
@@ -297,6 +312,23 @@ mod tests {
         }
         assert_eq!(r.diffs.len(), MAX_DIFFS);
         assert_eq!(r.differs as usize, MAX_DIFFS + 5);
+    }
+
+    #[test]
+    fn a_turn_report_is_written_once_per_gate() {
+        let file = std::env::temp_dir().join(format!("sj-gated-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let r = Report::default();
+        assert!(!write_gated(
+            &r,
+            &file,
+            1_000_000 + REFRESH_MS - 1,
+            1_000_000
+        ));
+        assert!(!file.exists(), "inside the gate nothing is written");
+        assert!(write_gated(&r, &file, 1_000_000 + REFRESH_MS, 1_000_000));
+        assert!(file.exists());
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
