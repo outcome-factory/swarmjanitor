@@ -147,6 +147,8 @@ test("one-judge: a process with a live owner is paused when CPU is hot and never
 		assert.deepEqual(await p(777), { keep: "the process is no longer in the list", question: 2 });
 		// 5 Protected by name.
 		assert.deepEqual(await p(402, { protected: ["worker --orphan"] }), { keep: "it is protected (worker --orphan)", question: 5 });
+		// 5 The live shape: an object entry of the protected list (as src/facts.json and userProtected give it).
+		assert.deepEqual(await p(402, { protected: [{ name: "workers", about: "a made-up app", app: "worker" }] }), { keep: "it is protected (workers)", question: 5 });
 		// 6 Another user's, or a user that cannot be read.
 		assert.deepEqual(await p(403), { keep: "a process of another user", question: 6 });
 		assert.deepEqual(await p(404), { keep: "its user cannot be read", question: 6 });
