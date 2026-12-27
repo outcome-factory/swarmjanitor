@@ -287,7 +287,7 @@ impl Acts {
         judged: Option<&str>,
         check: &mut dyn FnMut() -> Result<Check, ()>,
     ) -> Result<Removal, Refused> {
-        self.gated(|| remove_folder(path, judged, check, &mut |p| std::fs::remove_dir_all(p)))
+        self.gated(|| remove_folder(path, judged, check, &mut |p| sys::remove_tree(p)))
     }
 
     /// As `remove`, with the delete itself given (a test's own).
@@ -386,6 +386,33 @@ mod tests {
             started_ms,
             was: was.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn remove_tree_leaves_a_mount_inside_and_removes_the_rest() {
+        let d = scratch("mount-inside", "rust");
+        let top = d.join("judged");
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+        std::fs::create_dir_all(top.join("vol")).unwrap();
+        std::fs::write(top.join("a/b/f"), "x").unwrap();
+        std::fs::write(top.join("vol/keep"), "y").unwrap();
+        let mount = top.join("vol");
+        let r = sys::remove_tree_with(&top, &|p| p == mount);
+        assert!(r.is_err());
+        assert!(top.join("vol/keep").exists());
+        assert!(!top.join("a").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn remove_tree_removes_a_plain_folder_whole() {
+        let d = scratch("plain-tree", "rust");
+        let top = d.join("judged");
+        std::fs::create_dir_all(top.join("a")).unwrap();
+        std::fs::write(top.join("a/f"), "x").unwrap();
+        sys::remove_tree(&top).unwrap();
+        assert!(!top.exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! It only reads files; nothing is written or ended.
 
 use crate::cli::parse_iso;
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::log::{iso, json_string};
 use std::path::Path;
 
@@ -29,7 +29,7 @@ pub fn num(n: f64) -> String {
 }
 
 /// The JSON lines of a log and its one rotated copy, oldest first; only an object is a log line.
-pub fn read_log(path: &Path) -> Vec<Value> {
+pub fn read_log(path: &Path) -> Vec<Json> {
     let mut out = Vec::new();
     let mut rotated = path.as_os_str().to_owned();
     rotated.push(".1");
@@ -41,7 +41,7 @@ pub fn read_log(path: &Path) -> Vec<Value> {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Some(v @ Value::Obj(_)) = jsonv::parse(line) {
+            if let Some(v @ Json::Obj(_)) = json::parse(line) {
                 out.push(v);
             }
         }
@@ -51,10 +51,10 @@ pub fn read_log(path: &Path) -> Vec<Value> {
 
 /// The four old logs under a home folder: the copies `retire` kept, else the tool's own folder.
 pub struct OldLogs {
-    pub virama: Vec<Value>,
-    pub runs: Vec<Value>,
-    pub removals: Vec<Value>,
-    pub events: Vec<Value>,
+    pub virama: Vec<Json>,
+    pub runs: Vec<Json>,
+    pub removals: Vec<Json>,
+    pub events: Vec<Json>,
 }
 
 pub fn read_old_logs(home: &Path) -> OldLogs {
@@ -108,27 +108,27 @@ pub fn date_parse(s: &str) -> f64 {
     parse_iso(&z).map_or(f64::NAN, |t| t as f64)
 }
 
-fn time_of_line(l: &Value) -> f64 {
+fn time_of_line(l: &Json) -> f64 {
     for k in ["at", "finishedAt", "startedAt"] {
         match l.get(k) {
-            None | Some(Value::Null) => continue,
-            Some(Value::Str(s)) => return date_parse(s),
+            None | Some(Json::Null) => continue,
+            Some(Json::Str(s)) => return date_parse(s),
             Some(_) => return f64::NAN,
         }
     }
     f64::NAN
 }
 
-fn finite(l: &Value, k: &str) -> Option<f64> {
-    l.get(k).and_then(Value::num).filter(|n| n.is_finite())
+fn finite(l: &Json, k: &str) -> Option<f64> {
+    l.get(k).and_then(Json::as_f64).filter(|n| n.is_finite())
 }
 
-fn truthy(v: Option<&Value>) -> bool {
+fn truthy(v: Option<&Json>) -> bool {
     match v {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Num(n)) => *n != 0.0 && !n.is_nan(),
-        Some(Value::Str(s)) => !s.is_empty(),
-        Some(Value::Arr(_)) | Some(Value::Obj(_)) => true,
+        Some(Json::Bool(b)) => *b,
+        Some(Json::Num(n)) => *n != 0.0 && !n.is_nan(),
+        Some(Json::Str(s)) => !s.is_empty(),
+        Some(Json::Arr(_)) | Some(Json::Obj(_)) => true,
         _ => false,
     }
 }
@@ -140,11 +140,11 @@ struct Spell {
     end: f64,
 }
 
-fn hot_spells(lines: &[Value]) -> Vec<Spell> {
+fn hot_spells(lines: &[Json]) -> Vec<Spell> {
     let mut spells = Vec::new();
     let mut cur: Option<Spell> = None;
     let mut last_at = f64::NAN;
-    let action = |l: &Value| l.get("action").and_then(Value::str).map(str::to_string);
+    let action = |l: &Json| l.get("action").and_then(Json::as_str).map(str::to_string);
     for l in lines {
         let t = time_of_line(l);
         if !t.is_finite() {
@@ -157,7 +157,7 @@ fn hot_spells(lines: &[Value]) -> Vec<Spell> {
             cur = None;
         }
         if a.as_deref() == Some("verdict") {
-            let verdict = l.get("verdict").and_then(Value::str);
+            let verdict = l.get("verdict").and_then(Json::as_str);
             let initial = truthy(l.get("initial"));
             if let Some(c) = cur.as_mut() {
                 if initial || verdict != Some("hot") {
@@ -168,7 +168,7 @@ fn hot_spells(lines: &[Value]) -> Vec<Spell> {
             }
             if verdict == Some("hot") && cur.is_none() {
                 cur = Some(Spell {
-                    cause: l.get("cause").and_then(Value::str).map(str::to_string),
+                    cause: l.get("cause").and_then(Json::as_str).map(str::to_string),
                     start: t,
                     end: f64::NAN,
                 });
@@ -183,11 +183,11 @@ fn hot_spells(lines: &[Value]) -> Vec<Spell> {
     spells
 }
 
-fn process_counts(lines: &[&Value]) -> (f64, f64) {
+fn process_counts(lines: &[&Json]) -> (f64, f64) {
     let (mut ended, mut paused) = (0.0, 0.0);
     for l in lines {
-        let result = l.get("result").and_then(Value::str).unwrap_or("");
-        let action = l.get("action").and_then(Value::str).unwrap_or("");
+        let result = l.get("result").and_then(Json::as_str).unwrap_or("");
+        let action = l.get("action").and_then(Json::as_str).unwrap_or("");
         let procs = finite(l, "processes");
         if action == "end-dead-work"
             && (result.contains("ended orphan") || result.contains("force-ended"))
@@ -207,7 +207,7 @@ fn process_counts(lines: &[&Value]) -> (f64, f64) {
     (ended, paused)
 }
 
-fn covered_hours(lines: &[Value], from: f64, to: f64, spells: &[Spell]) -> usize {
+fn covered_hours(lines: &[Json], from: f64, to: f64, spells: &[Spell]) -> usize {
     let mut hours = std::collections::BTreeSet::new();
     for l in lines {
         let t = time_of_line(l);
@@ -226,7 +226,7 @@ fn covered_hours(lines: &[Value], from: f64, to: f64, spells: &[Spell]) -> usize
     hours.len()
 }
 
-fn span(lines: &[Value]) -> Option<(f64, f64)> {
+fn span(lines: &[Json]) -> Option<(f64, f64)> {
     let ts: Vec<f64> = lines
         .iter()
         .map(time_of_line)
@@ -273,11 +273,11 @@ pub struct Numbers {
 }
 
 pub fn before_numbers(l: &OldLogs, from: f64, to: f64) -> Numbers {
-    let inside = |x: &Value| {
+    let inside = |x: &Json| {
         let t = time_of_line(x);
         t >= from && t < to
     };
-    let old: [(&'static str, &Vec<Value>, bool); 4] = [
+    let old: [(&'static str, &Vec<Json>, bool); 4] = [
         ("Virama's log", &l.virama, true),
         ("Trash Panda's removal log", &l.removals, false),
         ("Trash Panda's run history", &l.runs, false),
@@ -300,7 +300,7 @@ pub fn before_numbers(l: &OldLogs, from: f64, to: f64) -> Numbers {
             }
         })
         .collect();
-    let covers = |lines: &[Value]| covered_hours(lines, from, to, &[]) > 0;
+    let covers = |lines: &[Json]| covered_hours(lines, from, to, &[]) > 0;
     let mut partial = Vec::new();
     for (name, lines, is_virama) in &old {
         let hours = covered_hours(lines, from, to, &[]);
@@ -342,15 +342,15 @@ pub fn before_numbers(l: &OldLogs, from: f64, to: f64) -> Numbers {
         cpu = Some(of("cpu"));
     }
     if virama_covers {
-        let ins: Vec<&Value> = l.virama.iter().filter(|x| inside(x)).collect();
+        let ins: Vec<&Json> = l.virama.iter().filter(|x| inside(x)).collect();
         let (e, p) = process_counts(&ins);
         ended = Some(e);
         paused = Some(p);
         alerts_virama = Some(
             ins.iter()
                 .filter(|x| {
-                    x.get("action").and_then(Value::str) == Some("safety-check")
-                        && x.get("alert").and_then(Value::bool) == Some(true)
+                    x.get("action").and_then(Json::as_str) == Some("safety-check")
+                        && x.get("alert").and_then(Json::as_bool) == Some(true)
                 })
                 .count(),
         );
@@ -368,7 +368,7 @@ pub fn before_numbers(l: &OldLogs, from: f64, to: f64) -> Numbers {
     });
     let (mut freed, mut unsized_items, mut removed) = (None, None, None);
     if covers(&l.removals) {
-        let items: Vec<&Value> = l.removals.iter().filter(|x| inside(x)).collect();
+        let items: Vec<&Json> = l.removals.iter().filter(|x| inside(x)).collect();
         freed = Some(items.iter().filter_map(|r| finite(r, "bytes")).sum());
         unsized_items = Some(
             items
@@ -380,7 +380,7 @@ pub fn before_numbers(l: &OldLogs, from: f64, to: f64) -> Numbers {
         for r in &items {
             let k = r
                 .get("kind")
-                .and_then(Value::str)
+                .and_then(Json::as_str)
                 .unwrap_or("undefined")
                 .to_string();
             match by.iter_mut().find(|(n, _)| *n == k) {
@@ -394,7 +394,7 @@ pub fn before_numbers(l: &OldLogs, from: f64, to: f64) -> Numbers {
         l.runs
             .iter()
             .filter(|r| {
-                inside(r) && matches!(r.get("warnings"), Some(Value::Arr(a)) if !a.is_empty())
+                inside(r) && matches!(r.get("warnings"), Some(Json::Arr(a)) if !a.is_empty())
             })
             .count()
     });
