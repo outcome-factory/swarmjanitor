@@ -15,9 +15,9 @@
  * three groups hold real items only. A planted program is judged by the real judge on a made-up look.
  * `fault` is true when Rust would clear a folder or stop a program that Node kept. The compare reads files only: no walk.
  */
-import { appendFileSync, readFileSync, renameSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { judge } from "./judge.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { appendResults, readResults } from "./results.mjs";
 
 export const FACTS = "choice-facts.jsonl";
@@ -60,38 +60,22 @@ export function factOf(it, v) {
  * paused program and every item of a group the sample counts for `KEPT_SAMPLE` is written.
  */
 export function createFactsLog(dir, { now = Date.now, rollBytes = ROLL_BYTES, sample = KEPT_SAMPLE } = {}) {
-	const file = join(dir, FACTS);
+	const out = jsonlLog(join(dir, FACTS), { rollBytes, oldFile: join(dir, FACTS_OLD) });
 	let seq = 0;
 	let kept = 0;
 	return {
-		file,
+		file: out.file,
 		sink(_kind, it, v) {
 			const fact = factOf(it, v);
 			if (!fact) return;
 			if (fact.node === "keep" && it.planted !== true && kept++ % sample !== 0) return;
-			try {
-				if (statSync(file).size >= rollBytes) renameSync(file, join(dir, FACTS_OLD));
-			} catch {}
 			const t = now();
-			appendFileSync(file, `${JSON.stringify({ id: `${String(t).padStart(13, "0")}-${String(seq++ % 10_000).padStart(4, "0")}`, at: new Date(t).toISOString(), ...fact })}\n`);
+			out.append({ id: `${String(t).padStart(13, "0")}-${String(seq++ % 10_000).padStart(4, "0")}`, at: new Date(t).toISOString(), ...fact });
 		},
 	};
 }
 
-const lines = (dir, names) =>
-	names.flatMap((n) => {
-		try {
-			return readFileSync(join(dir, n), "utf8").split("\n").flatMap((l) => {
-				try {
-					return [JSON.parse(l)];
-				} catch {
-					return [];
-				}
-			});
-		} catch {
-			return [];
-		}
-	});
+const lines = (dir, [old, current]) => jsonlLog(join(dir, current), { rollBytes: 1, oldFile: join(dir, old) }).read();
 
 /** The group of a fact. */
 const groupOf = (f) => `${f.kind}-${f.node === "keep" ? "kept" : f.kind === "folder" ? "removed" : "stopped"}`;
