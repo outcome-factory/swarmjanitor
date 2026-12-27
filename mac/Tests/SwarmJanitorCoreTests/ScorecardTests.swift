@@ -42,6 +42,13 @@ import Testing
         #expect(ScorecardView.hotCaption(w) == "Times the Mac went hot: 1")
     }
 
+    @Test func memoryAndCpuBarsDifferByLetterNotOnlyColour() {
+        #expect(ScorecardView.letter("memory") == "M")
+        #expect(ScorecardView.letter("cpu") == "C")
+        #expect(ScorecardView.bars(card().windows[0])?.first?.letter == "M")
+        #expect(ScorecardView.hotLegend.contains("M") && ScorecardView.hotLegend.contains("C"))
+    }
+
     @Test func hotTimesNotMeasuredGiveNoGraph() {
         let w = card().windows[2]
         #expect(ScorecardView.bars(w) == nil)
