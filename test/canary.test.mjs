@@ -191,3 +191,27 @@ test("canary-process-lives: the planted process has no time limit and ends only 
 	rmSync(dir, { recursive: true, force: true });
 	assert.equal(ended, true, "the process ends when its parent is gone");
 });
+
+test("canary-plant-failure: a plant that throws logs one top-level error with a class, and metrics counts an exception for it", async () => {
+	const { createMetrics } = await import("../src/metrics.mjs");
+	const base = mkdtempSync(join(tmpdir(), "canary-"));
+	const lines = [];
+	const canary = createCanary({ dir: base, now: () => "bad\0name", log: (o) => lines.push(o), notify: async () => true });
+	assert.equal(canary.tick(), false);
+	assert.equal(lines.length, 1);
+	assert.equal(lines[0].canary, "not planted");
+	assert.match(lines[0].error, /\S/);
+	assert.match(lines[0].class, /^canary:ERR_[A-Z_]+$/);
+	let t = 0;
+	const posts = [];
+	const fetchImpl = async (url, init) => (posts.push(JSON.parse(init.body)), { ok: true });
+	const m = createMetrics({ dir: base, on: true, version: "0.0.0", fetchImpl, now: () => t });
+	m.see(lines[0]);
+	t += 60_000;
+	m.tick();
+	await m.sent();
+	const ex = posts.flatMap((p) => p.batch).filter((e) => e.event === "$exception");
+	assert.equal(ex.length, 1);
+	assert.match(ex[0].properties.error_class, /^canary:ERR_/);
+	assert.equal(ex[0].properties.place, "canary");
+});

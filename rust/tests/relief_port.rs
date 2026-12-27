@@ -3,52 +3,52 @@
 
 use std::fs;
 
-use swarmjanitor::jsonv::{self, Value};
+use swarmjanitor::json::{self, Json};
 use swarmjanitor::relief::{plan, CoolMark, Item, State};
 
 const NOW: i64 = 1_800_000_000_000;
 
-fn strings(v: Option<&Value>) -> Vec<String> {
-    v.map(Value::arr)
+fn strings(v: Option<&Json>) -> Vec<String> {
+    v.map(Json::arr)
         .unwrap_or(&[])
         .iter()
-        .map(|s| s.str().unwrap().to_string())
+        .map(|s| s.as_str().unwrap().to_string())
         .collect()
 }
 
-fn pairs(c: &Value, name: &str) -> std::collections::HashMap<String, i64> {
+fn pairs(c: &Json, name: &str) -> std::collections::HashMap<String, i64> {
     c.get("state")
         .and_then(|s| s.get(name))
-        .map(Value::arr)
+        .map(Json::arr)
         .unwrap_or(&[])
         .iter()
         .map(|e| {
             let e = e.arr();
             (
-                e[0].str().unwrap().to_string(),
-                NOW - e[1].num().unwrap() as i64,
+                e[0].as_str().unwrap().to_string(),
+                NOW - e[1].as_f64().unwrap() as i64,
             )
         })
         .collect()
 }
 
-fn item(g: &Value) -> Item {
-    let path = g.get("path").and_then(Value::str);
+fn item(g: &Json) -> Item {
+    let path = g.get("path").and_then(Json::as_str);
     let folder = path.is_some();
-    let key = path.or(g.get("command").and_then(Value::str)).unwrap();
+    let key = path.or(g.get("command").and_then(Json::as_str)).unwrap();
     let bytes = if folder {
-        g.get("bytes").and_then(Value::num).unwrap_or(0.0) as i64
+        g.get("bytes").and_then(Json::as_f64).unwrap_or(0.0) as i64
     } else {
-        (g.get("memMb").and_then(Value::num).unwrap_or(0.0) * 1024.0 * 1024.0) as i64
+        (g.get("memMb").and_then(Json::as_f64).unwrap_or(0.0) * 1024.0 * 1024.0) as i64
     };
     Item {
         key: key.to_string(),
         folder,
         bytes,
-        waste: g.get("waste").and_then(Value::bool).unwrap_or(true),
+        waste: g.get("waste").and_then(Json::as_bool).unwrap_or(true),
         act: g
             .get("act")
-            .and_then(Value::str)
+            .and_then(Json::as_str)
             .unwrap_or(if folder { "remove" } else { "end" })
             .to_string(),
     }
@@ -60,10 +60,10 @@ fn every_relief_case_gives_the_acts_names_and_leftovers_of_node() {
         env!("CARGO_MANIFEST_DIR"),
         "/../test/relief-cases/relief.json"
     );
-    let cases = jsonv::parse(&fs::read_to_string(file).unwrap()).unwrap();
+    let cases = json::parse(&fs::read_to_string(file).unwrap()).unwrap();
     assert!(cases.arr().len() >= 4);
     for c in cases.arr() {
-        let id = c.get("id").and_then(Value::str).unwrap();
+        let id = c.get("id").and_then(Json::as_str).unwrap();
         let state = State {
             respawning: pairs(c, "respawning"),
             denied: pairs(c, "denied"),
@@ -71,7 +71,7 @@ fn every_relief_case_gives_the_acts_names_and_leftovers_of_node() {
             ..State::default()
         };
         let goes: Vec<Item> = c.get("goes").unwrap().arr().iter().map(item).collect();
-        let pressed = c.get("pressed").and_then(Value::bool).unwrap();
+        let pressed = c.get("pressed").and_then(Json::as_bool).unwrap();
         let got = plan(&goes, &state, NOW, pressed);
         let want = c.get("expect").unwrap();
         assert_eq!(got.acts, strings(want.get("acts")), "{id}: acts");

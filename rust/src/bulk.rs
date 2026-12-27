@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::rulejudge::Look;
 use crate::shapes::split_exe;
 use crate::types::Process;
@@ -263,12 +263,15 @@ fn list_of(text: &str) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     if t.starts_with('[') {
-        let v = jsonv::parse(t)?;
+        let v = json::parse(t)?;
         let items = v.arr();
-        if items.is_empty() && !matches!(v, Value::Arr(_)) {
+        if items.is_empty() && !matches!(v, Json::Arr(_)) {
             return None;
         }
-        return items.iter().map(|x| x.str().map(str::to_string)).collect();
+        return items
+            .iter()
+            .map(|x| x.as_str().map(str::to_string))
+            .collect();
     }
     Some(
         t.lines()

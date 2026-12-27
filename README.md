@@ -79,7 +79,7 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   walk leaves in `cache.json` only the kept verdicts of the candidates it saw. A walk saves the cache at most once a
   minute as it goes, and a stop saves it too, so the next engine judges nothing again. The file holds one line for
   each 1,000 verdicts and is read one line at a time. The folders of Claude's transcript history are kept beside it
-  in `transcripts.list` (written at most once an hour), so a new engine reads only the folders that changed, not all
+  in `transcripts.list` (the Rust engine keeps its own in `rust-transcripts.list`; each is written at most once an hour), so a new engine reads only the folders that changed, not all
   20,000 of them (3 seconds of its first walk). When the last walk began is kept there
   too: a restart walks for low disk only when no walk began in the last 15 minutes, and for a session end only once
   30 minutes have passed since it began. A restart after a longer gap walks over every folder 15 minutes after its

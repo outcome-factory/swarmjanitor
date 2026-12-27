@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::foldrules::{not_plain_folder, LOCKFILES, OPEN_FILES_FAILED};
 use crate::gitq::{protected_branches, WorktreeRecord};
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::judge::{backstop, change_after, in_use, Change, Look};
 use crate::liveness::{dir_has_live_cwd, within};
 use crate::types::{GitAnswer, OwnerAnswer, Verdict};
@@ -129,16 +129,17 @@ pub fn resolve_repo(base_repo: &str, home: &str) -> Option<Repo> {
 /// The `baseRepo` and `path` of each entry of the app's worktree registry; `None` when it cannot be read whole (it
 /// cannot say which copies are leased, so nothing is found).
 pub fn registry_entries(file: &str) -> Option<Vec<(Option<String>, Option<String>)>> {
-    let v = jsonv::parse(&fs::read_to_string(file).ok()?)?;
-    let Some(Value::Obj(map)) = v.get("worktrees") else {
+    let v = json::parse(&fs::read_to_string(file).ok()?)?;
+    let Some(Json::Obj(map)) = v.get("worktrees") else {
         return None;
     };
     Some(
-        map.values()
+        map.iter()
+            .map(|(_, e)| e)
             .map(|e| {
                 (
-                    e.get("baseRepo").and_then(Value::str).map(String::from),
-                    e.get("path").and_then(Value::str).map(String::from),
+                    e.get("baseRepo").and_then(Json::as_str).map(String::from),
+                    e.get("path").and_then(Json::as_str).map(String::from),
                 )
             })
             .collect(),
