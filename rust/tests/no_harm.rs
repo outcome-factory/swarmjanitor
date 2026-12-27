@@ -135,7 +135,13 @@ fn the_engine_starts_no_ps() {
     for f in files {
         let text = fs::read_to_string(&f).unwrap();
         let shipped = text.split("#[cfg(test)]").next().unwrap();
-        for w in ["Command::new(\"ps\")", "/bin/ps", "\"ps\", ", "[\"ps\"", "\"-Eaxww\""] {
+        for w in [
+            "Command::new(\"ps\")",
+            "/bin/ps",
+            "\"ps\", ",
+            "[\"ps\"",
+            "\"-Eaxww\"",
+        ] {
             assert!(!shipped.contains(w), "{} names {w}", f.display());
         }
     }
