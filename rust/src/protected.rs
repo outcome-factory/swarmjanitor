@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::shapes::split_exe;
 use crate::types::Process;
 
@@ -32,20 +32,20 @@ pub struct Entry {
     pub tree: bool,
 }
 
-fn entry_of(v: &Value) -> Entry {
+fn entry_of(v: &Json) -> Entry {
     let name = v
         .get("name")
-        .and_then(Value::str)
+        .and_then(Json::as_str)
         .unwrap_or("an unreadable entry")
         .to_string();
-    let tree = v.get("tree").and_then(Value::bool).unwrap_or(false);
-    let how = if let Some(app) = v.get("app").and_then(Value::str) {
+    let tree = v.get("tree").and_then(Json::as_bool).unwrap_or(false);
+    let how = if let Some(app) = v.get("app").and_then(Json::as_str) {
         if app == "*" {
             Match::AnyApp
         } else {
             Match::Named(app.to_string())
         }
-    } else if let Some(p) = v.get("program").and_then(Value::str) {
+    } else if let Some(p) = v.get("program").and_then(Json::as_str) {
         match p.strip_prefix("(^|/)").and_then(|r| r.strip_suffix('$')) {
             Some(w)
                 if !w.is_empty()
@@ -56,7 +56,7 @@ fn entry_of(v: &Value) -> Entry {
             }
             _ => Match::Unreadable,
         }
-    } else if let Some(c) = v.get("command").and_then(Value::str) {
+    } else if let Some(c) = v.get("command").and_then(Json::as_str) {
         if c.chars().any(|ch| "\\^$.|?*+()[]{}".contains(ch)) {
             Match::Unreadable
         } else {
@@ -71,19 +71,16 @@ fn entry_of(v: &Value) -> Entry {
 /// The shipped protected list, from `src/facts.json`. A file that cannot be read gives one entry that protects all.
 pub fn default_list() -> &'static [Entry] {
     static LIST: OnceLock<Vec<Entry>> = OnceLock::new();
-    LIST.get_or_init(|| {
-        match jsonv::parse(FACTS)
-            .as_ref()
-            .and_then(|f| f.get("protected"))
-        {
-            Some(Value::Arr(a)) if !a.is_empty() => a.iter().map(entry_of).collect(),
+    LIST.get_or_init(
+        || match json::parse(FACTS).as_ref().and_then(|f| f.get("protected")) {
+            Some(Json::Arr(a)) if !a.is_empty() => a.iter().map(entry_of).collect(),
             _ => vec![Entry {
                 name: "an unreadable protected list".into(),
                 how: Match::Unreadable,
                 tree: true,
             }],
-        }
-    })
+        },
+    )
 }
 
 /// The user's apps (`protected` of rules.json) as list entries.
@@ -366,7 +363,7 @@ mod tests {
 
     #[test]
     fn an_entry_the_port_cannot_read_protects_everything() {
-        let v = jsonv::parse(r#"{"name":"odd","command":"a.*b"}"#).unwrap();
+        let v = json::parse(r#"{"name":"odd","command":"a.*b"}"#).unwrap();
         let list = [entry_of(&v)];
         assert_eq!(
             protected_by(&p(7, 1, "anything"), &[], &list, "/h").as_deref(),

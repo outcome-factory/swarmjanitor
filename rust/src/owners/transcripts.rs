@@ -332,10 +332,7 @@ struct Kept {
 
 /// FNV-1a folded to 32 bits; a collision only makes a look scan one more chunk.
 fn name_hash(name: &str) -> u32 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in name.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = super::fnv1a(name);
     (h ^ (h >> 32)) as u32
 }
 
@@ -695,9 +692,7 @@ struct ShortHit {
 /// A 64-bit FNV-1a hash of `s`: the kept answers are keyed by the hash of a transcript's path, so the path is not kept
 /// as text (about 60 bytes for each of 20,000 transcripts).
 fn hash_of(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    super::fnv1a(s)
 }
 
 /// The hash of a list of strings, each cut off from the next.
@@ -913,6 +908,10 @@ pub struct Transcripts {
     /// The looks a reader answered from its derived result, one lookup for all its sessions, in all.
     pub derived_kept: u64,
 }
+
+/// The folder list of this engine, in the state folder. The Node engine keeps its own list in `transcripts.list` in
+/// another format, so each engine writes only a file of its own and neither rebuilds from the other's write.
+pub const LIST_FILE: &str = "rust-transcripts.list";
 
 impl Transcripts {
     pub fn new(history_dir: &str, store: Option<&str>) -> Transcripts {
@@ -2607,6 +2606,32 @@ fn scratch_numbers(line: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rust_run_leaves_the_node_list_byte_identical() {
+        let root = std::env::temp_dir().join(format!("sj-own-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("history").join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("00000000-0000-4000-8000-000000000001.jsonl"),
+            "{}\n",
+        )
+        .unwrap();
+        let state = root.join("state");
+        fs::create_dir_all(&state).unwrap();
+        let node = b"{\"v\":1,\"folder\":\"proj\"}\n";
+        fs::write(state.join("transcripts.list"), node).unwrap();
+        let history = fs::canonicalize(root.join("history")).unwrap();
+        let list = state.join(LIST_FILE);
+        let mut t = Transcripts::for_loop(history.to_str().unwrap(), list.to_str());
+        t.look();
+        let kept = fs::read(state.join("transcripts.list")).unwrap();
+        let own = list.exists();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(kept, node);
+        assert!(own, "the Rust list is written to its own file");
+    }
 
     #[test]
     fn a_list_with_a_chunk_too_short_to_name_its_folder_is_no_list() {

@@ -84,7 +84,7 @@ import { createHeavyTrial } from "./heavy-trial.mjs";
 import { heavyCommands } from "./rules/runaway-agent-command.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
-import { readTop, realMb, withRealMemory } from "./memreader.mjs";
+import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
@@ -97,13 +97,13 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
-import { createRemovalsCheck, pruneResults } from "./results.mjs";
+import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
-import { SPELL, memorySpells } from "./spells.mjs";
+import { SPELL, memorySpells, passPrint } from "./spells.mjs";
 import { createSizer } from "./sizer.mjs";
 import { loadStore, saveStore, sizeStore, statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
@@ -369,16 +369,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	let reading = false;
 	let known = false;
 	const memMark = coolMark();
-	// One `top` reading at most every 10 seconds, shared by the passes of a memory spell (a test passes `topText`).
-	let topAt = -Infinity;
-	let topText = null;
-	const topReader = async () => {
-		if (Date.now() - topAt >= 10_000) {
-			topAt = Date.now();
-			topText = await (actDeps.topText ?? readTop)();
-		}
-		return topText;
-	};
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
 	// True while the last fast pass of a memory spell past its pause mark had nothing left to end.
@@ -414,9 +404,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		endedSessions: () => endedSessions(dir),
 		lastSlowAt: cache.data.walkedAt ?? null,
 		onFast: async ({ processes }) => {
-			// While memory is short every process is ranked and logged by the memory macOS counts (compressed memory
-			// included), not its resident size, which a compressed or swapped process shows far too small.
-			if (memMark.pressed()) withRealMemory(processes, await topReader());
+			// Each process carries `memMb`, its footprint from the probe (compressed memory included, see probe.mjs), so
+			// the ranking and the log use the memory macOS counts, not its resident size.
 			const seen = { kept: [], unmatched: [] };
 			const onSeen = (p, v, kind) => {
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
@@ -499,7 +488,21 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				since = performance.now();
 				handed({ pass: sofar });
 			};
+			// One full-pass line in results.jsonl: the highest memory read during the pass, and whether it is the first pass of this code.
+			const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
+			let peakMb = rssMb();
+			const peakTimer = setInterval(() => (peakMb = Math.max(peakMb, rssMb())), 1000);
+			peakTimer.unref();
 			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
+			whole
+				.then((out) => {
+					clearInterval(peakTimer);
+					if (stopped || out?.paused || out?.rest === "memory hot") return;
+					const afterUpdate = cache.data.passCommit !== commit;
+					cache.data.passCommit = commit;
+					appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate });
+				})
+				.catch(() => clearInterval(peakTimer));
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
 			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},

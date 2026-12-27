@@ -19,7 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { jobLoaded, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
-import { settingsFile } from "./settings.mjs";
+import { readSetting } from "./settings.mjs";
 
 export const ERROR_TICKETS_LABEL = "dev.swarmjanitor.error-tickets";
 export const STALE_MS = 2 * 60 * 60_000;
@@ -28,13 +28,7 @@ const opsScript = (root) => join(root, "ops", "error-tickets.mjs");
 
 /** The `errorTickets` setting of settings folder `dir`: null when it is not set, `{ error }` when it is not usable. */
 export function errorTicketsConfig(dir) {
-	let parsed;
-	try {
-		parsed = JSON.parse(readFileSync(settingsFile(dir), "utf8"));
-	} catch {
-		return null;
-	}
-	const c = parsed?.errorTickets;
+	const c = readSetting(dir, "errorTickets");
 	if (c === undefined) return null;
 	const ok =
 		c !== null &&

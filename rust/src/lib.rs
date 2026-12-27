@@ -35,7 +35,6 @@ pub mod gitq;
 pub mod guards;
 pub mod heat;
 pub mod json;
-pub mod jsonv;
 pub mod judge;
 pub mod kernel;
 pub mod launchd;

@@ -244,3 +244,9 @@ for (const c of ofKind("canary-tick")) {
 		}
 	});
 }
+
+test("guards starts its commands through the one spawn-and-timeout path of hooks", () => {
+	const src = readFileSync(new URL("../src/guards.mjs", import.meta.url), "utf8");
+	assert.doesNotMatch(src, /runCommand/);
+	assert.match(src, /runScript/);
+});

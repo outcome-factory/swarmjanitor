@@ -23,7 +23,7 @@ Rust (run from `rust/`; run only the tests of the code you changed, by name):
 
 A change under `rust/` runs the Lint and Format commands before its commit, not only the named tests: CI fails a push at either one.
 
-CI takes a GitHub Mac only for a change that needs one: words and pictures take none, a change in `rust/` alone takes the Rust checks, anything else takes every check (`ops/ci-scope.mjs`).
+CI takes a GitHub Mac only for a change that needs one: words and pictures take none, a change in `rust/` alone takes the Rust checks, anything else takes every check (`ops/ci-scope.mjs`). The Node tests that act the same on Linux run in the Linux job; only the files listed in `ops/node-tests.mjs` run on a Mac.
 
 The engine runs on macOS only. Linux can build and unit-test the pure parts; a number measured on Linux is labelled Linux and never stands for a Mac number.
 
@@ -32,3 +32,4 @@ The engine runs on macOS only. Linux can build and unit-test the pure parts; a n
 - Public repository: no personal name, email, path or machine detail in code, commits or notes.
 - Every memory or CPU claim carries a measurement or a source link. The result goes on the ticket as proof, and the pull request text can quote it; it never goes in a file of this repository. docs/rust.md holds limits, rules and design choices only.
 - A pull request that changes rust/ is not merged until its Mac measurement and its cargo test, clippy and fmt results are on the ticket; a follow-up ticket is not opened for a missing proof.
+- A pull request that deletes a file, a test above all, names it and says where its work went or why it is no longer needed.
