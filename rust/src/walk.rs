@@ -267,9 +267,19 @@ pub struct Pass {
 }
 
 /// The walk and its cache of folder times.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Walker {
     tree: Tree,
+    cap: usize,
+}
+
+impl Default for Walker {
+    fn default() -> Walker {
+        Walker {
+            tree: Tree::default(),
+            cap: TREE_CAP,
+        }
+    }
 }
 
 /// A folder's time folded to 32 bits (the high half of its nanoseconds xor the low half): half the bytes of the time
@@ -286,6 +296,14 @@ fn mtime_ns(m: &fs::Metadata) -> u32 {
 impl Walker {
     pub fn new() -> Walker {
         Walker::default()
+    }
+
+    /// A walker whose tree keeps at most `cap` folders (a test's small cap).
+    pub fn with_cap(cap: usize) -> Walker {
+        Walker {
+            cap,
+            ..Walker::default()
+        }
     }
 
     /// Bytes the cache holds now.
@@ -356,11 +374,15 @@ impl Walker {
         };
         let mut sink = Sink {
             out: &mut out,
+            over: false,
+            cap: self.cap,
+            streamed: 0,
             on_changed,
         };
         visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
+        let (over, streamed) = (sink.over, sink.streamed);
         fresh.shrink();
-        out.folders = fresh.len();
+        out.folders = if over { streamed } else { fresh.len() };
         self.tree = fresh;
         out
     }
@@ -371,7 +393,7 @@ impl Walker {
     /// changed; a rescan request (`MustScanSubDirs`) is the caller's call to `pass`.
     pub fn apply(&mut self, root: &str, dirty: &[String], pacer: &mut Pacer) -> Pass {
         if self.tree.len() == 0 || self.tree.name(0) != root.as_bytes() {
-            return self.pass(root, pacer);
+            return self.pass_with(root, pacer, &mut |_| {});
         }
         // The dirty folders and each folder above them, up to the root: the only folders the walk goes into.
         let mut mark: HashSet<PathBuf> = HashSet::new();
@@ -404,12 +426,16 @@ impl Walker {
         let mut collect = |p: &std::path::Path| changed.push(p.to_string_lossy().into_owned());
         let mut sink = Sink {
             out: &mut out,
+            over: false,
+            cap: self.cap,
+            streamed: 0,
             on_changed: &mut collect,
         };
         visit(&k, &mut fresh, &mut path, root, Some(0), pacer, &mut sink);
+        let (over, streamed) = (sink.over, sink.streamed);
         out.changed = changed;
         fresh.shrink();
-        out.folders = fresh.len();
+        out.folders = if over { streamed } else { fresh.len() };
         self.tree = fresh;
         out
     }
@@ -449,6 +475,31 @@ fn copy_subtree(old: &Tree, fresh: &mut Tree, o: usize) {
     }
 }
 
+/// The most folders one tree keeps. A walk over a bigger tree lets the tree go and only counts the rest of its folders:
+/// the counts are all the loop reads from a pass, and 967,000 folders of names held about 12 MB, over the 5 MB bar.
+const TREE_CAP: usize = 32_768;
+
+/// Counts the folders under `path` (and `path` itself) with no tree: each one is named to the sink as changed.
+fn count_visit(path: &mut PathBuf, pacer: &mut Pacer, sink: &mut Sink) {
+    pacer.before_folder();
+    let Ok(meta) = fs::symlink_metadata(&*path) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    sink.streamed += 1;
+    (sink.on_changed)(path);
+    sink.out.changed_count += 1;
+    sink.out.opened += 1;
+    let names = crate::sys::list_subfolders_packed(path).unwrap_or_default();
+    for i in 0..names.len() {
+        path.push(names.get(i));
+        count_visit(path, pacer, sink);
+        path.pop();
+    }
+}
+
 /// What `visit` reads: the known tree, and the folders to go into (all of them when `only` is `None`).
 struct Known<'a> {
     old: &'a Tree,
@@ -458,6 +509,12 @@ struct Known<'a> {
 /// Where a pass reports: its counts, and the callback each changed folder goes to.
 struct Sink<'a> {
     out: &'a mut Pass,
+    /// Set once the tree grew past `TREE_CAP`: the rest of the pass only counts, and no tree is kept.
+    over: bool,
+    /// The most folders the tree keeps.
+    cap: usize,
+    /// Folders counted after the tree was let go.
+    streamed: usize,
     on_changed: &'a mut dyn FnMut(&std::path::Path),
 }
 
@@ -482,6 +539,15 @@ fn visit(
         return;
     };
     if !meta.is_dir() {
+        return;
+    }
+    if sink.over || fresh.len() >= sink.cap {
+        if !sink.over {
+            sink.over = true;
+            *fresh = Tree::default();
+            sink.streamed = sink.cap;
+        }
+        count_visit(path, pacer, sink);
         return;
     }
     let mt = mtime_ns(&meta);
@@ -513,7 +579,9 @@ fn visit(
             path.pop();
         }
     }
-    fresh.end.set(me, fresh.len() as u32);
+    if !sink.over {
+        fresh.end.set(me, fresh.len() as u32);
+    }
 }
 
 #[cfg(test)]
@@ -618,6 +686,34 @@ mod tests {
         // A change of a folder's time is still seen, through the folded time.
         fs::create_dir(root.join("d01/x/new")).unwrap();
         assert_eq!(w.pass(&r, &mut pacer).changed_count, 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_walk_over_a_tree_past_the_cap_counts_every_folder_and_keeps_no_tree() {
+        let root = std::env::temp_dir().join(format!("sj-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for i in 0..10 {
+            fs::create_dir_all(root.join(format!("d{i}/x/y"))).unwrap();
+        }
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        let whole = Walker::new().pass(&r, &mut pacer);
+        assert_eq!(whole.folders, 31);
+        let mut w = Walker::with_cap(8);
+        let mut named = 0;
+        let capped = w.pass_with(&r, &mut pacer, &mut |_| named += 1);
+        assert_eq!(capped.folders, 31);
+        assert_eq!((capped.changed_count, capped.opened), (31, 31));
+        assert_eq!(named, 31);
+        assert_eq!(w.bytes(), 0, "no tree is kept");
+        // The next pass counts the same again, and a small tree under the cap is kept as before.
+        assert_eq!(w.pass_with(&r, &mut pacer, &mut |_| ()).folders, 31);
+        let mut small = Walker::with_cap(64);
+        assert_eq!(small.pass(&r, &mut pacer).folders, 31);
+        assert!(small.bytes() > 0);
         let _ = fs::remove_dir_all(&root);
     }
 
