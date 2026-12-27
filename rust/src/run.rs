@@ -401,6 +401,9 @@ impl Tally {
     }
 }
 
+/// Look keeps in a cache above which only the keeps its verdicts name are made.
+const MANY_KEEPS: usize = 256;
+
 /// How long a keep of the judge is reused, in milliseconds (one hour, four walks). A keep is the safe answer, so
 /// reuse can only keep longer, never remove sooner; a `Remove` is always judged again against a fresh look.
 const KEEP_REUSE_MS: i64 = 60 * 60 * 1000;
@@ -466,10 +469,21 @@ fn walk_once<W: Write>(
     let keep_list = if owns {
         cache.as_ref().map(|c| c.keeps()).unwrap_or_default()
     } else {
-        job.cache_file
+        // A cache that holds many look keeps keeps only those its candidates' verdicts name: the other entries stay
+        // empty in their place, so the list is not held whole.
+        let head = job
+            .cache_file
             .as_deref()
-            .and_then(crate::cachefile::read_head)
-            .map(|c| c.keeps())
+            .and_then(crate::cachefile::read_head);
+        let named = match (head.as_ref(), job.cache_file.as_deref()) {
+            (Some(h), Some(f)) if h.keeps_len() > MANY_KEEPS => {
+                Some(crate::cachefile::keeps_named_by(f, &|p| {
+                    cands.binary_search_by(|c| c.as_str().cmp(p)).is_ok()
+                }))
+            }
+            _ => None,
+        };
+        head.map(|c| c.keeps_named(named.as_ref()))
             .unwrap_or_default()
     };
     // Unless the loop owns the file, its verdicts are read a line at a time below, never held together.

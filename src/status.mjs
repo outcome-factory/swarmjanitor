@@ -149,19 +149,11 @@ const gone = (path) => {
 export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = [] } = {}) {
 	const visited = new Set();
 	const isLeft = (path) => store.get(path)?.state !== undefined && store.get(path).state !== "clearable";
-	const left = () => {
-		const out = [];
-		for (const [path, e] of store) if (e.state !== "clearable") out.push([path, e]);
-		return out;
-	};
 	const sizeOf = (path, e) => (Number.isFinite(e.bytes) ? e.bytes : sizes.get(path));
-	/** The left-alone folders that are not inside another one: each is tested by its parents, so no sort of every path is needed. */
-	const outer = () => {
-		const inside = (path) => {
-			for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (isLeft(path.slice(0, i))) return true;
-			return false;
-		};
-		return left().filter(([path]) => !inside(path));
+	/** Whether a folder is inside another left-alone one: each is tested by its parents, so no list or sort of every path is needed. */
+	const inside = (path) => {
+		for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (isLeft(path.slice(0, i))) return true;
+		return false;
 	};
 	return {
 		seen(item, verdict) {
@@ -184,8 +176,6 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 			// With no size known for any left-alone folder there is nothing to add, so no nesting is worked out.
 			let anyBytes = sizes.size > 0;
 			for (const e of store.values()) if (Number.isFinite(e.bytes)) anyBytes = true;
-			const tops = new Set(anyBytes ? outer().map(([path]) => path) : []);
-			const anySize = tops.size > 0;
 			for (const [path, e] of store) {
 				const key = `${e.agent}\0${e.session}\0${e.rule}`;
 				let row = byKey.get(key);
@@ -193,7 +183,7 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 				if (e.alive) row.alive++;
 				// A clearable folder counts only a size already measured; a folder left alone takes the store's, else the sizing job's,
 				// and one inside another left-alone folder is sized with no bytes of its own (its outer folder holds them).
-				const n = e.state === "clearable" ? (Number.isFinite(e.bytes) ? e.bytes : undefined) : !anySize ? undefined : tops.has(path) ? sizeOf(path, e) : 0;
+				const n = e.state === "clearable" ? (Number.isFinite(e.bytes) ? e.bytes : undefined) : !anyBytes ? undefined : inside(path) ? 0 : sizeOf(path, e);
 				if (n !== undefined) {
 					row.bytes[e.state] += n;
 					row.sized[e.state]++;
@@ -207,8 +197,12 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 			}
 			return [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row);
 		},
-		leftPaths: () => left().map(([path]) => path),
-		unsized: () => outer().filter(([path, e]) => sizeOf(path, e) === undefined).map(([path]) => path),
+		isLeft,
+		unsized: () => {
+			const out = [];
+			for (const [path, e] of store) if (e.state !== "clearable" && sizeOf(path, e) === undefined && !inside(path)) out.push(path);
+			return out;
+		},
 	};
 }
 

@@ -136,11 +136,29 @@ pub struct Cache {
 impl Cache {
     /// The look keeps of the first line (`keeps`). An entry that is not whole is `None`, keeping its number's place.
     pub fn keeps(&self) -> Vec<Option<LookKeep>> {
+        self.keeps_named(None)
+    }
+
+    /// How many look keeps the first line holds.
+    pub fn keeps_len(&self) -> usize {
+        match self.head.iter().find(|(k, _)| k == "keeps") {
+            Some((_, Json::Arr(list))) => list.len(),
+            _ => 0,
+        }
+    }
+
+    /// As `keeps`, but only the entries whose number is in `named` are made: any other stays `None` in its place, so a
+    /// cache that holds many keeps holds only the ones its verdicts name.
+    pub fn keeps_named(&self, named: Option<&HashSet<u32>>) -> Vec<Option<LookKeep>> {
         let Some((_, Json::Arr(list))) = self.head.iter().find(|(k, _)| k == "keeps") else {
             return Vec::new();
         };
         list.iter()
-            .map(|k| {
+            .enumerate()
+            .map(|(n, k)| {
+                if named.is_some_and(|w| !w.contains(&(n as u32))) {
+                    return None;
+                }
                 Some(LookKeep {
                     look: k.get("look")?.as_str()?.to_string(),
                     rule: k.get("rule").and_then(Json::as_str).map(String::from),
@@ -150,6 +168,25 @@ impl Cache {
             })
             .collect()
     }
+}
+
+/// The numbers of the look keeps that the verdicts of `paths` name (a plain look keep or a held one), read a line at a
+/// time with nothing kept but the numbers.
+pub fn keeps_named_by(file: &Path, paths: &dyn Fn(&str) -> bool) -> HashSet<u32> {
+    let mut out = HashSet::new();
+    each_chunk(file, |chunk| {
+        for (path, hit) in chunk.iter() {
+            if !paths(path) {
+                continue;
+            }
+            match hit {
+                Hit::Look(n) => out.insert(*n),
+                Hit::Held(h) => out.insert(h.number),
+                Hit::Own(_) => false,
+            };
+        }
+    });
+    out
 }
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
@@ -553,6 +590,33 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_with_many_look_keeps_makes_only_the_keeps_its_verdicts_name() {
+        let dir = std::env::temp_dir().join(format!("sj-rs-named-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cache.json");
+        let keeps: Vec<String> = (0..400)
+            .map(|i| format!(r#"{{"look":"print-{i}","rule":null,"verdict":{{"keep":"in use"}}}}"#))
+            .collect();
+        let text = format!(
+            "{{\"format\":4,\"keeps\":[{}]}}\n{{\"/a\":{{\"one\":7,\"two\":[300,99,5],\"three\":9}}}}\n",
+            keeps.join(",")
+        );
+        fs::write(&file, text).unwrap();
+        let head = read_head(&file).unwrap();
+        assert_eq!(head.keeps_len(), 400);
+        let named = keeps_named_by(&file, &|p| p != "/a/three");
+        assert_eq!(named.len(), 2);
+        let made = head.keeps_named(Some(&named));
+        assert_eq!(made.len(), 400);
+        assert_eq!(made.iter().filter(|k| k.is_some()).count(), 2);
+        assert_eq!(made[7].as_ref().unwrap().look, "print-7");
+        assert_eq!(made[300].as_ref().unwrap().look, "print-300");
+        assert!(made[9].is_none());
+        assert_eq!(head.keeps().iter().filter(|k| k.is_some()).count(), 400);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn one_buffer_holds_each_line_in_turn_and_takes_the_line_break_off() {

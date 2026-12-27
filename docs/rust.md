@@ -142,6 +142,10 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 - An owner command gets the item's path as its last argument and 10 seconds. A failure keeps the item. `owners/command.rs` is the one file that starts a program.
 - Board files are read only, through the system `libsqlite3`, loaded with `dlopen`. No row is kept, only a hash of each id. The file is opened with a 64 KiB page cache and no memory map (`PRAGMAS` in `sys/sqlite.rs`), because the library's default cache is 2000 pages and a board file is read once. The hashes stay between looks with a stamp of each file (its size and change time, the change counter in its header, and the size and change time of its write-ahead log, `file_stamp` in `owners/board.rs`); a look that finds the same stamps reads no file, and a stamp that cannot be read reads the rows.
 
+### Look keeps of a large cache
+
+A walk that does not own `cache.json` reads the look keeps from its first line. When the first line holds more than 256 keeps (`MANY_KEEPS` in `run.rs`), the walk first reads the verdict lines once, keeping only the numbers its candidates' verdicts name, and makes only those keeps; the other places stay empty. A keep nobody names is never held.
+
 ### Full-miss question
 
 A question about a path that no transcript names reads every transcript, the costliest question of the headless reader. `Transcripts::limit_misses` allows one such look for a path in each `FULL_MISS_GAP_S` (one walk pass). A second question inside the gap answers "named", which keeps the item. A keep is the safe side.
@@ -189,6 +193,8 @@ The preview rewrites `rust-report.json` each turn. Its `own` and `programs` part
 ### How the Rust preview reaches each Mac
 
 `swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it. The preview has its own launchd job, lock (`rust.lock`) and log.
+
+Peak memory footprint of the plain-copy finder over 300 repositories and 600 plain folders: 2.62 MB, within the 5 MB bar.
 
 ## Cached against the real cache over all roots (2026-12-26)
 
