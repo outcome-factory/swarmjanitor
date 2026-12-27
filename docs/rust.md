@@ -200,7 +200,8 @@ The first line of the cache file is megabytes of the Node engine's own records o
 
 ### Files the Rust engine may write
 
-- Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
+- Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`), the kept list of the transcript history, `walk-big.list` (the counts of the roots past the walk's cap), `choice-rust.jsonl` (the verdicts on Node's saved facts) and what the commands write (the `metrics` switch, the `ended/<pid>` notices and the lifting of the `halt` file). `rust/tests/no_harm.rs` pins which source file may write.
+- Written through a temporary file and a rename: `spell.json`, `cache.json`, the transcript list and `walk-big.list`. Not so: the lock and the report, the command writes (plain writes) and `choice-rust.jsonl`, which is appended to and rolled to `choice-rust.old.jsonl` by a rename.
 - A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
 - The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
 - The cache is read and rewritten a line at a time, and is never held whole.
