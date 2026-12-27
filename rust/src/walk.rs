@@ -278,6 +278,8 @@ pub struct Walker {
     /// `apply_root` read it again only after `big_repeat`.
     big: Vec<(String, Instant, usize)>,
     big_repeat: Duration,
+    /// Where the counts of `big` are kept between two starts (`bigroots.rs`); none keeps them in memory only.
+    state: Option<PathBuf>,
 }
 
 impl Default for Walker {
@@ -287,6 +289,7 @@ impl Default for Walker {
             cap: TREE_CAP,
             big: Vec::new(),
             big_repeat: BIG_REPEAT,
+            state: None,
         }
     }
 }
@@ -315,6 +318,23 @@ impl Walker {
         }
     }
 
+    /// A walker that keeps the counts of its big roots in `file`: a count taken less than `big_repeat` ago, by this
+    /// start or an earlier one, is not taken again, so a restart does not read a big root whole.
+    pub fn with_state(file: PathBuf) -> Walker {
+        let mut w = Walker::default();
+        let now = epoch_s();
+        for (root, n, at) in crate::bigroots::load(&file) {
+            let age = Duration::from_secs(now.saturating_sub(at));
+            if age < w.big_repeat {
+                if let Some(counted) = Instant::now().checked_sub(age) {
+                    w.big.push((root, counted, n));
+                }
+            }
+        }
+        w.state = Some(file);
+        w
+    }
+
     /// A walker that counts a root past its cap again only after `every` (a test's short wait).
     pub fn with_big_repeat(every: Duration) -> Walker {
         Walker {
@@ -336,10 +356,21 @@ impl Walker {
     }
 
     fn note_big(&mut self, root: &str, pass: &Pass) {
+        let before = self.big.len();
         self.big.retain(|(r, _, _)| r != root);
+        let changed = pass.over || self.big.len() != before;
         if pass.over {
             self.big
                 .push((root.to_string(), Instant::now(), pass.folders));
+        }
+        if let Some(file) = self.state.as_ref().filter(|_| changed) {
+            let now = epoch_s();
+            let counts: Vec<_> = self
+                .big
+                .iter()
+                .map(|(r, at, n)| (r.clone(), *n, now.saturating_sub(at.elapsed().as_secs())))
+                .collect();
+            let _ = crate::bigroots::store(file, &counts);
         }
     }
 
@@ -549,11 +580,18 @@ fn copy_subtree(old: &Tree, fresh: &mut Tree, o: usize) {
     }
 }
 
+fn epoch_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// The most folders one tree keeps. A walk over a bigger tree lets the tree go and only counts the rest of its folders:
 /// the counts are all the loop reads from a pass, and 967,000 folders of names held about 12 MB, over the 5 MB bar.
 const TREE_CAP: usize = 32_768;
-/// How long a root past the cap goes uncounted by the loop (a day).
-const BIG_REPEAT: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a root past the cap goes uncounted by the loop (a week). The count is a figure of the `walk` line only, and
+/// one whole count of a million folders costs minutes of CPU, so it is taken rarely and kept across a restart.
+const BIG_REPEAT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Counts the folders under `path` (and `path` itself) with no tree: each one is named to the sink as changed.
 fn count_visit(path: &mut PathBuf, pacer: &mut Pacer, sink: &mut Sink) {
@@ -827,6 +865,36 @@ mod tests {
         quick.cap = 8;
         assert_eq!(quick.pass_root(&big, &mut pacer, &mut |_| ()).folders, 32);
         assert_eq!(quick.pass_root(&big, &mut pacer, &mut |_| ()).opened, 32);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_big_root_counted_before_a_restart_is_not_read_again() {
+        let base = std::env::temp_dir().join(format!("sj-bigstate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for i in 0..10 {
+            fs::create_dir_all(base.join(format!("big/d{i}/x/y"))).unwrap();
+        }
+        let big = base.join("big").to_str().unwrap().to_string();
+        let state = base.join(crate::bigroots::BIG_FILE);
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        let mut first = Walker::with_state(state.clone());
+        first.cap = 8;
+        let counted = first.pass_root(&big, &mut pacer, &mut |_| ());
+        assert!(counted.over && counted.opened == 31);
+        // A new start reads the count from the file and opens no folder of the root.
+        let mut second = Walker::with_state(state.clone());
+        second.cap = 8;
+        let held = second.pass_root(&big, &mut pacer, &mut |_| ());
+        assert_eq!((held.folders, held.opened, held.over), (31, 0, true));
+        // A count older than the wait is read again.
+        let old = vec![(big.clone(), 31, epoch_s() - BIG_REPEAT.as_secs() - 5)];
+        crate::bigroots::store(&state, &old).unwrap();
+        let mut third = Walker::with_state(state);
+        third.cap = 8;
+        assert_eq!(third.pass_root(&big, &mut pacer, &mut |_| ()).opened, 31);
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -159,6 +159,17 @@ pub fn look_print_rules(
 /// `os.uptime()` (whole seconds since `kern.boottime`). `boot_secs` is the machine's start; `None` leaves the boot
 /// minute at 0, which no Node print equals, so Node's keeps are then asked again, never trusted.
 pub fn node_equal_print(entries: &[RuleEntry], now_ms: i64, boot_secs: Option<i64>) -> String {
+    look_print(
+        true,
+        true,
+        Some(&node_equal_rules_json(entries, now_ms, boot_secs)),
+        false,
+    )
+}
+
+/// The rules part of `node_equal_print`: the registered rules and the boot minute, as Node writes them. A walk that
+/// does not own the cache gives this text to the slow pass, so a look keep the Node engine wrote is answered.
+pub fn node_equal_rules_json(entries: &[RuleEntry], now_ms: i64, boot_secs: Option<i64>) -> String {
     let minute = boot_secs.map_or(0, |b| boot_minute(now_ms, (now_ms / 1000 - b) as f64));
-    look_print_rules(true, true, entries, minute, false)
+    rules_json(entries, minute)
 }
