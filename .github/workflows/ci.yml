@@ -78,7 +78,8 @@ jobs:
       # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB (docs/rust.md) on a loop that takes its look.
       - run: cargo build --release --locked
         working-directory: rust
-      - run: cargo test --locked
+      # `--nocapture` keeps the line `planted-pass <rule>` that rust/tests/planted.rs prints for each rule that passes.
+      - run: cargo test --locked -- --nocapture
         working-directory: rust
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: rust
