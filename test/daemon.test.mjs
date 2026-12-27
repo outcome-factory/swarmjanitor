@@ -649,7 +649,7 @@ test("canary-new-code: an engine on a commit not yet self-tested runs the canary
 	try {
 		const lines = await run("c0ffee1", (l) => l.some((o) => o.canary));
 		assert.equal(lines.find((o) => o.start).commit, "c0ffee1");
-		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [], cleared: "old code Canary lost: in-use." });
+		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [], cleared: "old code Canary lost: in-use.", by: "self-test on new code" });
 		assert.equal(isHalted(dir), false);
 		// The same commit again: tested already, so nothing is planted inside the hour.
 		const again = await run("c0ffee1", (l) => l.some((o) => o.loop === "fast"));
