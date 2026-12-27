@@ -70,7 +70,7 @@
  */
 
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, totalmem, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -122,7 +122,14 @@ import { setFactsSink } from "./judge.mjs";
  */
 export async function backstopRoots(home = homedir()) {
 	const code = (await codeFolders(home)).filter((d) => !existsSync(join(d, ".git")));
-	return [tmpdir(), platform.scratchRoot(), ...code];
+	const real = (d) => {
+		try {
+			return realpathSync(d);
+		} catch {
+			return d;
+		}
+	};
+	return [...new Set([tmpdir(), platform.scratchRoot(), ...code].map(real))];
 }
 
 /** The folder rules as a look keep reads them: each one's name, switch, owner, judge kind and marks. */
@@ -217,8 +224,32 @@ function writeVerdict(dir, verdict) {
 	renameSync(tmp, verdictFile(dir));
 }
 
-/** Takes the engine's lock for `pid`: true when taken, false when a live process holds it. */
-export function takeLock(dir, pid = process.pid, alive = isAlive) {
+/** The start time of process `pid` in ms, or null when it cannot be read. */
+function startOf(pid) {
+	try {
+		const t = Date.parse(execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).trim());
+		return Number.isFinite(t) ? t : null;
+	} catch {
+		return null;
+	}
+}
+
+/** A process of another user (kill gives EPERM) is never our engine. */
+function ownProcess(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return e.code !== "EPERM";
+	}
+}
+
+/**
+ * Takes the engine's lock for `pid`: true when taken, false when a live engine holds it. A holder that is not ours (EPERM)
+ * or that started after the lock file was written (a pid reused after a reboot) is stale, and its lock is taken.
+ * The lock file's modification time is the recorded start time, so its format stays a bare pid.
+ */
+export function takeLock(dir, pid = process.pid, alive = isAlive, { start = alive === isAlive ? startOf : () => null, own = alive === isAlive ? ownProcess : () => true } = {}) {
 	mkdirSync(dir, { recursive: true });
 	const file = lockFile(dir);
 	for (let i = 0; i < 2; i++) {
@@ -230,11 +261,21 @@ export function takeLock(dir, pid = process.pid, alive = isAlive) {
 		}
 		const holder = readPid(file);
 		if (holder === pid) return true;
-		if (holder && alive(holder)) return false;
+		if (holder && alive(holder) && own(holder) && !reused(file, start(holder))) return false;
 		rmSync(file, { force: true });
 	}
 	return false;
 }
+
+const SLACK_MS = 5000;
+/** True when the process started after the lock file was last written: the pid belongs to another process now. */
+const reused = (file, began) => {
+	try {
+		return began !== null && began > statSync(file).mtimeMs + SLACK_MS;
+	} catch {
+		return false;
+	}
+};
 
 /** True while the lock still names `pid`. */
 export const holdsLock = (dir, pid = process.pid) => readPid(lockFile(dir)) === pid;
