@@ -6,8 +6,9 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{self, parse, Json};
+use crate::replace::{replace, replace_private};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
 
@@ -491,9 +492,7 @@ pub fn rewrite_cache(
     if !is_format {
         return Ok(None);
     }
-    let tmp = to.with_file_name(format!("cache.json.tmp-{}", std::process::id()));
-    let done = (|| {
-        let mut out = std::io::BufWriter::new(File::create(&tmp)?);
+    replace(to, |out| {
         out.write_all(first.as_bytes())?;
         let (mut kept, mut n) = (0, 0);
         let mut part: Vec<(String, Json)> = Vec::new();
@@ -531,22 +530,13 @@ pub fn rewrite_cache(
         if !part.is_empty() {
             write!(out, "\n{}", Json::Obj(part).render())?;
         }
-        out.flush()?;
-        Ok(kept)
-    })();
-    match done {
-        Ok(kept) => fs::rename(&tmp, to).map(|_| Some(kept)),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+        Ok(Some(kept))
+    })
 }
 
 /// Writes the cache the way Node does: the first line (`format` first, then `head`), then one line for each
 /// `CHUNK` verdicts, into a temporary file beside `file` and then a rename. A failed write leaves the old file.
 pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
-    let tmp = file.with_file_name(format!("cache.json.tmp-{}", std::process::id()));
     let mut first = vec![("format".to_string(), Json::Num(FORMAT))];
     first.extend(cache.head.iter().filter(|(k, _)| k != "format").cloned());
     let mut by_dir: BTreeMap<&str, BTreeMap<&str, Json>> = BTreeMap::new();
@@ -554,12 +544,7 @@ pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
         let (dir, name) = split(path);
         by_dir.entry(dir).or_default().insert(name, json_of(hit));
     }
-    (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
+    replace(file, |f| {
         f.write_all(Json::Obj(first).render().as_bytes())?;
         let mut part: Vec<(String, Json)> = Vec::new();
         let mut n = 0;
@@ -582,9 +567,8 @@ pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
         if !part.is_empty() {
             f.write_all(format!("\n{}", Json::Obj(part).render()).as_bytes())?;
         }
-        f.flush()?;
-        fs::rename(&tmp, file)
-    })()
+        Ok(())
+    })
 }
 
 /// What `rewrite_keeping` did.
@@ -618,34 +602,20 @@ pub fn rewrite_keeping_with(
     let mut from = open_after_head(file)?;
     // The first line is copied as it is, from the start of the same open file, and never held whole.
     from.rewind().ok()?;
-    let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, from, &keep, added);
-    match done {
-        Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
-        _ => {
-            let _ = fs::remove_file(&tmp);
-            None
-        }
-    }
+    replace_private(file, |out| {
+        write_kept(out, from, &keep, added)
+            .ok_or_else(|| std::io::Error::other("the rewrite failed"))
+    })
+    .ok()
 }
 
 fn write_kept(
-    tmp: &Path,
+    out: &mut BufWriter<File>,
     mut from: BufReader<File>,
     keep: &dyn Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut out = BufWriter::new(
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(tmp)
-            .ok()?,
-    );
-    copy_head(&mut from, &mut out)?;
+    copy_head(&mut from, out)?;
     from.skip_until(b'\n').ok()?;
     let mut lines = LineBuf::new(from);
     let mut line = Line::default();
@@ -669,7 +639,7 @@ fn write_kept(
             }
             line.add(dir, name, &v.render());
             kept += 1;
-            failed = line.full() && line.flush(&mut out).is_none();
+            failed = line.full() && line.flush(out).is_none();
         })?;
         if failed {
             return None;
@@ -680,11 +650,10 @@ fn write_kept(
         line.add(dir, name, &json_of(hit).render());
         kept += 1;
         if line.full() {
-            line.flush(&mut out)?;
+            line.flush(out)?;
         }
     }
-    line.flush(&mut out)?;
-    out.flush().ok()?;
+    line.flush(out)?;
     Some(Rewrite { kept, dropped })
 }
 
@@ -735,6 +704,7 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn a_cache_with_many_look_keeps_makes_only_the_keeps_its_verdicts_name() {

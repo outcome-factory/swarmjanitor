@@ -3,7 +3,9 @@
 //! that `tests/no_harm.rs` lets name a write, a rename or a remove, and it holds no other path: the name is the
 //! constant below, never an argument.
 
+use crate::replace::replace;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 /// The file an open spell is kept in.
@@ -11,9 +13,7 @@ pub const SPELL_FILE: &str = "spell.json";
 
 /// Keeps `text` as `spell.json`, written to a temporary name and renamed over it, so a reader never sees half a file.
 pub fn save(dir: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{SPELL_FILE}.{}.tmp", std::process::id()));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, dir.join(SPELL_FILE))
+    replace(&dir.join(SPELL_FILE), |w| w.write_all(text.as_bytes()))
 }
 
 /// Reads `spell.json` and removes it, so a spell is carried once. `None` when there is none.

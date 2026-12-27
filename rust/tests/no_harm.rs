@@ -10,12 +10,12 @@ use std::process::Command;
 
 /// The one source file that may write, rename and remove: it keeps `spell.json` (docs/rust.md).
 const SPELL_SOURCE: &str = "spellfile.rs";
-/// The one other file that writes: it rewrites the Node engine's `cache.json` through a temporary file and a rename.
+/// The file that rewrites the Node engine's `cache.json`: it writes through `replace.rs` and names none of the words.
 const CACHE_SOURCE: &str = "cachefile.rs";
-/// What that file may name that every other file may not (it removes only its own temporary file).
-const CACHE_ALLOWED: &[&str] = &["File::create", "fs::rename", "fs::remove", "remove_file"];
-/// What that file may name that every other file may not.
-const SPELL_ALLOWED: &[&str] = &["fs::write", "fs::rename", "fs::remove", "remove_file"];
+/// What that file may name that every other file may not: nothing.
+const CACHE_ALLOWED: &[&str] = &[];
+/// What the spell file may name that every other file may not: it only removes the spell it takes.
+const SPELL_ALLOWED: &[&str] = &["fs::remove", "remove_file"];
 
 /// The files that act, each with its own check (`only_the_act_files_act_and_only_as_far_as_they_may`).
 const ACT_FILES: &[&str] = &["act.rs", "engineswitch.rs"];
@@ -58,6 +58,8 @@ const WRITING: &[&str] = &[
     "fs::remove",
     "remove_file",
 ];
+/// The one file that writes a state file by a temporary file and a rename, and removes that temporary file on a fault.
+const REPLACE_WRITER: &str = "replace.rs";
 const CACHE_WRITER: &str = "cachefile.rs";
 /// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
 const LIST_WRITER: &str = "transcripts.rs";
@@ -74,7 +76,8 @@ fn forbidden_in(text: &str) -> Option<&'static str> {
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
     let writer = file.file_name().is_some_and(|n| {
-        n == CACHE_WRITER
+        n == REPLACE_WRITER
+            || n == CACHE_WRITER
             || n == LIST_WRITER
             || n == CLI_WRITER
             || n == BIG_WRITER
@@ -253,9 +256,9 @@ fn the_cache_file_module_names_only_its_rename_and_its_own_temporary_file() {
     for w in FORBIDDEN.iter().filter(|w| !CACHE_ALLOWED.contains(w)) {
         assert!(!text.contains(w), "{CACHE_SOURCE} names {w}");
     }
-    // It removes only the temporary file it made, never a path it was given.
-    assert_eq!(text.matches("remove_file").count(), 2);
-    assert_eq!(text.matches("remove_file(&tmp)").count(), 2);
+    // It removes nothing and renames nothing: every write goes through `replace`.
+    assert_eq!(text.matches("remove_file").count(), 0);
+    assert_eq!(text.matches("fs::rename").count(), 0);
     // No other file calls the rewrite but the loop.
     for name in ["main.rs", "walk.rs", "slow.rs", "cache.rs", "judge.rs"] {
         let other = fs::read_to_string(src.join(name)).unwrap();
@@ -460,12 +463,10 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     let src =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cachefile.rs")).unwrap();
     let code = src.split("#[cfg(test)]").next().unwrap();
-    // Every path it opens or renames to is the cache file or its temporary copy.
-    assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
+    // Every path it writes goes through `replace`, to the cache file it was given.
+    assert!(code.contains("replace(file,") && code.contains("replace_private(file,"));
     assert!(!code.contains("status.json") && !code.contains("hot.json"));
-    // The only removal is of that temporary copy.
-    assert_eq!(code.matches("remove_file").count(), 2);
-    assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
+    assert_eq!(code.matches("remove_file").count(), 0);
 }
 
 /// The shipped part of a source file of `src/`.
@@ -509,7 +510,7 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
         );
     }
     let switch = shipped("engineswitch.rs");
-    // The setting file is written through a temporary file and a rename; the only removals are the lease and that temporary file.
+    // The setting file is written through `replace`; the only removals are the lease and the setting file itself.
     for w in [
         "SIGKILL",
         "SIGTERM",
@@ -521,9 +522,9 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
     ] {
         assert!(!switch.contains(w), "engineswitch.rs names {w}");
     }
-    assert!(switch.contains("fs::rename(&tmp, &file)"));
-    assert_eq!(switch.matches("remove_file").count(), 3);
-    assert_eq!(switch.matches("remove_file(&tmp)").count(), 1);
+    assert!(switch.contains("replace::replace(&file,"));
+    assert!(!switch.contains("fs::rename"));
+    assert_eq!(switch.matches("remove_file").count(), 2);
     assert_eq!(switch.matches("remove_file(&file)").count(), 1);
     assert_eq!(
         switch.matches("remove_file(dir.join(LEASE_FILE))").count(),
@@ -550,4 +551,27 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
             assert!(allowed || !text.contains(w), "{name} names {w}");
         }
     }
+}
+
+#[test]
+fn a_state_file_is_renamed_over_only_in_the_one_replace_function() {
+    // `choice.rs` rolls its own output file by a rename and writes no temporary file; no other file renames.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    for f in files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let code = shipped_path(&f);
+        let renames = code.matches("fs::rename").count();
+        match name.as_str() {
+            "replace.rs" => assert_eq!(renames, 1, "replace.rs renames once"),
+            "choice.rs" => assert_eq!(renames, 1, "choice.rs rolls its file once"),
+            _ => assert_eq!(renames, 0, "{name} renames a file"),
+        }
+    }
+}
+
+fn shipped_path(file: &Path) -> String {
+    let text = fs::read_to_string(file).unwrap();
+    text.split("#[cfg(test)]").next().unwrap().to_string()
 }

@@ -1207,22 +1207,12 @@ impl Transcripts {
         }
         // The list is this engine's own cache. It is written to a file of its own and renamed over the list, never
         // into the list itself: the list is mapped, and a mapped file that is cut short ends the process.
-        let temp = format!("{store}.new");
-        let written = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temp)
-            .ok()
-            .and_then(|f| {
-                let mut out = BufWriter::new(f);
-                self.write_list(&mut out, now)?;
-                out.flush().ok()
-            })
-            .is_some()
-            && fs::rename(&temp, &store).is_ok();
+        let written = crate::replace::replace(Path::new(&store), |out| {
+            self.write_list(out, now)
+                .ok_or_else(|| std::io::Error::other("the list is not written"))
+        })
+        .is_ok();
         if !written {
-            let _ = fs::remove_file(&temp);
             self.kept.unspill();
             return;
         }

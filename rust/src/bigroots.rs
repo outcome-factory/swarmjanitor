@@ -37,9 +37,7 @@ pub fn store(file: &Path, counts: &[Count]) -> std::io::Result<()> {
         }
         text.push_str(&format!("{root}\t{n}\t{at}\n"));
     }
-    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, file)
+    crate::replace::replace(file, |w| std::io::Write::write_all(w, text.as_bytes()))
 }
 
 #[cfg(test)]
