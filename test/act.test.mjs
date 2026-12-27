@@ -5,7 +5,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -449,4 +449,41 @@ test("clone-folder: a folder of cloned files counts the rise in free disk, never
 	assert.equal(acts[0].freedBytes, 3);
 	assert.equal(acts[0].listedBytes, 50);
 	rmSync(root, { recursive: true, force: true });
+});
+
+// ── git's worktree list after a removal ─────────────────────────────────────
+
+/** A repository with `n` linked worktrees; gives its folder and theirs. */
+function repoWithWorktrees(n) {
+	const repo = scratch("prune-repo");
+	git(repo, "init", "-q", "-b", "main");
+	writeFileSync(join(repo, "a.txt"), "a");
+	git(repo, "add", "a.txt");
+	git(repo, "commit", "-q", "-m", "first");
+	const trees = [];
+	for (let i = 0; i < n; i++) {
+		const tree = join(scratch("prune-tree"), "wt");
+		git(repo, "worktree", "add", "-q", "-b", `side-${i}`, tree);
+		trees.push(tree);
+	}
+	return { repo, trees };
+}
+const listed = (repo) => git(repo, "worktree", "list", "--porcelain");
+
+test("act: after a linked worktree is removed, git no longer lists it and can use its branch", async () => {
+	const { repo, trees } = repoWithWorktrees(1);
+	assert.match(listed(repo), /side-0/);
+	const r = await removeFolder({ path: trees[0], check: () => null }, folderPrint(trees[0]), { remove: async (p) => rmSync(p, { recursive: true, force: true }) });
+	assert.equal(r.removed, true);
+	assert.doesNotMatch(listed(repo), /side-0/);
+	git(repo, "worktree", "add", "-q", join(scratch("prune-again"), "wt"), "side-0");
+});
+
+test("act: a batch of worktree removals prunes each repository once", async () => {
+	const { repo, trees } = repoWithWorktrees(2);
+	const calls = [];
+	const acts = realAct({ report: { act() {} }, remove: async () => {}, removeMany: async (paths) => (paths.forEach((p) => rmSync(p, { recursive: true, force: true })), []), prune: async (r) => void calls.push(r) });
+	await acts.many(trees.map((path) => ({ path, check: () => null, judged: folderPrint(path) })));
+	assert.deepEqual(calls.map((c) => realpathSync(c)), [realpathSync(repo)]);
+	assert.equal(existsSync(trees[0]), false);
 });

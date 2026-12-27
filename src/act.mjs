@@ -16,9 +16,10 @@
  * many folder removals as one act, one rm for each 200 folders and their act lines written together.
  */
 
-import { lstatSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
 import { makerOf } from "./makers.mjs";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -92,11 +93,33 @@ export function folderPrint(path) {
  * the folder (the verdict's `bytes`), else what `size(path)` lists, asked only for a folder about to go; with neither
  * it is undefined.
  */
-export async function removeFolder(item, judged, { remove = platform.removeTree, size = null } = {}) {
+export async function removeFolder(item, judged, { remove = platform.removeTree, size = null, prune = pruneWorktrees } = {}) {
 	const ready = await mayRemove(item, judged, { size });
 	if (!ready.go) return ready.result;
+	// Read before the delete: the `.git` file that names the repository goes with the folder.
+	const repo = repoOfWorktree(item.path);
 	await remove(item.path);
+	if (repo) await prune(repo);
 	return ready.result;
+}
+
+/** The repository a linked worktree at `path` belongs to (its `.git` file names its folder, whose `commondir` names the shared one); null for anything else. */
+export function repoOfWorktree(path) {
+	try {
+		if (!lstatSync(join(path, ".git")).isFile()) return null;
+		const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(path, ".git"), "utf8"))?.[1]?.trim();
+		if (!gitdir) return null;
+		const own = isAbsolute(gitdir) ? gitdir : resolve(path, gitdir);
+		const common = resolve(own, readFileSync(join(own, "commondir"), "utf8").trim());
+		return basename(common) === ".git" ? dirname(common) : common;
+	} catch {
+		return null;
+	}
+}
+
+/** Tells git to forget the worktrees whose folder is gone (`git worktree prune`: it deletes nothing else). A failure is left: the next removal tries again. */
+function pruneWorktrees(repo) {
+	return new Promise((done) => execFile("git", ["-C", repo, "worktree", "prune"], { timeout: 30_000 }, () => done()));
 }
 
 /** True when the folder is on another disk than its parent, or either cannot be read: it is not removed then. */
@@ -156,7 +179,7 @@ async function mayRemove(item, judged, { size = null } = {}) {
  * more just before. One `removeMany` could not delete is deleted alone by `remove`. Gives one result for each, in
  * order: removeFolder's, or `{ error }` when its delete failed.
  */
-async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null } = {}) {
+async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null, prune = pruneWorktrees } = {}) {
 	const ready = [];
 	for (const { item, judged } of entries) ready.push(await mayRemove(item, judged, { size }));
 	const going = [];
@@ -165,6 +188,7 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 		if (folderPrint(entries[i].item.path) === r.before) going.push(entries[i].item.path);
 		else ready[i] = { go: false, result: { removed: false, ...(existsNow(entries[i].item.path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
 	});
+	const repos = new Set(going.map(repoOfWorktree).filter(Boolean));
 	const left = new Set(going.length ? await removeMany(going) : []);
 	const out = [];
 	for (const [i, r] of ready.entries()) {
@@ -178,6 +202,8 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 		}
 		out.push(r.result);
 	}
+	// Once for each repository, after the whole batch: git then lists none of the folders that went.
+	for (const repo of repos) await prune(repo);
 	return out;
 }
 
