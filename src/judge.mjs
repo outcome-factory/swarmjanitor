@@ -111,8 +111,6 @@ function uvEntryFree({ path, look, links, now }) {
 	return now - lstatSync(path).mtimeMs < UV_ENTRY_IDLE_MS ? "changed in the last day" : null;
 }
 
-// A process whose open files could not be read may be inside.
-const unreadableInside = (path, open) => (open.unreadableMayBeIn?.(path) ? "a process that could not be read may be inside" : null);
 
 /** True when a folder holds a `<pid>-*` child of a running process. */
 const holdsLiveChild = (path, alive) =>
@@ -373,7 +371,7 @@ const noInstallRuns = ({ path, cwds, open }) => (dirHasLiveCwd(cwds, path) !== f
 
 const openKnown = ({ open }) => (Array.isArray(open) ? null : OPEN_FILES_FAILED);
 const noPlaywrightNeeds = ({ name, needed }) => (needed.has(name) ? "needed by an installed playwright" : null);
-const buildNotInUse = ({ path, open }) => (holdsAny(open, path) ? "in use" : unreadableInside(path, open));
+const buildNotInUse = ({ path, open }) => (holdsAny(open, path) ? "in use" : null);
 
 // ── owners ──────────────────────────────────────────────────────────────────
 
@@ -433,7 +431,26 @@ async function sessionOver(it) {
 const PROTECTED_BRANCHES = ["main", "master"];
 export const protectedBranches = (defaultBranch) => new Set([...PROTECTED_BRANCHES, defaultBranch].filter(Boolean));
 
-const gitAllows = ({ rec }) => (rec.locked ? "locked" : rec.prunable ? "registration only" : null);
+/** Git's own word on the worktree now: the finder's record of lock, detached and registration may be old. */
+async function gitAllows(it) {
+	const { rec, path, repo, execImpl } = it;
+	let now = rec;
+	try {
+		const trees = parseWorktreePorcelain(await git(["-C", repo.realRepo, "worktree", "list", "--porcelain"], guardedGit(execImpl)));
+		const real = (p) => {
+			try {
+				return realpathSync(p);
+			} catch {
+				return resolve(p);
+			}
+		};
+		now = trees.find((t) => t.path === path) ?? trees.find((t) => real(t.path) === real(path)) ?? { ...rec, prunable: true };
+	} catch {
+		return "git could not say whether it is locked";
+	}
+	it.rec = now;
+	return now.locked ? "locked" : now.prunable ? "registration only" : null;
+}
 const copyNotInUse = ({ path, look }) => inUse(path, look);
 const notDefaultBranch = ({ rec, repo }) => (!rec.detached && repo.protectedBranches.has(rec.branch) ? "default branch" : null);
 
@@ -569,7 +586,7 @@ function testFolderDone({ path, pid, alive, open }) {
 	if (!Array.isArray(open)) return OPEN_FILES_FAILED;
 	if (alive(pid)) return `process ${pid} is running`;
 	if (holdsAny(open, path)) return "a process has a file open inside";
-	return unreadableInside(path, open);
+	return null;
 }
 
 // ── scratch ─────────────────────────────────────────────────────────────────
@@ -904,14 +921,15 @@ function blobHash(path, size, algo) {
 
 /**
  * The git tree id (`algo` sha1 or sha256) of the folder `dir` as git would
- * store it, with the cache folders git ignores left out and empty folders
+ * store it, with the entries `skip(path relative to dir)` names left out (by default the cache names) and empty folders
  * dropped; null for an empty folder. Throws on a file git cannot store (a
  * socket, a pipe). No link is followed: a link is stored as its target, as git does.
  */
-export function folderTreeId(dir, algo = "sha1") {
+export function folderTreeId(dir, algo = "sha1", skip = (rel) => CACHE_SEGMENTS.has(basename(rel)), rel = "") {
 	const entries = [];
 	for (const ent of readdirSync(dir, { withFileTypes: true })) {
-		if (CACHE_SEGMENTS.has(ent.name)) continue;
+		const at = rel ? `${rel}/${ent.name}` : ent.name;
+		if (skip(at)) continue;
 		const p = join(dir, ent.name);
 		const st = lstatSync(p);
 		let mode;
@@ -920,7 +938,7 @@ export function folderTreeId(dir, algo = "sha1") {
 			const target = Buffer.from(readlinkSync(p));
 			[mode, id] = ["120000", createHash(algo).update(`blob ${target.length}\0`).update(target).digest()];
 		} else if (st.isDirectory()) {
-			const sub = folderTreeId(p, algo);
+			const sub = folderTreeId(p, algo, skip, at);
 			if (!sub) continue;
 			[mode, id] = ["40000", Buffer.from(sub, "hex")];
 		} else if (st.isFile()) [mode, id] = [st.mode & 0o100 ? "100755" : "100644", blobHash(p, st.size, algo)];
@@ -989,6 +1007,26 @@ export function commitOfTree(repoPath, tree, { cmd = "git", timeoutMs = 60_000 }
 	});
 }
 
+/** The relative paths under `dir` that bear a cache name and that the repository's own ignore rules ignore; none when git cannot say. */
+async function ignoredCaches(dir, repoPath, run) {
+	const names = [];
+	const walk = (d, rel) => {
+		for (const ent of readdirSync(d, { withFileTypes: true })) {
+			if (!ent.isDirectory()) continue;
+			const at = rel ? `${rel}/${ent.name}` : ent.name;
+			if (CACHE_SEGMENTS.has(ent.name)) names.push(at);
+			else walk(join(d, ent.name), at);
+		}
+	};
+	walk(dir, "");
+	const ignored = new Set();
+	for (let i = 0; i < names.length; i += 200) {
+		const out = await git(["-C", repoPath, "check-ignore", "--no-index", "--", ...names.slice(i, i + 200).map((n) => `${n}/`)], run).catch(() => "");
+		for (const n of out.split("\n")) if (n) ignored.add(n.replace(/\/$/, ""));
+	}
+	return ignored;
+}
+
 /**
  * The copy's files, all of them, are the tree of one commit the known
  * repository has from its remote, and that remote still exists and holds it.
@@ -997,7 +1035,8 @@ async function matchesPushedCommit(it) {
 	const { path, repo, execImpl } = it;
 	const run = guardedGit(execImpl);
 	const algo = (await git(["-C", repo.realRepo, "rev-parse", "--show-object-format"], run).catch(() => "sha1")) || "sha1";
-	const tree = folderTreeId(path, algo);
+	const ignored = await ignoredCaches(path, repo.realRepo, run);
+	const tree = folderTreeId(path, algo, (rel) => ignored.has(rel));
 	if (!tree) return "an empty folder";
 	const commit = await commitOfTree(repo.realRepo, tree);
 	if (!commit) return UNMATCHED_COPY;
@@ -1121,10 +1160,10 @@ function questions(kind, { rule, marks }) {
 			liftsAfter(it, at);
 			return BACKSTOP_KEEP;
 		}),
-		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path) ?? unreadableInside(it.path, it.look.openPaths ?? {})) : null)),
+		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path)) : null)),
 		ask(4, "unsaved work", (it) => (folder ? workSaved(it) : null)),
 		ask(5, "protected", (it) => {
-			const list = it.look.protected ?? [];
+			const list = it.look.protected ?? ruleView()?.protected ?? DEFAULT_PROTECTED;
 			if (!Array.isArray(list)) return "the protected list cannot be read";
 			const hit = list.find((e) => protects(e, it, folder));
 			return hit ? `it is protected (${hit})` : null;
@@ -1299,16 +1338,16 @@ const KINDS = {
 	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
-	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), usedLately],
-	uvEntry: [spaceIsLow, plainDir, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), uvEntryFree],
+	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, usedLately],
+	uvEntry: [spaceIsLow, plainDir, notInUse, uvEntryFree],
 	moduleCache: [moduleListsKnown, noRepoLinks, noLockfileNeeds, noInstallRuns],
 	playwright: [openKnown, noPlaywrightNeeds, buildNotInUse],
 	rebuildable: [rebuildable],
 	testFolder: [testFolderDone],
 	worktree: [sessionsReadable, isLinked, gitAllows, sessionOver, notDefaultBranch, copyNotInUse, nothingOnlyHere, cachedKeep, unownedIdle, cleanCopy, worktreeGoes],
-	scratch: [plainDir, sessionsReadable, sessionOver, scratchWalk, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), checkoutsSaved, scratchGoes],
+	scratch: [plainDir, sessionsReadable, sessionOver, scratchWalk, notInUse, checkoutsSaved, scratchGoes],
 	temp: [notAnAppName, entryAge, looseAndFree, checkoutsSaved, stillLooseAfterGit],
-	plainCopy: [plainDir, noGitLink, sessionsReadable, sessionOver, copyNotInUse, ({ path, look }) => unreadableInside(path, look.openPaths), plainIdle, noNestedOrLinkOut, matchesPushedCommit, plainCopyGoes],
+	plainCopy: [plainDir, noGitLink, sessionsReadable, sessionOver, copyNotInUse, plainIdle, noNestedOrLinkOut, matchesPushedCommit, plainCopyGoes],
 };
 
 /** The kinds the judge holds itself: a rule file may not take one of these names. */

@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::protected::{self, Entry};
 use crate::shapes::PORTED;
 use crate::types::{GitAnswer, OwnerAnswer, Process, Verdict};
@@ -63,7 +63,7 @@ pub struct Rule {
 pub fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
-        let Some(Value::Obj(map)) = jsonv::parse(FACTS)
+        let Some(Json::Obj(map)) = json::parse(FACTS)
             .as_ref()
             .and_then(|f| f.get("rules").cloned())
         else {
@@ -74,38 +74,45 @@ pub fn rules() -> &'static [Rule] {
                 name: name.clone(),
                 about: v
                     .get("about")
-                    .and_then(Value::str)
+                    .and_then(Json::as_str)
                     .unwrap_or("")
                     .to_string(),
-                folder: v.get("subject").and_then(Value::str) == Some("folder"),
-                owner: match v.get("owner").and_then(Value::str) {
+                folder: v.get("subject").and_then(Json::as_str) == Some("folder"),
+                owner: match v.get("owner").and_then(Json::as_str) {
                     Some("none") => OwnerKind::NoOwner,
                     Some("parent") => OwnerKind::Parent,
                     _ => OwnerKind::Session,
                 },
-                act: v.get("act").and_then(Value::str).unwrap_or("").to_string(),
-                rebuildable: v.get("rebuildable").and_then(Value::bool).unwrap_or(false),
-                in_sessions: v.get("inSessions").and_then(Value::bool).unwrap_or(false),
+                act: v
+                    .get("act")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                rebuildable: v
+                    .get("rebuildable")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+                in_sessions: v.get("inSessions").and_then(Json::as_bool).unwrap_or(false),
                 grace_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("graceMinutes"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 idle_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("idleMinutes"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 quiet_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("quietMinutes"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 critical_seconds: v
                     .get("marks")
                     .and_then(|m| m.get("criticalSeconds"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 share_percent: v
                     .get("marks")
                     .and_then(|m| m.get("sharePercent"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
             })
             .collect()
     })
