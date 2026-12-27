@@ -51,11 +51,22 @@ fn temp_pair(rule: &str, tag: &str, listed: bool) {
     let l = look(vec![format!("{live}/f")], Vec::new());
     let judge = |n: &str, p: &str| {
         let walk = walk_entry(p, i64::MAX, uid, &[]);
-        judge_temp_entry(rule, &entry(n), &TempAge::Over, &walk, false, GitAnswer::NotARepo, &l)
+        judge_temp_entry(
+            rule,
+            &entry(n),
+            &TempAge::Over,
+            &walk,
+            false,
+            GitAnswer::NotARepo,
+            &l,
+        )
     };
     let (fin, kept) = (judge("run-done", &done), judge("run-live", &live));
     let _ = fs::remove_dir_all(&dir);
-    assert!(matches!(&fin, Verdict::Remove(w) if w.contains(rule)), "{fin:?}");
+    assert!(
+        matches!(&fin, Verdict::Remove(w) if w.contains(rule)),
+        "{fin:?}"
+    );
     assert!(kept.is_keep(), "{kept:?}");
     println!("planted-pass {rule}");
 }

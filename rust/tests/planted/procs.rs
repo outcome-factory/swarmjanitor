@@ -63,14 +63,20 @@ fn the_planted_run_of_an_ended_session_goes_and_the_run_of_a_live_one_is_kept() 
     l.marks = Some(marks);
     l.launchd_pids = Some(HashSet::new());
     let found = find("dead-test-runs", &procs, &ctx);
-    let fin = found.iter().find(|p| p.pid == 11).expect("finished run found");
+    let fin = found
+        .iter()
+        .find(|p| p.pid == 11)
+        .expect("finished run found");
     let verdict = judge_process("dead-test-runs", fin, &l);
     assert!(matches!(verdict, Verdict::Remove(_)), "{verdict:?}");
     match found.iter().find(|p| p.pid == 21) {
         None => {}
         Some(p) => assert!(judge_process("dead-test-runs", p, &l).is_keep()),
     }
-    assert!(found.iter().all(|p| p.pid != 21), "the live run is not found");
+    assert!(
+        found.iter().all(|p| p.pid != 21),
+        "the live run is not found"
+    );
     println!("planted-pass dead-test-runs");
 }
 
@@ -104,6 +110,9 @@ fn the_planted_idle_tool_server_goes_and_the_one_that_connected_is_kept() {
     let fin = found.iter().find(|p| p.pid == 12).expect("idle copy found");
     let verdict = judge_process("idle-tool-servers", fin, &l);
     assert!(matches!(verdict, Verdict::Remove(_)), "{verdict:?}");
-    assert!(found.iter().all(|p| p.pid != 11), "the connected copy is not found");
+    assert!(
+        found.iter().all(|p| p.pid != 11),
+        "the connected copy is not found"
+    );
     println!("planted-pass idle-tool-servers");
 }
