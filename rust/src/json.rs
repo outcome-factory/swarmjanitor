@@ -27,6 +27,13 @@ impl Json {
             _ => None,
         }
     }
+    /// The items of an array; empty for anything else.
+    pub fn arr(&self) -> &[Json] {
+        match self {
+            Json::Arr(a) => a,
+            _ => &[],
+        }
+    }
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Json::Num(n) if n.fract() == 0.0 && n.abs() < 9e15 => Some(*n as i64),
@@ -81,7 +88,7 @@ impl Json {
                     out.push_str(&format!("{n}"));
                 }
             }
-            Json::Str(s) => render_str(s, out),
+            Json::Str(s) => crate::log::json_string(s, out),
             Json::Arr(items) => {
                 out.push('[');
                 for (i, v) in items.iter().enumerate() {
@@ -98,7 +105,7 @@ impl Json {
                     if i > 0 {
                         out.push(',');
                     }
-                    render_str(k, out);
+                    crate::log::json_string(k, out);
                     out.push(':');
                     v.render_into(out);
                 }
@@ -106,22 +113,6 @@ impl Json {
             }
         }
     }
-}
-
-fn render_str(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 impl Json {

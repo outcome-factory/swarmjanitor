@@ -2,16 +2,16 @@
 //! the first keep wins. The safety rule comes first: a state that cannot be read (no process list, no session records,
 //! git that failed, a user that cannot be read) is a keep, never a guess. The judge only answers; it removes nothing.
 //!
-//! Ported: the process rules that go by shape (`shapes::PORTED`), the protected list and the never-reached folders.
+//! Ported: the process rules that go by shape (`shapes::ported`), the protected list and the never-reached folders.
 //! Not ported yet: the other process rules (they need the owner readers of OSS-5002) and the folder rules (they need
 //! the folder facts of OSS-5004); each of them keeps its item, saying so. See `NOT_PORTED`.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::protected::{self, Entry};
-use crate::shapes::PORTED;
+use crate::shapes::ported;
 use crate::types::{GitAnswer, OwnerAnswer, Process, Verdict};
 
 const FACTS: &str = include_str!("../../src/facts.json");
@@ -22,7 +22,7 @@ pub fn gate_folder(rule_name: &str, verdict: Verdict) -> Verdict {
     if !matches!(verdict, Verdict::Remove(_)) {
         return verdict;
     }
-    let ported = crate::foldrules::FOLDER_PORTED.contains(&rule_name);
+    let ported = crate::foldrules::folder_ported().contains(&rule_name);
     match rule(rule_name) {
         Some(r) if r.folder && !ported => Verdict::Keep(format!(
             "rule {rule_name} is not ported to Rust yet, so the folder stays"
@@ -63,7 +63,7 @@ pub struct Rule {
 pub fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
-        let Some(Value::Obj(map)) = jsonv::parse(FACTS)
+        let Some(Json::Obj(map)) = json::parse(FACTS)
             .as_ref()
             .and_then(|f| f.get("rules").cloned())
         else {
@@ -74,38 +74,45 @@ pub fn rules() -> &'static [Rule] {
                 name: name.clone(),
                 about: v
                     .get("about")
-                    .and_then(Value::str)
+                    .and_then(Json::as_str)
                     .unwrap_or("")
                     .to_string(),
-                folder: v.get("subject").and_then(Value::str) == Some("folder"),
-                owner: match v.get("owner").and_then(Value::str) {
+                folder: v.get("subject").and_then(Json::as_str) == Some("folder"),
+                owner: match v.get("owner").and_then(Json::as_str) {
                     Some("none") => OwnerKind::NoOwner,
                     Some("parent") => OwnerKind::Parent,
                     _ => OwnerKind::Session,
                 },
-                act: v.get("act").and_then(Value::str).unwrap_or("").to_string(),
-                rebuildable: v.get("rebuildable").and_then(Value::bool).unwrap_or(false),
-                in_sessions: v.get("inSessions").and_then(Value::bool).unwrap_or(false),
+                act: v
+                    .get("act")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                rebuildable: v
+                    .get("rebuildable")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+                in_sessions: v.get("inSessions").and_then(Json::as_bool).unwrap_or(false),
                 grace_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("graceMinutes"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 idle_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("idleMinutes"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 quiet_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("quietMinutes"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 critical_seconds: v
                     .get("marks")
                     .and_then(|m| m.get("criticalSeconds"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
                 share_percent: v
                     .get("marks")
                     .and_then(|m| m.get("sharePercent"))
-                    .and_then(Value::num),
+                    .and_then(Json::as_f64),
             })
             .collect()
     })
@@ -120,7 +127,7 @@ pub fn not_ported() -> Vec<&'static str> {
     rules()
         .iter()
         .map(|r| r.name.as_str())
-        .filter(|n| !PORTED.contains(n) && !crate::foldrules::FOLDER_PORTED.contains(n))
+        .filter(|n| !ported().contains(n) && !crate::foldrules::folder_ported().contains(n))
         .collect()
 }
 
@@ -232,7 +239,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     if look.off.contains(rule_name) {
         return Verdict::keep("its rule is off");
     }
-    if !PORTED.contains(&rule_name) {
+    if !ported().contains(&rule_name) {
         return Verdict::Keep(format!(
             "rule {rule_name} is not ported to Rust yet, so the item stays"
         ));

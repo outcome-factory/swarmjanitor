@@ -11,7 +11,7 @@
 //! No transcript text and no full path is kept: `name` is the last part of a folder path or the program's file name.
 //! The output file is rolled at `ROLL_BYTES` (the old one is replaced), so both files together stay under `2 * ROLL_BYTES`.
 
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 use crate::types::Verdict;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -38,22 +38,26 @@ pub struct Fact {
 }
 
 pub fn parse(line: &str) -> Option<Fact> {
-    let v = jsonv::parse(line)?;
-    let kind = v.get("kind")?.str()?;
+    let v = json::parse(line)?;
+    let kind = v.get("kind")?.as_str()?;
     if kind != "folder" && kind != "program" {
         return None;
     }
     Some(Fact {
-        id: v.get("id")?.str()?.to_string(),
+        id: v.get("id")?.as_str()?.to_string(),
         program: kind == "program",
-        name: v.get("name").and_then(Value::str).unwrap_or("").to_string(),
-        read: v.get("read").and_then(Value::bool).unwrap_or(false),
+        name: v
+            .get("name")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_string(),
+        read: v.get("read").and_then(Json::as_bool).unwrap_or(false),
         owner: v
             .get("owner")
-            .and_then(Value::str)
+            .and_then(Json::as_str)
             .unwrap_or("unknown")
             .to_string(),
-        stop: v.get("stop").and_then(Value::num).unwrap_or(0.0) as u8,
+        stop: v.get("stop").and_then(Json::as_f64).unwrap_or(0.0) as u8,
     })
 }
 
@@ -128,7 +132,23 @@ fn last_id(path: &Path) -> Option<String> {
         .lines()
         .rev()
         .find(|l| l.starts_with('{') && l.ends_with('}'))?;
-    jsonv::parse(line)?.get("id")?.str().map(str::to_string)
+    json::parse(line)?.get("id")?.as_str().map(str::to_string)
+}
+
+/// The pass's own clock, by wall time and not by turn count: due at the first call, then every `CHOICE_EVERY_S`.
+#[derive(Debug, Default)]
+pub struct Clock {
+    next_ms: Option<i64>,
+}
+
+impl Clock {
+    pub fn due(&mut self, now_ms: i64) -> bool {
+        if self.next_ms.is_some_and(|n| now_ms < n) {
+            return false;
+        }
+        self.next_ms = Some(now_ms + crate::consts::CHOICE_EVERY_S as i64 * 1000);
+        true
+    }
 }
 
 /// Judges the facts in `dir` that have no verdict yet and appends each verdict to `choice-rust.jsonl`. Gives how many.
@@ -179,6 +199,18 @@ mod tests {
             owner: owner.into(),
             stop,
         }
+    }
+
+    #[test]
+    fn the_clock_is_due_at_once_and_then_by_wall_time() {
+        let mut c = Clock::default();
+        let step = crate::consts::CHOICE_EVERY_S as i64 * 1000;
+        assert!(c.due(5_000));
+        assert!(!c.due(5_000 + step - 1));
+        assert!(c.due(5_000 + step));
+        // Turn counts do not matter: a late check after a long turn is due once, not many times.
+        assert!(c.due(5_000 + step * 10));
+        assert!(!c.due(5_000 + step * 10 + 1));
     }
 
     #[test]

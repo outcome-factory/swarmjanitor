@@ -14,12 +14,11 @@
  * No guard runs twice at once, and none waits inside a tick.
  */
 
-import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createFseventsd, restartCommand as helperRestart } from "./fseventsd.mjs";
 import { memoryReading, readTop } from "./memreader.mjs";
+import { runScript } from "./hooks.mjs";
 import { errorClass } from "./metrics.mjs";
 import { servicesGuard } from "./services.mjs";
 import { inPhase } from "./hourly.mjs";
@@ -44,47 +43,13 @@ export const GUARD_MARKS = {
 };
 
 /**
- * Starts a command without waiting. At timeoutMs the command and every process it started are ended (it leads its
- * own process group). onExit gets the exit code, or "timeout". False when it could not start. Copied from Virama.
- */
-function runCommand(argv, { timeoutMs = 60_000, outFile, onExit = () => {} } = {}) {
-	let out = "ignore";
-	try {
-		if (outFile) out = openSync(outFile, "w");
-		const child = spawn(argv[0], argv.slice(1), { stdio: ["ignore", out, out], detached: true });
-		let ended = false;
-		let told = false;
-		const t = setTimeout(() => {
-			ended = true;
-			try {
-				process.kill(-child.pid, "SIGKILL");
-			} catch {}
-		}, timeoutMs);
-		t.unref();
-		const done = (code) => {
-			clearTimeout(t);
-			if (!told) onExit(ended ? "timeout" : code);
-			told = true;
-		};
-		child.on("exit", (code, sig) => done(code ?? sig));
-		child.on("error", () => done("error"));
-		child.unref();
-		return true;
-	} catch {
-		return false;
-	} finally {
-		if (typeof out === "number") closeSync(out);
-	}
-}
-
-/**
  * The guards. `dir` is the settings folder, where the fseventsd state and its saved log lines go. `tick(reading)` is
  * the watch's one-second step, with its reading (`{ pressure, cpuPct }`) for the services guard; `deletesPaused()` is true while fseventsd is over its mark; `settled()` waits for a
  * running check. `spotlightAt` is when the last engine's Spotlight check began (null when unknown), and
  * `onSpotlight(at)` gets the time of each check, to keep for the next engine: the check finds the code folders under
  * the whole home folder and asks Spotlight about each, which was 3.4 s of the engine's CPU after every restart.
  */
-export function createGuards({ dir, home = homedir(), sys = { run: runCommand }, top = readTop, spotlight = spotlightCheck, spotlightAt = null, onSpotlight = () => {}, restartCommand = () => helperRestart(home), services, now = Date.now, later, log = () => {}, marks = GUARD_MARKS, phaseMs = 0 }) {
+export function createGuards({ dir, home = homedir(), sys = { run: runScript }, top = readTop, spotlight = spotlightCheck, spotlightAt = null, onSpotlight = () => {}, restartCommand = () => helperRestart(home), services, now = Date.now, later, log = () => {}, marks = GUARD_MARKS, phaseMs = 0 }) {
 	const readMb = async () => {
 		const text = await top();
 		return text === null ? null : memoryReading(text).fseventsdMb;

@@ -10,7 +10,7 @@ import { join, relative } from "node:path";
 import { test } from "node:test";
 import { createFseventsd } from "../src/fseventsd.mjs";
 import { judgeService } from "../src/judge.mjs";
-import { switchOff } from "../src/services.mjs";
+import { recordFile, switchOff } from "../src/services.mjs";
 
 const sleepy = (list) => ({ protected: list });
 
@@ -46,6 +46,22 @@ test("service judge: a keep or a judge that fails stops every end, pause and tur
 	await switchOff(mkdtempSync(join(tmpdir(), "svc-judge-")), LIST, m.deps);
 	assert.equal(signals(m.calls).length, 3);
 	assert.ok(m.calls.includes("kill SIGKILL 101") && m.calls.includes("kill SIGSTOP 102"), "the judge lets an unprotected service go");
+});
+
+test("service judge: a label is in the record before disable runs, and stays when disable fails", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "svc-rec-"));
+	const m = mac(async () => ({ remove: true }));
+	let seen = null;
+	const run = async (argv) => {
+		if (argv[1] === "disable") {
+			seen = JSON.parse(readFileSync(recordFile(dir), "utf8")).off.map((x) => x.label);
+			return { code: 1, out: "" };
+		}
+		return m.deps.run(argv);
+	};
+	await switchOff(dir, [LIST[0]], { ...m.deps, run });
+	assert.deepEqual(seen, ["com.apple.Siri.agent"]);
+	assert.deepEqual(JSON.parse(readFileSync(recordFile(dir), "utf8")).off.map((x) => x.label), ["com.apple.Siri.agent"]);
 });
 
 function fsev(judge) {

@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -294,12 +294,27 @@ function fakeGit(state, calls = []) {
 		if (cmd[0] === "tag") return state.release ? "v0.1.1\nv0.1.0\n" : "";
 		if (cmd[0] === "rev-list") return state.held ? "0\n" : "1\n";
 		if (cmd[0] === "rev-parse") return `${cmd[1] === "HEAD" ? state.head : state.release}\n`;
+		if (cmd[0] === "merge-base" && state.unmerged) throw new Error("exit 1");
 		if (cmd[0] === "checkout") state.head = cmd.at(-1);
 		return "";
 	};
 }
 
-const LOOK = ["git rev-parse HEAD", "git fetch -q --no-tags origin +refs/tags/v*:refs/tags/v*", "git tag -l v*.*.* --sort=-v:refname", "git rev-parse v0.1.1^{commit}"];
+const LOOK = ["git rev-parse HEAD", "git fetch -q --no-tags origin +refs/tags/v*:refs/tags/v* +refs/heads/main:refs/remotes/origin/main", "git tag -l v*.*.* --sort=-v:refname", "git rev-parse v0.1.1^{commit}"];
+
+test("update-auto: a release tag on a commit that is not on origin/main leaves the copy in place", () => {
+	const dir = newHome();
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const calls = [];
+	const state = { head: "c1", release: "c2", unmerged: true };
+	const r = update({ dir, root, auto: true, git: fakeGit(state, calls), launchctl: () => {}, uid: 501, dry });
+	assert.deepEqual(r.changes, []);
+	assert.match(r.problems[0], /not on origin\/main/);
+	assert.equal(state.head, "c1");
+	assert.ok(!calls.some((c) => c.includes("checkout")));
+}, );
 
 test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
 	const dir = newHome();
@@ -312,7 +327,7 @@ test("update-auto: does nothing while auto-update is off; pulls a checkout and r
 	assert.deepEqual(calls, []);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
-	assert.deepEqual(calls, [...LOOK, "git rev-list --count HEAD..c2", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	assert.deepEqual(calls, [...LOOK, "git rev-list --count HEAD..c2", "git merge-base --is-ancestor c2 refs/remotes/origin/main", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	// Already up to date: no checkout, no restart.
 	calls.length = 0;
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
@@ -629,7 +644,7 @@ function copyWithRust(tree = { id: "t1" }) {
 
 test("rust-build-command: low priority, locked dependencies, release", () => {
 	const c = rustBuildCommand("/opt/made-up/cargo");
-	assert.deepEqual(c, { file: "/usr/bin/nice", args: ["-n", "19", "/opt/made-up/cargo", "build", "--release", "--locked"] });
+	assert.deepEqual(c, { file: "/usr/bin/nice", args: ["-n", "19", "/opt/made-up/cargo", "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
 });
 
 test("rust-built-only-when-rust-changed: setup and update build once, again only when the rust tree differs", async () => {
@@ -720,4 +735,20 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 	const again = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok });
 	assert.ok(again.changes.includes("loaded the job io.github.swarmjanitor.rust"));
 	assert.equal((await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok })).changes.length, 0);
+});
+
+test("setup-writes-claude-settings-by-rename: the hook is written to a temp file renamed over the settings, through a link, leaving no temp file", async () => {
+	const home = newHome();
+	const real = join(home, "dotfiles", "claude-settings.json");
+	write(real, { model: "made-up" });
+	const link = claudeSettingsPath(home);
+	mkdirSync(join(link, ".."), { recursive: true });
+	symlinkSync(real, link);
+	const before = statSync(real).ino;
+	const r = await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [], ...fakeLaunchctl() });
+	assert.deepEqual(r.problems, []);
+	assert.ok(lstatSync(link).isSymbolicLink());
+	assert.notEqual(statSync(real).ino, before);
+	assert.ok(json(real).hooks);
+	assert.deepEqual(readdirSync(join(real, "..")), ["claude-settings.json"]);
 });
