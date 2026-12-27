@@ -29,19 +29,21 @@ test("the command reads NUL-separated paths, a path with a line break or quote i
 	assert.equal(run(""), "none\n");
 });
 
-// The jobs of ci.yml: the Mac checks run as two jobs at once, and the cheap Rust checks come before the release build.
+// The jobs of ci.yml: the Mac checks run as one job, and the cheap Rust checks come before the release build.
 const ci = readFileSync(fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)), "utf8");
 const job = (name) => ci.split(/^  (?=[a-z]+:\n)/m).find((part) => part.startsWith(`${name}:`)) ?? "";
 
-test("the Mac checks run as a Rust job and a Node and Swift job, and the ci job needs both", () => {
-	const mac = job("mac"), node = job("node"), gate = job("ci");
-	assert.match(node, /runs-on: macos-26/);
-	assert.match(node, /needs\.linux\.outputs\.mac == 'all'/);
-	assert.match(node, /swift test --package-path mac/);
-	assert.match(node, /node --test/);
-	assert.doesNotMatch(mac, /npm test|swift test/);
-	assert.match(gate, /needs: \[linux, mac, node\]/);
-	assert.match(gate, /NODE: \$\{\{ needs\.node\.result \}\}/);
+test("one Mac job holds the Rust checks, the Swift tests and the Mac-bound Node tests, and the ci job needs it", () => {
+	const mac = job("mac"), gate = job("ci");
+	assert.equal(job("node"), "");
+	assert.equal((ci.match(/runs-on: macos/g) ?? []).length, 1);
+	assert.match(mac, /runs-on: macos-26/);
+	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'all'\n\s+run: swift test --package-path mac/);
+	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'all'\n\s+run: node ops\/node-tests\.mjs mac/);
+	assert.match(mac, /cargo test --locked -- --nocapture/);
+	assert.match(gate, /needs: \[linux, mac\]/);
+	assert.doesNotMatch(gate, /NODE/);
+	assert.match(gate, /rust\|all\) test "\$MAC" = success/);
 });
 
 test("cargo test and clippy run before the release build and the memory bar", () => {
@@ -64,8 +66,8 @@ test("every Node test file runs on exactly one system, and the Mac list names re
 	assert.ok(linux.length > mac.length);
 });
 
-test("the Linux job runs the Node tests that need no Mac, and the node job only the Mac-bound ones", () => {
+test("the Linux job runs the Node tests that need no Mac, and the Mac job only the Mac-bound ones", () => {
 	assert.match(job("linux"), /node ops\/node-tests\.mjs linux/);
-	assert.match(job("node"), /node ops\/node-tests\.mjs mac/);
-	assert.doesNotMatch(job("node"), /npm test/);
+	assert.match(job("mac"), /node ops\/node-tests\.mjs mac/);
+	assert.doesNotMatch(job("mac"), /npm test/);
 });
