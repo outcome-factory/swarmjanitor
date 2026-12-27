@@ -91,10 +91,15 @@ import Testing
     @Test func aSecondFseventsdRestartInsideTenMinutesIsRefused() {
         var limit = Spotlight.RestartLimit()
         let start = Date(timeIntervalSince1970: 1_000_000)
-        #expect(limit.allow(at: start), "the first restart is allowed")
-        #expect(!limit.allow(at: start.addingTimeInterval(1)))
-        #expect(!limit.allow(at: start.addingTimeInterval(599)))
-        #expect(limit.allow(at: start.addingTimeInterval(600)), "ten minutes after the last one it is allowed")
-        #expect(!limit.allow(at: start.addingTimeInterval(601)), "the refused call did not move the clock; the allowed one did")
+        let first = limit.allow(at: start)
+        let at1 = limit.allow(at: start.addingTimeInterval(1))
+        let at599 = limit.allow(at: start.addingTimeInterval(599))
+        let at600 = limit.allow(at: start.addingTimeInterval(600))
+        let at601 = limit.allow(at: start.addingTimeInterval(601))
+        #expect(first, "the first restart is allowed")
+        #expect(!at1)
+        #expect(!at599)
+        #expect(at600, "ten minutes after the last one it is allowed")
+        #expect(!at601, "the refused call did not move the clock; the allowed one did")
     }
 }
