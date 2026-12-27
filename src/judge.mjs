@@ -39,6 +39,21 @@ const owned = (it, v) => ({ ...v, ...(it.memo.agent ? { agent: it.memo.agent } :
 /** `{ keep, error? }` or `{ remove, ... }` for one item of one kind, with its `agent` and `session` when known. */
 export async function judge(kind, item) {
 	const it = { ...item, found: {}, memo: {} };
+	const v = await decide(kind, it);
+	// What the choice was made on is saved for the other engine to judge again; saving never changes the verdict.
+	try {
+		factsSink?.(kind, it, v);
+	} catch {}
+	return v;
+}
+
+let factsSink = null;
+/** Sets (or, with null, clears) the one function that gets each judged item and its verdict: `(kind, it, verdict)`. */
+export const setFactsSink = (fn) => {
+	factsSink = fn;
+};
+
+async function decide(kind, it) {
 	let name = null;
 	let question;
 	try {
@@ -1085,7 +1100,10 @@ function questions(kind, { rule, marks }) {
 			if (answer === "no") {
 				// A process with a live owner is never ended: it is paused when CPU is hot or memory stays hot, else kept (asked after 6).
 				// A folder with a live owner is kept, unless it can be rebuilt: then only pressure lets it go.
-				if (folder && !rule.rebuildable) return `its owner is alive: ${why ?? "its session is not over"}`;
+				if (folder && !rule.rebuildable) {
+					it.memo.owner = "alive";
+					return `its owner is alive: ${why ?? "its session is not over"}`;
+				}
 				it.memo.ownerWhy = why;
 			}
 			it.memo.owner = { yes: "over", no: "alive", none: "none" }[answer] ?? "unknown";

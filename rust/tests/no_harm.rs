@@ -65,6 +65,8 @@ const LIST_WRITER: &str = "transcripts.rs";
 const CLI_WRITER: &str = "clifiles.rs";
 /// The file that keeps the counts of the roots past the walk's cap: written to a new file and renamed over the old.
 const BIG_WRITER: &str = "bigroots.rs";
+/// The file that appends the verdicts it gives on Node's saved facts, and rolls its output file by a rename.
+const CHOICE_WRITER: &str = "choice.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
@@ -72,7 +74,11 @@ fn forbidden_in(text: &str) -> Option<&'static str> {
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
     let writer = file.file_name().is_some_and(|n| {
-        n == CACHE_WRITER || n == LIST_WRITER || n == CLI_WRITER || n == BIG_WRITER
+        n == CACHE_WRITER
+            || n == LIST_WRITER
+            || n == CLI_WRITER
+            || n == BIG_WRITER
+            || n == CHOICE_WRITER
     });
     FORBIDDEN
         .iter()
@@ -123,6 +129,31 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
             file.display()
         );
     }
+}
+
+/// The Rust engine reads processes through the kernel and starts no `ps`, so the peak footprint of `ps` (which
+/// needs a run as root on a Mac) is not a cost of this engine and nobody runs a command as root to measure it.
+#[test]
+fn the_engine_starts_no_ps() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap();
+        let shipped = text.split("#[cfg(test)]").next().unwrap();
+        for w in [
+            "Command::new(\"ps\")",
+            "/bin/ps",
+            "\"ps\", ",
+            "[\"ps\"",
+            "\"-Eaxww\"",
+        ] {
+            assert!(!shipped.contains(w), "{} names {w}", f.display());
+        }
+    }
+    // The only fixed program a pass starts is git; the other starter runs the owner's own command.
+    let git = fs::read_to_string(src.join("gitcli.rs")).unwrap();
+    assert!(git.contains("Command::new(\"git\")"));
 }
 
 #[test]

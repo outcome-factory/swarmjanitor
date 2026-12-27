@@ -122,6 +122,8 @@ impl LookSource {
 
     /// Asks the judge about each candidate process. The candidates are part of `all`, which the look takes over.
     pub fn judge_processes(&self, candidates: &[Process], all: Vec<Process>) -> Judged {
+        // The marks of the candidates, read from the kernel (no `ps` starts).
+        let marks = crate::owners::session_marks(candidates);
         let procs = refs_owned(all);
         let look = Look {
             read: true,
@@ -129,6 +131,7 @@ impl LookSource {
             protected: self.protected(&procs),
             home: self.home.clone(),
             procs: Some(procs),
+            marks,
             ..Look::default()
         };
         let mut out = Judged::default();
