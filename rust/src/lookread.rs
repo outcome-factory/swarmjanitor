@@ -356,9 +356,24 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
 const SCAN_DEPTH: usize = 8;
 const SCAN_ENTRIES: usize = 20_000;
 
+thread_local! {
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_scan() {
+    SCANS.with(|c| c.set(c.get() + 1));
+}
+
+/// How many folder scans (`git_of_folder`, `flagged_in`) this thread has started: what a test reads to show that a
+/// folder kept by an early question was never scanned.
+pub fn scans_on_this_thread() -> usize {
+    SCANS.with(|c| c.get())
+}
+
 /// What git says of `path` with no program started: `NotARepo` only when neither the folder, nor anything inside it,
 /// nor a folder above it holds a `.git` entry, and the scan was whole. Else `Unknown`, which keeps.
 pub fn git_of_folder(path: &str) -> GitAnswer {
+    count_scan();
     let mut up = std::path::Path::new(path);
     loop {
         if up.join(".git").symlink_metadata().is_ok() {
@@ -419,6 +434,7 @@ fn flags_of(_m: &fs::Metadata) -> u32 {
 /// The paths inside `path` (itself included) under a flag that forbids removal. A scan that cannot finish names
 /// `path` itself, which keeps the folder.
 pub fn flagged_in(path: &str) -> Vec<String> {
+    count_scan();
     let mut out = Vec::new();
     let Ok(m) = std::path::Path::new(path).symlink_metadata() else {
         return vec![path.to_string()];
@@ -568,6 +584,7 @@ pub fn take_look_with(
             home: Some(paths.home.clone()),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
+            scan_when_asked: true,
         },
         owners,
         pending: None,
@@ -598,6 +615,7 @@ pub fn take_owners_look(
             owners_readable: owners.is_some(),
             home: Some(paths.home.clone()),
             never_reached: never_reached_roots(&paths.home, claude_config),
+            scan_when_asked: true,
             ..Look::default()
         },
         owners,
@@ -640,18 +658,16 @@ pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
-    // The look is lent, not copied for each folder: only the flagged folders of this one are put in and taken out.
-    taken.look.system_flagged = flagged_in(path);
+    // The git answer and the file flags are read by the judge at the question that needs them (`Look::scan_when_asked`),
+    // so a folder kept by an earlier question costs neither scan.
     let folder = Folder {
         path: path.to_string(),
         ..Folder::default()
     };
-    let verdict = judge_asked(
-        &Item::Folder(folder, owner, git_of_folder(path)),
+    judge_asked(
+        &Item::Folder(folder, owner, GitAnswer::Unknown),
         &taken.look,
-    );
-    taken.look.system_flagged = Vec::new();
-    verdict
+    )
 }
 
 /// The verdict of the `plain-copies` rule for the folder at `path`, a copy of the known repository `repo`: the owner is
@@ -665,9 +681,7 @@ pub fn judge_plain_asked(
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
-    taken.look.system_flagged = flagged_in(path);
     let out = crate::plaincopy::judge_plain_copy(path, &owner, &taken.look, git);
-    taken.look.system_flagged = Vec::new();
     (out.verdict, out.question)
 }
 
@@ -694,10 +708,7 @@ pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask_item(&item));
-    taken.look.system_flagged = flagged_in(path);
-    let out = crate::copyrules::judge_scratch(path, &owner, &taken.look);
-    taken.look.system_flagged = Vec::new();
-    out
+    crate::copyrules::judge_scratch(path, &owner, &taken.look)
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.

@@ -72,7 +72,7 @@ test("sizePass sizes the many children of one parent in batches, keyed as the st
 	const measure = async (p) => { calls.one.push(p); return 7; };
 	const many = async (paths) => { calls.batches.push(paths.length); return paths.map((path) => ({ path, bytes: 4096 })); };
 	assert.equal(await sizePass({ dir, sizes, unsized: [...kids, "/x/lone"], keep: () => true, measure, many }), 231);
-	assert.deepEqual(calls.batches, [100, 100, 30]);
+	assert.deepEqual(calls.batches, [25, 25, 25, 25, 25, 25, 25, 25, 25, 5]);
 	assert.deepEqual(calls.one, ["/x/lone"]);
 	assert.equal(sizes.get("/var/folders/zz/T/k3"), 4096);
 });
@@ -86,9 +86,9 @@ test("a cut pass keeps its batches and the next pass measures only the folders s
 	let t = 0;
 	// Time runs out after the first batch: 1 of 3 batches is done.
 	const now = () => (t++ < 3 ? 0 : 1e9);
-	assert.equal(await sizePass({ dir, sizes, unsized: kids, keep: () => true, now, many, measure: async () => 0 }), 100);
-	assert.equal(await sizePass({ dir, sizes, unsized: kids.filter((p) => !sizes.has(p)), keep: () => true, many, measure: async () => 0 }), 150);
-	assert.deepEqual(seen, ["/t/k0", "/t/k100", "/t/k200"]);
+	assert.equal(await sizePass({ dir, sizes, unsized: kids, keep: () => true, now, many, measure: async () => 0 }), 25);
+	assert.equal(await sizePass({ dir, sizes, unsized: kids.filter((p) => !sizes.has(p)), keep: () => true, many, measure: async () => 0 }), 225);
+	assert.deepEqual(seen, ["/t/k0", "/t/k25", "/t/k50", "/t/k75", "/t/k100", "/t/k125", "/t/k150", "/t/k175", "/t/k200", "/t/k225"]);
 	assert.equal(sizes.size, 250);
 });
 
@@ -180,4 +180,28 @@ test("an empty folder is sized as 0 and never asked again; one du cannot read ge
 	const status = statusRows({ sizes });
 	feed(status, ["/x/empty", "/x/shut"]);
 	assert.deepEqual(status.unsized(), ["/x/shut"]);
+});
+
+test("the shipped sizing marks keep the sizing wall time of any minute under 8 seconds", async () => {
+	// A niced du uses about half a second of CPU for each second it runs (10 s of CPU in a 20 s pass, measured in the engine log),
+	// so 8 s of sizing in a minute is about 4 s of CPU: 7 percent of one core, under the 15 percent mark.
+	const store = new Map();
+	feed(statusRows({ store }), ["/x/a"]);
+	let clock = 0;
+	const spans = [];
+	const pass = async ({ marks }) => {
+		spans.push([clock, clock + marks.budgetMs]);
+		clock += marks.budgetMs;
+		return 0;
+	};
+	const sizer = createSizer({ dir: "/none", store, sizes: new Map(), now: () => clock, pass });
+	for (; clock < 3_600_000; clock += 1000) await sizer.tick();
+	assert.ok(spans.length > 10, "the sizing still runs through the hour");
+	let worst = 0;
+	for (const [from] of spans) {
+		let inMinute = 0;
+		for (const [a, b] of spans) inMinute += Math.max(0, Math.min(b, from + 60_000) - Math.max(a, from));
+		worst = Math.max(worst, inMinute);
+	}
+	assert.ok(worst <= 8000, `the busiest minute holds ${worst} ms of sizing`);
 });

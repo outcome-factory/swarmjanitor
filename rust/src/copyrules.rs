@@ -159,6 +159,7 @@ pub fn judge_scratch(path: &str, owner: &OwnerAnswer, look: &Look) -> (Verdict, 
         .system_flagged
         .iter()
         .any(|p| crate::liveness::within(p, path))
+        || (look.scan_when_asked && !crate::lookread::flagged_in(path).is_empty())
     {
         return keep("the system protects it from removal", 6);
     }

@@ -240,7 +240,15 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 			if (t - lastAt < marks.selfEveryMs) return;
 			lastAt = t;
 			// `fresh()` takes a new reading first, so the line's CPU is of this moment (the one-second tick never waits for it).
-			const write = () => log({ self: { ...line(), ...(helper > 0 ? { rssMb: mb, engineMb, helperMb: helper } : {}), peakMb: peak, ...(commit !== undefined && { commit }) } });
+			const write = () => {
+				const read = { ...line(), ...(helper > 0 ? { rssMb: mb, engineMb, helperMb: helper } : {}) };
+				// The line reads its own rss after the tick did: the peak never sits under the reading beside it.
+				if (read.rssMb > peak) {
+					peak = read.rssMb;
+					save();
+				}
+				log({ self: { ...read, peakMb: peak, ...(commit !== undefined && { commit }) } });
+			};
 			if (fresh) fresh().then(write, write);
 			else write();
 		},

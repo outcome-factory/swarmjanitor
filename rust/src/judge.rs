@@ -55,6 +55,9 @@ pub struct Look {
     pub never_reached: Vec<(String, String)>,
     /// Paths found under a file flag that forbids removal (read just before, by the part that may run `find`).
     pub system_flagged: Vec<String>,
+    /// The git answer and the file flags of a folder are read by the judge itself, at the question that needs them
+    /// (4 and the last), so a folder kept sooner costs neither scan. `false`: the item and `system_flagged` give them.
+    pub scan_when_asked: bool,
 }
 
 pub(crate) struct Out {
@@ -381,6 +384,11 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
         Err(()) => return keep(COULD_NOT_FINISH).q(3),
     }
     // 4: unsaved work.
+    let git = if look.scan_when_asked {
+        crate::lookread::git_of_folder(path)
+    } else {
+        git
+    };
     if let Some(why) = unsaved(git) {
         return keep(why).q(4);
     }
@@ -409,7 +417,9 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
         }
     }
     // 8: rebuildable: the no-rule folder is not. Then the system flags, last.
-    if look.system_flagged.iter().any(|p| within(p, path)) {
+    if look.system_flagged.iter().any(|p| within(p, path))
+        || (look.scan_when_asked && !crate::lookread::flagged_in(path).is_empty())
+    {
         return keep(SYSTEM_PROTECTS).q(6);
     }
     let why = if state == "over" {
