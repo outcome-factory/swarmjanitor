@@ -35,6 +35,15 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** The file an open spell is kept in while no engine runs. */
 export const spellFile = (dir) => join(dir, "spell.json");
 
+/**
+ * What a fast pass of a spell judged, as one string: the pressure level, whether the spell is past its pause mark,
+ * and every process (pid and start) in the list. Two passes with the same print judge the same candidates.
+ */
+export function passPrint(list, level, long = false) {
+	const ids = Array.isArray(list) ? list.map((p) => `${p.pid}:${p.startKey ?? ""}`).sort() : [];
+	return `${level ?? ""}|${long ? "long" : "short"}|${ids.join(",")}`;
+}
+
 /** The name of the owner's app whose main program `proc` is (not a helper inside it, not started headless), or null. */
 export function appQuit(proc, home = homedir()) {
 	const cmd = proc?.command;
@@ -127,6 +136,12 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 			t.named += named;
 			for (const k of kept) t.kept[k] = (t.kept[k] ?? 0) + 1;
 		},
+		/** True when the open spell's last pass judged this print and left nothing to end or name: the judge and relief are skipped. */
+		same: (print) => cur !== null && cur.quiet === print,
+		/** The open spell's pass judged `print`; `quiet` when it ended, named and left nothing. */
+		judged(print, quiet) {
+			if (cur) cur.quiet = quiet ? print : null;
+		},
 		/** A pass of the open spell saw one command of an agent holding over the heavy share of the memory (`heavy` in the line). */
 		sawHeavy(found) {
 			if (cur && found) cur.heavy = true;
@@ -144,7 +159,7 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 		stop() {
 			if (!cur || !dir) return;
 			// It was hot up to the stop.
-			const { apps, ...keep } = { ...cur, lastHot: now() };
+			const { apps, quiet, ...keep } = { ...cur, lastHot: now() };
 			writeJson(spellFile(dir), keep);
 		},
 	};

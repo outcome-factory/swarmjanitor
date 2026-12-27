@@ -27,7 +27,7 @@ export function probePath(env = process.env, exists = existsSync) {
 }
 
 /** A probe record in the shape `parsePs` gives (src/proc.mjs), with `cpuMs` (CPU time so far) in place of a percent. */
-const asProc = (p) => ({ pid: p.pid, ppid: p.ppid, uid: p.uid, stat: p.stopped ? "T" : "R", cpuMs: p.cpuMs, rssKb: p.rssKb, started: Math.round(p.startMs), startKey: String(Math.round(p.startMs)), command: p.command });
+const asProc = (p) => ({ pid: p.pid, ppid: p.ppid, uid: p.uid, stat: p.stopped ? "T" : "R", cpuMs: p.cpuMs, rssKb: p.rssKb, ...(p.footprintKb > 0 && { memMb: p.footprintKb / 1024 }), started: Math.round(p.startMs), startKey: String(Math.round(p.startMs)), command: p.command });
 
 /**
  * Starts the probe once. `pressure()` is the last level it wrote ("normal", "warn", "critical") or null when
