@@ -34,7 +34,7 @@ function fakes({ rows, titles = [], failCreate = false }) {
 				},
 			});
 		}
-		return json({ data: { issues: { nodes: titles.map((title) => ({ title })), pageInfo: { hasNextPage: false, endCursor: null } } } });
+		return json({ data: { issues: { nodes: titles.map((t) => (typeof t === 'string' ? { title: t } : t)), pageInfo: { hasNextPage: false, endCursor: null } } } });
 	};
 	return { fetchImpl, created, calls, titles };
 }
@@ -120,4 +120,17 @@ test("install --env gives the agent one variable its login shell needs to reach 
 	assert.match(p, /<key>EnvironmentVariables<\/key><dict><key>KEYS_UNLOCK<\/key><string>1<\/string><\/dict>/);
 	assert.doesNotMatch(plist(base), /EnvironmentVariables/);
 	assert.throws(() => plist({ ...base, env: "no equals" }), /NAME=value/);
+});
+
+test("a class whose only ticket was completed before it was last seen is filed again and counted; an open ticket still covers", async () => {
+	const t = (cls, completedAt) => ({ title: `Fix the Swarm Janitor error ${marker(cls)}`, completedAt });
+	const rows = [["probe:ENOENT", ago(500), ago(10)], ["verdict:Error", ago(500), ago(10)], ["slow-loop:TypeError", ago(500), ago(300)]];
+	const titles = [t("probe:ENOENT", ago(100)), t("verdict:Error", null), t("slow-loop:TypeError", ago(100))];
+	const dry = await run(fakes({ rows, titles: [...titles] }), { dryRun: true });
+	assert.equal(dry.unticketedOverHour, 1);
+	const f = fakes({ rows, titles: [...titles] });
+	const r = await run(f);
+	assert.deepEqual(r.filed, ["T-1"]);
+	assert.equal(f.created[0].title, `Fix the Swarm Janitor error ${marker("probe:ENOENT")}`);
+	assert.deepEqual((await run(f)).filed, []);
 });
