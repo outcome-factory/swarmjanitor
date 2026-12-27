@@ -124,7 +124,7 @@ jobs:
     steps:
       - env:
           VERSION: ${{ needs.linux.outputs.release }}
-        run: echo "Merging this pull request releases $VERSION: it changes what an installed copy runs." | tee -a "$GITHUB_STEP_SUMMARY"
+        run: echo "Merging this pull request releases $VERSION, because it changes what an installed copy runs." | tee -a "$GITHUB_STEP_SUMMARY"
 
   ci:
     needs: [linux, mac, node]
