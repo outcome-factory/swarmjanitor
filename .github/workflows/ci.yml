@@ -61,7 +61,7 @@ jobs:
         run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
       # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `node` job runs on a Mac).
       - if: steps.scope.outputs.mac == 'all'
-        run: node --test --test-timeout=170000 --test-force-exit $(node ops/node-tests.mjs linux)
+        run: node ops/node-tests.mjs linux | xargs node --test --test-timeout=170000 --test-force-exit
 
   mac:
     needs: linux
@@ -109,7 +109,7 @@ jobs:
           node-version: 22
       - run: swift test --package-path mac
       # Only the test files that need a Mac; the Linux job runs the rest.
-      - run: node --test --test-timeout=170000 --test-force-exit $(node ops/node-tests.mjs mac)
+      - run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
 
   ci:
     needs: [linux, mac, node]
