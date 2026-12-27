@@ -415,23 +415,15 @@ fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
     })
 }
 
-/// The rules whose finding code is ported. A rule not here finds nothing and is named by `rulejudge::not_ported`.
-pub const PORTED: [&str; 14] = [
-    "runaway-agent-command",
-    "lower-bulk-work",
-    "pause-bulk-work",
-    "resume-bulk-work",
-    "dead-test-runs",
-    "idle-tool-servers",
-    "gone-job-app",
-    "idle-simulator",
-    "idle-dev-server",
-    "orphan-test-run",
-    "gone-session-leftover",
-    "unconnected-tool-server",
-    "orphan-headless-browser",
-    "quiet-headless-job",
-];
+/// The process rules, from `src/facts.json`: every one has its finding code ported. A rule added to the facts is seen
+/// here with no edit; `rulejudge::not_ported` names any that is not.
+pub fn ported() -> Vec<&'static str> {
+    crate::rulejudge::rules()
+        .iter()
+        .filter(|r| !r.folder)
+        .map(|r| r.name.as_str())
+        .collect()
+}
 
 /// A development server by its shape: a serve word, started by a script host, a package runner or a local `.bin`.
 pub fn dev_server_shaped(command: &str) -> bool {
