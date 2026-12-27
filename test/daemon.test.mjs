@@ -1031,3 +1031,20 @@ test("heavy-trial-daemon: the running engine logs a heavy trial line on its firs
 	assert.equal(lines.filter((o) => o.heavyTrial).length, 1);
 	assert.equal(typeof openCache(dir).data.heavyAt, "number");
 });
+
+test("full-pass-line: a full pass adds one results line with its highest memory, afterUpdate true for the first pass of this code", async () => {
+	const scene = boardScene();
+	const read = () => {
+		try {
+			return readFileSync(join(scene.dir, "results.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.check === "full-pass");
+		} catch {
+			return [];
+		}
+	};
+	await runScene(scene, () => read().length >= 1);
+	const [first] = read();
+	assert.equal(first.engine, "node");
+	assert.ok(Number.isFinite(first.mb) && first.mb > 0, JSON.stringify(first));
+	assert.equal(first.afterUpdate, true);
+	assert.ok(!Number.isNaN(Date.parse(first.at)));
+});

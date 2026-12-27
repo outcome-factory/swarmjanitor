@@ -40,11 +40,7 @@ pub struct Record {
 
 /// A name as a hash with its lowest bit clear (the tables use that bit).
 fn hashed(s: &str) -> u64 {
-    let mut h = 0xcbf29ce484222325u64;
-    for b in s.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
-    }
-    h & !1
+    super::fnv1a(s) & !1
 }
 
 /// A set of names that each say whether an unarchived record names them: sorted hashes whose lowest bit is that flag.

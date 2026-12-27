@@ -488,20 +488,32 @@ fn tree_names(data: &[u8]) -> Option<Vec<String>> {
     (p == data.len()).then_some(out)
 }
 
-/// The id a ref names: its loose file, else its line of `packed-refs`.
+/// Most `ref:` hops `resolve_ref` follows.
+const MAX_REF_HOPS: u32 = 8;
+
+/// The id a ref names: its loose file, else its line of `packed-refs`. `None` after `MAX_REF_HOPS` hops or for a
+/// name that leaves `.git`.
 fn resolve_ref(git: &Path, name: &str) -> Option<[u8; 20]> {
-    if let Ok(t) = fs::read_to_string(git.join(name)) {
-        let t = t.trim();
-        return match t.strip_prefix("ref: ") {
-            Some(next) => resolve_ref(git, next.trim()),
-            None => unhex(t),
-        };
+    let mut name = name.to_string();
+    for _ in 0..MAX_REF_HOPS {
+        if name.starts_with('/') || name.split('/').any(|c| c == "..") {
+            return None;
+        }
+        if let Ok(t) = fs::read_to_string(git.join(&name)) {
+            let t = t.trim();
+            match t.strip_prefix("ref: ") {
+                Some(next) => name = next.trim().to_string(),
+                None => return unhex(t),
+            }
+            continue;
+        }
+        let packed = fs::read_to_string(git.join("packed-refs")).ok()?;
+        return packed.lines().find_map(|l| {
+            let (sha, n) = l.split_once(' ')?;
+            (n == name).then(|| unhex(sha)).flatten()
+        });
     }
-    let packed = fs::read_to_string(git.join("packed-refs")).ok()?;
-    packed.lines().find_map(|l| {
-        let (sha, n) = l.split_once(' ')?;
-        (n == name).then(|| unhex(sha)).flatten()
-    })
+    None
 }
 
 /// Every remote ref name, loose then packed, at most `MAX_REFS`.
@@ -671,5 +683,16 @@ mod tests {
         t.extend(b"40000 src\0");
         t.extend([2u8; 20]);
         assert_eq!(tree_names(&t).unwrap(), vec!["a.txt", "src"]);
+    }
+
+    #[test]
+    fn a_self_pointing_remote_head_gives_none() {
+        let dir = std::env::temp_dir().join(format!("gitobj-selfref-{}", std::process::id()));
+        let head = dir.join(".git/refs/remotes/origin");
+        fs::create_dir_all(&head).unwrap();
+        fs::write(head.join("HEAD"), "ref: refs/remotes/origin/HEAD\n").unwrap();
+        assert_eq!(remote_top_names(&dir), None);
+        assert_eq!(resolve_ref(&dir.join(".git"), "../outside"), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
