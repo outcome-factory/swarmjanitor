@@ -595,8 +595,11 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
 pub fn process_gone(pid: i32) -> bool {
     const ESRCH: i32 = 3;
     const PROC_PIDTBSDINFO: i32 = 3;
-    // SAFETY: a null buffer of size 0 asks only for the size of the answer; the kernel writes nothing.
-    let r = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, std::ptr::null_mut(), 0) };
+    // A null buffer answers `ENOMEM` for an ended process on a real Mac, so the call needs a buffer to reach the
+    // pid lookup that answers `ESRCH`. `proc_bsdinfo` is 136 bytes; 256 holds it.
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is live and the size given is its length.
+    let r = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buf.as_mut_ptr().cast(), 256) };
     r <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH)
 }
 
