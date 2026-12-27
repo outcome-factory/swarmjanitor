@@ -50,6 +50,7 @@ pub fn take_look(r: Reading) -> Look {
         never_reached: Vec::new(),
         system_flagged: Vec::new(),
         scan_when_asked: false,
+        marks: Default::default(),
     }
 }
 
