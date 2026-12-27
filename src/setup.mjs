@@ -520,6 +520,15 @@ function defaultDry(root, commit) {
 	}
 }
 
+/** The unattended update tells the owner about each problem line, one notice each: stderr alone reaches only update.log. */
+export async function notifyProblems(problems, notify) {
+	for (const p of problems) {
+		try {
+			await notify({ title: "Swarm Janitor", body: p });
+		} catch {}
+	}
+}
+
 /**
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
  * unless settings.json holds `"autoUpdate": true`. A git checkout moves only to a release (the newest version tag), never
