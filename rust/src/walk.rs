@@ -93,10 +93,67 @@ impl<T: Copy> Col<T> {
     }
 }
 
+/// Where each subtree ends, as how many folders it holds (one byte for each folder). A folder with no subfolder holds
+/// 1, so nearly every folder takes the one byte; a subtree of `BIG_SUBTREE` folders or more is written `BIG_SUBTREE`
+/// here and its end is kept in `big`, sorted by folder number once the tree is built.
+#[derive(Debug, Default)]
+struct Ends {
+    size: Col<u8>,
+    big: Vec<(u32, u32)>,
+}
+
+const BIG_SUBTREE: usize = 255;
+
+impl Ends {
+    fn push(&mut self) {
+        self.size.push(0);
+    }
+
+    fn get(&self, i: usize) -> u32 {
+        match self.size.get(i) {
+            b if (b as usize) < BIG_SUBTREE => (i + b as usize) as u32,
+            _ => match self.big.binary_search_by_key(&(i as u32), |e| e.0) {
+                Ok(p) => self.big[p].1,
+                Err(_) => i as u32 + 1,
+            },
+        }
+    }
+
+    /// Sets the end of folder `i` (once, in any order); `big` is sorted by `shrink`.
+    fn set(&mut self, i: usize, end: u32) {
+        let n = end as usize - i;
+        if n < BIG_SUBTREE {
+            self.size.set(i, n as u8);
+        } else {
+            self.size.set(i, BIG_SUBTREE as u8);
+            self.big.push((i as u32, end));
+        }
+    }
+
+    fn shrink(&mut self) {
+        self.size.shrink();
+        self.big.sort_unstable();
+        self.big.shrink_to_fit();
+    }
+
+    fn bytes(&self) -> usize {
+        self.size.bytes() + self.big.capacity() * 8
+    }
+}
+
+/// Names lie end to end inside a block of `NAME_BLOCK` bytes and a name never crosses a block. Each folder keeps the
+/// length of its name in one byte (`LONG_NAME` and the name's real length in `long` for a name of 255 bytes or more,
+/// such as the root's path); where a name starts is not stored: every `SAMPLE`th folder keeps its start, and a start in
+/// between is the sample's start plus the lengths of the names before it (the same rule that places a name in a block).
+const SAMPLE: usize = 16;
+const LONG_NAME: usize = 255;
+
 #[derive(Debug, Default)]
 struct Tree {
-    name_off: Col<u32>,
-    end: Col<u32>,
+    name_len: Col<u8>,
+    long: Vec<(u32, u32)>,
+    samples: Col<u32>,
+    end: Ends,
     mtime: Col<u32>,
     names: Vec<Vec<u8>>,
 }
@@ -116,23 +173,46 @@ impl Tree {
         if let Some(l) = self.names.last_mut() {
             l.extend_from_slice(b);
         }
-        self.name_off.push(at as u32);
-        self.end.push(0);
+        if i.is_multiple_of(SAMPLE) {
+            self.samples.push(at as u32);
+        }
+        if b.len() < LONG_NAME {
+            self.name_len.push(b.len() as u8);
+        } else {
+            self.name_len.push(LONG_NAME as u8);
+            self.long.push((i as u32, b.len() as u32));
+        }
+        self.end.push();
         self.mtime.push(mtime);
         i
     }
 
+    fn name_len_of(&self, i: usize) -> usize {
+        match self.name_len.get(i) as usize {
+            LONG_NAME => self
+                .long
+                .binary_search_by_key(&(i as u32), |e| e.0)
+                .map_or(0, |p| self.long[p].1 as usize),
+            n => n,
+        }
+    }
+
+    /// Where name `i` starts (its block number times `NAME_BLOCK`, plus its place in the block).
+    fn name_at(&self, i: usize) -> usize {
+        let g = i - i % SAMPLE;
+        let mut at = self.samples.get(g / SAMPLE) as usize;
+        for j in g..i {
+            at += self.name_len_of(j);
+            if at % NAME_BLOCK + self.name_len_of(j + 1) > NAME_BLOCK {
+                at = (at / NAME_BLOCK + 1) * NAME_BLOCK;
+            }
+        }
+        at
+    }
+
     fn name(&self, i: usize) -> &[u8] {
-        // Names lie end to end inside a block, so a name ends where the next one in the same block begins,
-        // or at the end of its block.
-        let o = self.name_off.get(i) as usize;
-        let blk = o / NAME_BLOCK;
-        let to = if i + 1 < self.len() && self.name_off.get(i + 1) as usize / NAME_BLOCK == blk {
-            self.name_off.get(i + 1) as usize % NAME_BLOCK
-        } else {
-            self.names[blk].len()
-        };
-        &self.names[blk][o % NAME_BLOCK..to]
+        let o = self.name_at(i);
+        &self.names[o / NAME_BLOCK][o % NAME_BLOCK..o % NAME_BLOCK + self.name_len_of(i)]
     }
 
     fn children(&self, i: usize) -> Vec<usize> {
@@ -151,7 +231,9 @@ impl Tree {
 
     /// Gives back the unused tail of the last block of each column once a tree is built.
     fn shrink(&mut self) {
-        self.name_off.shrink();
+        self.name_len.shrink();
+        self.samples.shrink();
+        self.long.shrink_to_fit();
         self.end.shrink();
         self.mtime.shrink();
         if let Some(l) = self.names.last_mut() {
@@ -163,7 +245,9 @@ impl Tree {
     /// Bytes this tree holds, for the memory note.
     fn bytes(&self) -> usize {
         self.names.iter().map(|b| b.capacity()).sum::<usize>()
-            + self.name_off.bytes()
+            + self.name_len.bytes()
+            + self.samples.bytes()
+            + self.long.capacity() * 8
             + self.end.bytes()
             + self.mtime.bytes()
     }
@@ -324,6 +408,7 @@ impl Walker {
         };
         visit(&k, &mut fresh, &mut path, root, Some(0), pacer, &mut sink);
         out.changed = changed;
+        fresh.shrink();
         out.folders = fresh.len();
         self.tree = fresh;
         out
@@ -435,6 +520,43 @@ fn visit(
 mod tests {
     use super::*;
 
+    #[test]
+    fn names_are_found_across_samples_blocks_and_long_names() {
+        let mut t = Tree::default();
+        let long = "x".repeat(600);
+        let mut want = Vec::new();
+        for i in 0..5000usize {
+            let n = if i % 997 == 0 {
+                long.clone()
+            } else {
+                // 40 to 250 bytes, so the names fill several blocks and some are moved to the next block.
+                format!("{i}-{}", "n".repeat(40 + i % 210))
+            };
+            t.push(&n, i as u32);
+            want.push(n);
+        }
+        for (i, n) in want.iter().enumerate() {
+            assert_eq!(t.name(i), n.as_bytes(), "name {i}");
+        }
+    }
+
+    #[test]
+    fn a_subtree_end_is_kept_in_one_byte_or_in_the_side_list() {
+        let mut e = Ends::default();
+        for _ in 0..1000 {
+            e.push();
+        }
+        e.set(5, 6);
+        e.set(7, 7 + 254);
+        e.set(9, 9 + 255);
+        e.set(2, 1000);
+        e.shrink();
+        assert_eq!(
+            (e.get(5), e.get(7), e.get(9), e.get(2)),
+            (6, 261, 264, 1000)
+        );
+    }
+
     fn no_rest(p: &mut Pacer) {
         p.slice_ms = u64::MAX;
     }
@@ -471,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_costs_twelve_bytes_a_folder_and_a_rebuild_never_grows_its_columns() {
+    fn a_tree_costs_six_bytes_a_folder_and_a_rebuild_never_grows_its_columns() {
         let root = std::env::temp_dir().join(format!("sj-bytes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for i in 0..40 {
@@ -483,14 +605,16 @@ mod tests {
         let mut pacer = Pacer::new(&mut hot, &mut rest);
         no_rest(&mut pacer);
         let n = w.pass(&r, &mut pacer).folders;
-        // Three columns of 4 bytes (name offset, end, folded time) and the names: nothing wider.
+        // A byte each for the name's length and the subtree's size, 4 for the folded time, 4 for each 16th folder's
+        // name start, and the names: nothing wider.
+        let cost = |n: usize| n * 6 + n.div_ceil(SAMPLE) * 4;
         let names = |t: &Tree| t.names.iter().map(|b| b.len()).sum::<usize>();
-        assert_eq!(w.tree.bytes(), n * 12 + names(&w.tree));
+        assert_eq!(w.tree.bytes(), cost(n) + names(&w.tree));
         // A rebuild holds no slack either: the columns grow in blocks, never by doubling.
         fs::create_dir(root.join("d00/x/new")).unwrap();
         let again = w.pass(&r, &mut pacer);
         assert_eq!(again.folders, n + 1);
-        assert_eq!(w.tree.bytes(), (n + 1) * 12 + names(&w.tree));
+        assert_eq!(w.tree.bytes(), cost(n + 1) + names(&w.tree));
         // A change of a folder's time is still seen, through the folded time.
         fs::create_dir(root.join("d01/x/new")).unwrap();
         assert_eq!(w.pass(&r, &mut pacer).changed_count, 2);
