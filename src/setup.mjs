@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
@@ -82,7 +82,13 @@ const readText = (file) => {
 function writeIfChanged(file, text) {
 	if (readText(file) === text) return false;
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, text);
+	let target = file;
+	try {
+		target = realpathSync(file);
+	} catch {}
+	const tmp = `${target}.tmp-${process.pid}`;
+	writeFileSync(tmp, text);
+	renameSync(tmp, target);
 	return true;
 }
 
