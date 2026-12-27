@@ -7,7 +7,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -291,7 +291,7 @@ test("one-judge: a file flag that forbids removal keeps a folder that may otherw
 test("one-judge: the backstop roots are the temp folder, the scratch folder and each code folder that is not a checkout", async () => {
 	const home = mkdtempSync(join(tmpdir(), "home-"));
 	for (const p of ["worktrees/a/.git", "worktrees/b/.git", "repos/lone/.git", "repos/notes"]) mkdirSync(join(home, p), { recursive: true });
-	assert.deepEqual(await backstopRoots(home), [tmpdir(), platform.scratchRoot(), join(home, "worktrees")]);
+	assert.deepEqual(await backstopRoots(home), [tmpdir(), platform.scratchRoot(), join(home, "worktrees")].map((p) => realpathSync(p)));
 });
 
 test("one-judge-flags-last: the file flags are read only for a folder about to go, after the idle question", { skip: process.platform !== "darwin" }, async () => {
