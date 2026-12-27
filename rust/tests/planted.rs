@@ -11,6 +11,15 @@ use swarmjanitor::rulejudge::{judge_process, not_ported, rules, Look};
 use swarmjanitor::shapes::{find, FindCtx, PORTED};
 use swarmjanitor::types::{Process, Verdict};
 
+#[path = "planted/procs.rs"]
+mod procs;
+#[path = "planted/repo.rs"]
+mod repo;
+#[path = "planted/tmp.rs"]
+mod tmp;
+#[path = "planted/caches.rs"]
+mod caches;
+
 const FINISHED: &str = "node --test planted-finished.test.mjs";
 const LIVE: &str = "node --test planted-kept.test.mjs";
 
