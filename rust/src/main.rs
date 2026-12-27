@@ -185,7 +185,7 @@ fn main() {
     file_roots.extend(record_dirs.iter().cloned());
     let streaming = swarmjanitor::start_events_with_files(&watched, &file_roots);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
-        let list = dir.join("transcripts.list");
+        let list = dir.join(swarmjanitor::owners::transcripts::LIST_FILE);
         let mut t = Transcripts::for_loop(h, list.to_str());
         t.attach_file_events();
         t.keep_answers();
