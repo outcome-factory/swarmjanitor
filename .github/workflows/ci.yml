@@ -66,6 +66,9 @@ jobs:
       # The Node tests that read files of rust/.
       - if: steps.scope.outputs.mac != 'none'
         run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
+      # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `node` job runs on a Mac).
+      - if: steps.scope.outputs.mac == 'all'
+        run: node ops/node-tests.mjs linux | xargs node --test --test-timeout=170000 --test-force-exit
 
   mac:
     needs: linux
@@ -98,7 +101,7 @@ jobs:
           echo "Rust loop peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
           test -n "$peak" && test "$peak" -le 5242880
 
-  # Swift and Node tests, at the same time as `mac`. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
+  # Swift tests and the Mac-bound Node tests, at the same time as `mac`. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
   node:
     needs: linux
     if: needs.linux.outputs.mac == 'all'
@@ -112,7 +115,8 @@ jobs:
         with:
           node-version: 22
       - run: swift test --package-path mac
-      - run: npm test
+      # Only the test files that need a Mac; the Linux job runs the rest.
+      - run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
 
   # Shows on a pull request whose merge makes a release; skipped when it makes none. Not part of `ci`, so never required.
   release-due:

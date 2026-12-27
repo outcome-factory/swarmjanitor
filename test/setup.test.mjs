@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -778,4 +778,20 @@ test("update-rust-only-then-node: the engine keeps its recorded code, so a later
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1" });
 	assert.equal(update({ dir, root, auto: true, git: fakeGit({ head: "c3", release: "c3", diff: "bin/swarmjanitor.mjs\0" }), launchctl, uid: 501, dry }).changes.length, 1);
 	assert.equal(restarts.length, 1);
+});
+
+test("setup-writes-claude-settings-by-rename: the hook is written to a temp file renamed over the settings, through a link, leaving no temp file", async () => {
+	const home = newHome();
+	const real = join(home, "dotfiles", "claude-settings.json");
+	write(real, { model: "made-up" });
+	const link = claudeSettingsPath(home);
+	mkdirSync(join(link, ".."), { recursive: true });
+	symlinkSync(real, link);
+	const before = statSync(real).ino;
+	const r = await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [], ...fakeLaunchctl() });
+	assert.deepEqual(r.problems, []);
+	assert.ok(lstatSync(link).isSymbolicLink());
+	assert.notEqual(statSync(real).ino, before);
+	assert.ok(json(real).hooks);
+	assert.deepEqual(readdirSync(join(real, "..")), ["claude-settings.json"]);
 });

@@ -112,11 +112,11 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
 - **Guards, beside the loops:** one `top` reading a minute (it costs about 0.8 s of system CPU, so every 5 minutes while fseventsd is under 50 MB) gives fseventsd's memory; past 200 MB it is restarted
   through the Mac app's named helper; with no app, or the helper off, the guard tries the old one-command rule once
   (`sudo -n /usr/bin/killall fseventsd`), which works only where that rule is already there and never asks for a
-  password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB, for at most 30 minutes in a row. Every hour the
+  password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB, for at most 30 minutes in a row. Every 6 hours the
   code folders are found again, in slices of 50 ms with a rest of 3 s after each, so the search's CPU spreads over
   about four minutes and no minute carries it all; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
-  A start checks a minute after it, or an hour after the last engine's check when that is later.
+  A start checks a minute after it, or 6 hours after the last engine's check when that is later.
 - **Busy Apple services, a little before the Mac is hot:** when CPU stays over 65 percent for 30 seconds or memory
   pressure leaves normal, the services guard pauses the busy Apple background services (photo analysis, the search
   indexer updater, Siri, contacts) and runs debloat, which switches off the unused ones that can stay off (the list
