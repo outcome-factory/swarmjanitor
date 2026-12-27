@@ -162,6 +162,7 @@ When a project folder comes or goes during the gap, the history folder's own pri
 
 ### Process reads
 
+- The walk's judge lets go of its look and of its per-process reading table when the walk ends (`Judge::end`), so the process list is not held between two walks and does not add to the peak of the transcript turn that follows. The next walk reads every process again once.
 - The list of process ids once for each pass (`proc_listpids`), then one `sysctl KERN_PROC_PID` record for each id, handed on at once and never held as a table: the whole `KERN_PROC_ALL` table is 648 bytes a process, which raised the loop's peak footprint by about 0.4 MB. Footprint, path, open files and command line are read only for a process a question needs, because the cost is one system call for each process or file.
 - What a process showed is kept under its pid and start time, which name one process for good. A known process is read again about once an hour.
 - The kernel refuses reads of another owner's processes. A refused read keeps the folder as in use.

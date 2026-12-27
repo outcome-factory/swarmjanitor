@@ -696,6 +696,12 @@ impl crate::run::Judge for Judging {
         ))
     }
 
+    fn end(&mut self) {
+        self.taken = None;
+        self.fresh = false;
+        self.kept.procs = Default::default();
+    }
+
     fn begin(&mut self) {
         if std::mem::take(&mut self.fresh) {
             return;
@@ -872,6 +878,19 @@ mod tests {
         assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
         // Both a read list and an unreadable one leave a protected list: the user's own alone when no process list.
         assert!(l.protected.is_some());
+    }
+
+    #[test]
+    fn a_judge_lets_go_of_its_look_and_its_process_cache_when_a_walk_ends() {
+        use crate::run::Judge;
+        let mut j = Judging::new(SessionPaths::under("/nonexistent-home"), None, 0, None);
+        j.begin();
+        assert!(j.taken.is_some());
+        j.end();
+        assert!(j.taken.is_none() && !j.fresh);
+        // The next walk takes a new look.
+        j.begin();
+        assert!(j.taken.is_some());
     }
 }
 

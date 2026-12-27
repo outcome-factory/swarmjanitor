@@ -125,6 +125,9 @@ pub struct LookSpec {
 /// the verdict for one folder. The verdicts are counted and logged, never acted on.
 pub trait Judge {
     fn begin(&mut self);
+    /// Called once a walk has judged its folders: the judge lets go of the look it took, so the process list it holds
+    /// is not kept between two walks. The next `begin` takes a new look.
+    fn end(&mut self) {}
     fn ask(&mut self, path: &str) -> Verdict;
     /// The verdict with the number of the question that decided it, which the cache records beside a keep. A judge
     /// that gives no number answers 0.
@@ -656,6 +659,9 @@ fn walk_once<W: Write>(
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
     drop(std::mem::take(&mut slow.asked));
+    if let Some(j) = job.judge.as_deref_mut() {
+        j.end();
+    }
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {
             // The head line is kept as it was read; the verdicts are what this walk saw and judged.
