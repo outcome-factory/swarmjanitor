@@ -181,7 +181,6 @@ export function plist({ checkout, node, parent, posthogKeyRef, linearKeyFile, lo
 	if (env !== undefined && !m) throw new Error("--env takes NAME=value");
 	const script = join(checkout, "ops", "error-tickets.mjs");
 	const line =
-		`git -C ${sh(checkout)} pull -q --ff-only >/dev/null 2>&1; ` +
 		`exec ${sh(node)} ${sh(script)} run --parent ${sh(parent)} --posthog-key-ref ${sh(posthogKeyRef)} --linear-key-file ${sh(linearKeyFile)}`;
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

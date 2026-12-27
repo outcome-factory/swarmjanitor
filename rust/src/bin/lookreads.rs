@@ -16,7 +16,7 @@
 //! transcripts and bytes it read and the footprint),
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
 //! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
-//! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
+//! `flags <tree> <passes>` (the file-flag scan of one folder), plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
 //! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`), and the judging of each
 //! candidate: `lookreads judge <folders> <passes>` takes one look (real processes, an empty home) and asks the judge about
 //! `folders` made-up folders (each with a `.git` entry) and about every process the candidate rule `orphan_of` picks.
@@ -430,6 +430,20 @@ fn main() {
                 "events",
                 &format!("sessions {n} changed_each_pass {changed} answered {answered}"),
             );
+        }
+        "flags" => {
+            // `flags <tree> <passes>`: the file-flag scan (`flagged_in`) of one folder.
+            let Some(tree) = args.get(2) else {
+                eprintln!("usage: lookreads flags <tree> <passes>");
+                std::process::exit(2);
+            };
+            let mut found = 0;
+            let before = cpu_ms();
+            for _ in 0..arg(&args, 3) {
+                found = swarmjanitor::lookread::flagged_in(tree).len();
+            }
+            let each = (cpu_ms() - before) / arg(&args, 3) as f64;
+            done("flags", &format!("flagged {found} each_ms {each:.3}"));
         }
         "gensessions" => {
             let Some(root) = args.get(2) else {

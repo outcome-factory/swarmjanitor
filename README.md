@@ -22,13 +22,13 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` (from npm's global folder and from `~/.local`) and deletes
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard still tries the same one-command rule when the Mac app's helper is off).
-- **`swarmjanitor update`** moves the installed git checkout to the remote's main. It
+- **`swarmjanitor update`** moves the installed git checkout to the newest release, never to a merge between two releases. It
   restarts the engine through launchd, after building the probe again, whenever the code the engine started from
-  (`engine.json` beside its lock) differs from the installed copy, however the copy got there: this run, or another
-  program's `git pull`. While a git checkout's engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
-  is left running, and restarts itself on the new commit once the walk ends. The update job runs it with `--auto` every 5 minutes, which does nothing unless
-  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. So a merged fix runs within 5
-  minutes. The same run loads the engine job again when its file exists but the job is not loaded, and prints
+  (`engine.json` beside its lock) differs from the installed copy. While the engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
+  is left running, and a later run restarts it once the walk ends. Nothing else restarts it for new code, so one release is one restart. The update job runs it with `--auto` every 5 minutes, which does nothing unless
+  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. A release is made at most once a day, from the
+  commit of main that passed the daily run of every check, and only when the code an installed copy runs changed
+  (`.github/workflows/release.yml`); a fix that cannot wait is released by starting that workflow by hand. The same run loads the engine job again when its file exists but the job is not loaded, and prints
   `loaded the engine job again`. A reload of a job tries its bootstrap for about 10 seconds, until launchd has let go
   of the old job, and a failed one names launchctl's own error. The engine names the commit it runs in its start line
   and in each self line (`commit`), and at start brings an update job written by an older setup up to date.
@@ -39,9 +39,7 @@ Each prints one line per change and changes nothing on a second run.
 
 `swarmjanitor run` is the one background process; launchd starts it at login and again whenever it dies
 (`io.github.swarmjanitor.engine`). A second start finds the lock (`~/.swarmjanitor/engine.pid`) held and exits.
-Each minute it reads the commit of its code folder again; once the folder is at another commit, however it got there,
-the engine exits with code 75 and launchd starts it on the new code; a walk that runs ends first (at most 15 minutes),
-so merges in a row never cut every walk.
+It keeps the code it started from until `swarmjanitor update` restarts it on a new release.
 
 - **Watch, every second:** memory pressure, CPU and free disk, by system calls. No program starts.
 - **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, then every 5 seconds while it stays there, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
