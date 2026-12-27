@@ -102,5 +102,5 @@ test("release-no-schedule: main starts the release workflow on each push, no sch
 	assert.match(ci, /^ {2}release-due:\n {4}name: release due\n/m);
 	assert.match(ci, /needs\.linux\.outputs\.release != ''/);
 	// Not required: the `ci` check does not wait for it.
-	assert.match(ci, /^ {4}needs: \[linux, mac, node\]$/m);
+	assert.match(ci, /^ {4}needs: \[linux, mac\]$/m);
 });
