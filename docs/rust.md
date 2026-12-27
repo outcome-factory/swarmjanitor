@@ -143,7 +143,7 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 
 - The readers are asked in order: desktop, headless, a board, each owner command. The first `no` keeps the item. `Over` needs a `yes` and no `no`. A reader that cannot be loaded never makes an item removable.
 - A missing library, file or table keeps every item.
-- An owner command gets the item's path as its last argument and 10 seconds. A failure keeps the item. `owners/command.rs` is the one file that starts a program.
+- An owner command gets the item's path as its last argument and 10 seconds. A failure keeps the item. `owners/command.rs` starts the owner command and `gitcli.rs` starts git (read subcommands only); these are the only two files that start a program.
 - Board files are read only, through the system `libsqlite3`, loaded with `dlopen`. No row is kept, only a hash of each id. The file is opened with a 64 KiB page cache and no memory map (`PRAGMAS` in `sys/sqlite.rs`), because the library's default cache is 2000 pages and a board file is read once. The hashes stay between looks with a stamp of each file (its size and change time, the change counter in its header, and the size and change time of its write-ahead log, `file_stamp` in `owners/board.rs`); a look that finds the same stamps reads no file, and a stamp that cannot be read reads the rows.
 
 ### Same-choice compare
@@ -200,7 +200,11 @@ The first line of the cache file is megabytes of the Node engine's own records o
 
 ### Files the Rust engine may write
 
-- Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
+- Only its own lock and state files, each written by one source file that `rust/tests/no_harm.rs` allows:
+  - `spell.json`, `cache.json`, the kept list of the transcript history and `walk-big.list` (the counts of the roots past the walk's cap) are written through a temporary file and a rename.
+  - `choice-rust.jsonl` is appended to, not renamed over; only its roll to `choice-rust.old.jsonl` is a rename.
+  - The commands write `metrics` and `ended/<pid>` in place, with no temporary file or rename, and remove `metrics-id` and `halt`.
+  - The lock and the report (`rust-report.json`) are not renamed over either.
 - A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
 - The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
 - The cache is read and rewritten a line at a time, and is never held whole.

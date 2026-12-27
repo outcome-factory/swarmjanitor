@@ -1,9 +1,11 @@
-# Code scanning on every pull request. It only warns: it is not a required check. The `actions` language is left out: zizmor covers the workflow files.
+# Code scanning on every pull request (Swift only when mac/ or this file changes, and weekly on main). It only warns: it is not a required check. The `actions` language is left out: zizmor covers the workflow files.
 # JavaScript is the Node engine; Rust is rust/; Swift is the probe in mac/ (it needs a Mac and a build).
 name: codeql
 
 on:
   pull_request:
+  schedule:
+    - cron: '17 4 * * 1'
 
 permissions:
   contents: read
@@ -13,7 +15,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # Swift runs weekly on main, and on a pull request only when it changes mac/ or this workflow.
+          swift=false
+          if [ "$EVENT" != pull_request ]; then swift=true; fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          case "$changed" in
+            mac/* | *$'\n'mac/* | .github/workflows/codeql.yml | *$'\n'.github/workflows/codeql.yml*) swift=true ;;
+          esac
+          m='{"include":[{"language":"javascript-typescript","runner":"ubuntu-latest","build-mode":"none"},{"language":"rust","runner":"ubuntu-latest","build-mode":"none"}'
+          if [ "$swift" = true ]; then m="$m"',{"language":"swift","runner":"macos-26","build-mode":"manual"}'; fi
+          echo "matrix=$m]}" >> "$GITHUB_OUTPUT"
   analyze:
+    needs: scope
     name: analyze (${{ matrix.language }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -23,11 +51,7 @@ jobs:
       security-events: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {language: javascript-typescript, runner: ubuntu-latest, build-mode: none}
-          - {language: rust, runner: ubuntu-latest, build-mode: none}
-          - {language: swift, runner: macos-26, build-mode: manual}
+      matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
