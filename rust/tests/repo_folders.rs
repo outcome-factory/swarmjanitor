@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use swarmjanitor::foldrules::FOLDER_PORTED;
+use swarmjanitor::foldrules::folder_ported;
 use swarmjanitor::judge::Look;
 use swarmjanitor::repofolders::*;
 use swarmjanitor::rulejudge::not_ported;
@@ -22,7 +22,7 @@ const FIVE: [&str; 5] = [
 #[test]
 fn the_five_rules_are_no_longer_named_as_not_ported() {
     for n in FIVE {
-        assert!(FOLDER_PORTED.contains(&n), "{n}");
+        assert!(folder_ported().contains(&n), "{n}");
         assert!(!not_ported().contains(&n), "{n}");
     }
 }

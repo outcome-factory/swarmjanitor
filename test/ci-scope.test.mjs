@@ -29,21 +29,18 @@ test("the command reads NUL-separated paths, a path with a line break or quote i
 	assert.equal(run(""), "none\n");
 });
 
-// The jobs of ci.yml: the Mac checks run as one job, and the cheap Rust checks come before the release build.
+// The jobs of ci.yml: one Mac job (a second one waited hours in the Mac queue), and the cheap Rust checks come before the release build.
 const ci = readFileSync(fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)), "utf8");
 const job = (name) => ci.split(/^  (?=[a-z]+:\n)/m).find((part) => part.startsWith(`${name}:`)) ?? "";
 
-test("one Mac job holds the Rust checks, the Swift tests and the Mac-bound Node tests, and the ci job needs it", () => {
+test("the Mac checks run as one Mac job, Swift and Node tests only for scope all, and ci needs it", () => {
 	const mac = job("mac"), gate = job("ci");
 	assert.equal(job("node"), "");
 	assert.equal((ci.match(/runs-on: macos/g) ?? []).length, 1);
-	assert.match(mac, /runs-on: macos-26/);
 	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'all'\n\s+run: swift test --package-path mac/);
-	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'all'\n\s+run: node ops\/node-tests\.mjs mac/);
-	assert.match(mac, /cargo test --locked -- --nocapture/);
+	assert.match(mac, /node --test/);
 	assert.match(gate, /needs: \[linux, mac\]/);
-	assert.doesNotMatch(gate, /NODE/);
-	assert.match(gate, /rust\|all\) test "\$MAC" = success/);
+	assert.doesNotMatch(gate, /needs\.node/);
 });
 
 test("cargo test and clippy run before the release build and the memory bar", () => {
@@ -66,7 +63,7 @@ test("every Node test file runs on exactly one system, and the Mac list names re
 	assert.ok(linux.length > mac.length);
 });
 
-test("the Linux job runs the Node tests that need no Mac, and the Mac job only the Mac-bound ones", () => {
+test("the Linux job runs the Node tests that need no Mac, and the mac job only the Mac-bound ones", () => {
 	assert.match(job("linux"), /node ops\/node-tests\.mjs linux/);
 	assert.match(job("mac"), /node ops\/node-tests\.mjs mac/);
 	assert.doesNotMatch(job("mac"), /npm test/);

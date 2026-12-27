@@ -1,7 +1,7 @@
-# CI in three jobs. `linux` runs for every pull request: what gives the same answer on any system.
+# CI in four jobs. `linux` runs for every pull request: what gives the same answer on any system.
 # `mac` runs only for a change that can act differently on macOS (ops/ci-scope.mjs decides), and only after `linux` is green:
 # GitHub runs at most 5 Mac jobs at once for the account, so each one that is not needed holds up every other pull request.
-# `mac` is one Mac job, so a pull request waits in the Mac queue once: the Rust checks always, the Swift and Mac-bound Node tests only for scope all.
+# One `mac` job: the Mac queue is the scarce thing (5 slots for the account), and a second Mac job per run waited hours behind other pull requests. The Rust checks come first, then the Swift and Node tests for scope all.
 # `ci` is the one required check: green only when each job that had to run is green.
 # Read-only token, no secrets, no publish. Every action is pinned to the full commit of its release tag.
 name: ci
@@ -59,7 +59,7 @@ jobs:
       # The Node tests that read files of rust/.
       - if: steps.scope.outputs.mac != 'none'
         run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
-      # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `node` job runs on a Mac).
+      # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `mac` job runs).
       - if: steps.scope.outputs.mac == 'all'
         run: node ops/node-tests.mjs linux | xargs node --test --test-timeout=170000 --test-force-exit
 
@@ -67,8 +67,8 @@ jobs:
     needs: linux
     if: needs.linux.outputs.mac != 'none'
     runs-on: macos-26
-    # A green run takes under 10 minutes; a hung test ends the job here instead of holding the runner.
-    timeout-minutes: 25
+    # A hung test ends the job here instead of holding the runner.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -93,12 +93,13 @@ jobs:
           peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
           echo "Rust loop peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
           test -n "$peak" && test "$peak" -le 5242880
-      # Swift tests and the Mac-bound Node tests, for a change that needs every check. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
+      # Swift tests and the Mac-bound Node tests, only for a change of scope all. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
       - if: needs.linux.outputs.mac == 'all'
         run: swift test --package-path mac
       # Only the test files that need a Mac; the Linux job runs the rest.
       - if: needs.linux.outputs.mac == 'all'
         run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
+
 
   ci:
     needs: [linux, mac]
@@ -115,6 +116,6 @@ jobs:
           test "$LINUX" = success
           case "$SCOPE" in
             none) test "$MAC" = skipped ;;
-            rust|all) test "$MAC" = success ;;
+            rust | all) test "$MAC" = success ;;
             *) exit 1 ;;
           esac
