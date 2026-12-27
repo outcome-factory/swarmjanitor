@@ -9,42 +9,42 @@ use std::path::PathBuf;
 use swarmjanitor::canary::{self, Planted};
 use swarmjanitor::fseventsd::{Cfg, Fseventsd, Verdict};
 use swarmjanitor::guards::{Guards, Marks, World};
-use swarmjanitor::jsonv::{self, Value};
+use swarmjanitor::json::{self, Json};
 use swarmjanitor::services::{self, Reading, Settings, Svc};
 use swarmjanitor::spotlight;
 
-fn cases() -> Vec<Value> {
+fn cases() -> Vec<Json> {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../test/guard-cases/guards.json"
     );
-    jsonv::parse(&fs::read_to_string(file).unwrap())
+    json::parse(&fs::read_to_string(file).unwrap())
         .unwrap()
         .arr()
         .to_vec()
 }
 
-fn of_kind(kind: &str) -> Vec<Value> {
+fn of_kind(kind: &str) -> Vec<Json> {
     cases()
         .into_iter()
-        .filter(|c| c.get("kind").and_then(Value::str) == Some(kind))
+        .filter(|c| c.get("kind").and_then(Json::as_str) == Some(kind))
         .collect()
 }
 
-fn id(c: &Value) -> &str {
-    c.get("id").and_then(Value::str).unwrap()
+fn id(c: &Json) -> &str {
+    c.get("id").and_then(Json::as_str).unwrap()
 }
 
-fn strs(v: Option<&Value>) -> Vec<String> {
-    v.map(Value::arr)
+fn strs(v: Option<&Json>) -> Vec<String> {
+    v.map(Json::arr)
         .unwrap_or(&[])
         .iter()
-        .map(|s| s.str().unwrap().to_string())
+        .map(|s| s.as_str().unwrap().to_string())
         .collect()
 }
 
-fn int(v: &Value, key: &str) -> i64 {
-    v.get(key).and_then(Value::num).unwrap() as i64
+fn int(v: &Json, key: &str) -> i64 {
+    v.get(key).and_then(Json::as_f64).unwrap() as i64
 }
 
 fn verdict(name: &str) -> Verdict {
@@ -60,11 +60,11 @@ fn fseventsd_gives_the_acts_of_node() {
     let cases = of_kind("fseventsd");
     assert!(cases.len() >= 4);
     for c in cases {
-        let app = c.get("app").and_then(Value::bool).unwrap();
-        let v = verdict(c.get("verdict").and_then(Value::str).unwrap());
+        let app = c.get("app").and_then(Json::as_bool).unwrap();
+        let v = verdict(c.get("verdict").and_then(Json::as_str).unwrap());
         let mut f = Fseventsd::new(Cfg::default(), None);
         for s in c.get("steps").unwrap().arr() {
-            let mb = s.get("mb").and_then(Value::num);
+            let mb = s.get("mb").and_then(Json::as_f64);
             let got = f.sample(mb, int(s, "t"), app, &v);
             assert_eq!(got, strs(s.get("acts")), "{} at {}", id(&c), int(s, "t"));
         }
@@ -81,12 +81,15 @@ fn the_guards_together_give_the_acts_of_node() {
     assert!(cases.len() >= 4);
     for c in cases {
         let start = int(&c, "start");
-        let at = c.get("spotlightAt").and_then(Value::num).map(|n| n as i64);
-        let phase = c.get("phaseMs").and_then(Value::num).unwrap_or(0.0) as i64;
+        let at = c
+            .get("spotlightAt")
+            .and_then(Json::as_f64)
+            .map(|n| n as i64);
+        let phase = c.get("phaseMs").and_then(Json::as_f64).unwrap_or(0.0) as i64;
         let mut g = Guards::new(start, Marks::default(), at, false, phase);
         for s in c.get("steps").unwrap().arr() {
             let t = int(s, "t");
-            let mb = s.get("mb").and_then(Value::num);
+            let mb = s.get("mb").and_then(Json::as_f64);
             let world = World {
                 reading: Reading::default(),
                 settings: &st,
@@ -96,26 +99,26 @@ fn the_guards_together_give_the_acts_of_node() {
             };
             let got = g.tick(t, &world, &mut || mb);
             assert_eq!(got, strs(s.get("acts")), "{} at {t}", id(&c));
-            let paused = s.get("paused").and_then(Value::bool).unwrap();
+            let paused = s.get("paused").and_then(Json::as_bool).unwrap();
             assert_eq!(g.deletes_paused(t), paused, "{} paused at {t}", id(&c));
         }
     }
 }
 
-fn settings_of(c: &Value) -> Settings {
+fn settings_of(c: &Json) -> Settings {
     let text = c.get("settings").map(render);
     services::settings(text.as_deref(), false)
 }
 
 /// Writes a case's settings object back as JSON text.
-fn render(v: &Value) -> String {
+fn render(v: &Json) -> String {
     match v {
-        Value::Null => "null".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::Num(n) => n.to_string(),
-        Value::Str(s) => format!("{s:?}"),
-        Value::Arr(a) => format!("[{}]", a.iter().map(render).collect::<Vec<_>>().join(",")),
-        Value::Obj(m) => format!(
+        Json::Null => "null".into(),
+        Json::Bool(b) => b.to_string(),
+        Json::Num(n) => n.to_string(),
+        Json::Str(s) => format!("{s:?}"),
+        Json::Arr(a) => format!("[{}]", a.iter().map(render).collect::<Vec<_>>().join(",")),
+        Json::Obj(m) => format!(
             "{{{}}}",
             m.iter()
                 .map(|(k, v)| format!("{k:?}:{}", render(v)))
@@ -131,16 +134,16 @@ fn the_services_tick_gives_the_switches_of_node() {
     assert!(cases.len() >= 5);
     for c in cases {
         let st = settings_of(&c);
-        let mut record = c.get("record").and_then(Value::bool).unwrap_or(false);
+        let mut record = c.get("record").and_then(Json::as_bool).unwrap_or(false);
         let mut g = services::Guard::new(record);
         for s in c.get("steps").unwrap().arr() {
-            if s.get("dropRecord").and_then(Value::bool) == Some(true) {
+            if s.get("dropRecord").and_then(Json::as_bool) == Some(true) {
                 record = false;
             }
             let t = int(s, "t");
-            let pressure = s.get("pressure").and_then(Value::str).unwrap();
+            let pressure = s.get("pressure").and_then(Json::as_str).unwrap();
             let reading = Reading {
-                cpu_pct: s.get("cpu").and_then(Value::num),
+                cpu_pct: s.get("cpu").and_then(Json::as_f64),
                 pressure,
             };
             let sw = g.tick(t, &reading, &st, record);
@@ -157,13 +160,13 @@ fn the_services_tick_gives_the_switches_of_node() {
                 .map(|w| w.name().to_string());
             assert_eq!(
                 act.as_deref(),
-                s.get("act").and_then(Value::str),
+                s.get("act").and_then(Json::as_str),
                 "{} at {t}",
                 id(&c)
             );
             assert_eq!(
                 g.acted(),
-                s.get("acted").and_then(Value::bool).unwrap(),
+                s.get("acted").and_then(Json::as_bool).unwrap(),
                 "{} acted at {t}",
                 id(&c)
             );
@@ -171,21 +174,21 @@ fn the_services_tick_gives_the_switches_of_node() {
     }
 }
 
-fn running(c: &Value) -> HashMap<String, i32> {
+fn running(c: &Json) -> HashMap<String, i32> {
     match c.get("running") {
-        Some(Value::Obj(m)) => m
+        Some(Json::Obj(m)) => m
             .iter()
-            .map(|(k, v)| (k.clone(), v.num().unwrap() as i32))
+            .map(|(k, v)| (k.clone(), v.as_f64().unwrap() as i32))
             .collect(),
         _ => HashMap::new(),
     }
 }
 
-fn busy_of(c: &Value, pids: &HashMap<String, i32>) -> HashSet<i32> {
+fn busy_of(c: &Json, pids: &HashMap<String, i32>) -> HashSet<i32> {
     let cpu = |label: &str| {
         c.get("cpu")
             .and_then(|m| m.get(label))
-            .and_then(Value::num)
+            .and_then(Json::as_f64)
             .unwrap_or(50.0)
     };
     pids.iter()
@@ -194,7 +197,7 @@ fn busy_of(c: &Value, pids: &HashMap<String, i32>) -> HashSet<i32> {
         .collect()
 }
 
-fn list_of<'a>(c: &Value, st: &Settings) -> Vec<&'a Svc> {
+fn list_of<'a>(c: &Json, st: &Settings) -> Vec<&'a Svc> {
     let only = strs(c.get("onlyFor"));
     services::service_list(st)
         .into_iter()
@@ -212,7 +215,7 @@ fn a_switch_off_gives_the_acts_of_node() {
         let busy = busy_of(&c, &pids);
         let deny = strs(c.get("deny"));
         let fails = strs(c.get("disableFails"));
-        let app = c.get("app").and_then(Value::bool).unwrap();
+        let app = c.get("app").and_then(Json::as_bool).unwrap();
         let allowed = |s: &Svc, _pid: Option<i32>| !deny.iter().any(|d| d == s.label);
         let got = services::plan_off(
             &list_of(&c, &st),
@@ -226,16 +229,16 @@ fn a_switch_off_gives_the_acts_of_node() {
     }
 }
 
-fn record_of(c: &Value) -> services::Record {
+fn record_of(c: &Json) -> services::Record {
     let r = c.get("record").unwrap();
     let pairs = |name: &str| -> Vec<(String, i32)> {
         r.get(name)
-            .map(Value::arr)
+            .map(Json::arr)
             .unwrap_or(&[])
             .iter()
             .map(|e| {
                 (
-                    e.get("label").and_then(Value::str).unwrap().to_string(),
+                    e.get("label").and_then(Json::as_str).unwrap().to_string(),
                     int(e, "pid") as i32,
                 )
             })
@@ -244,13 +247,13 @@ fn record_of(c: &Value) -> services::Record {
     services::Record {
         off: r
             .get("off")
-            .map(Value::arr)
+            .map(Json::arr)
             .unwrap_or(&[])
             .iter()
             .map(|e| {
                 (
-                    e.get("label").and_then(Value::str).unwrap().to_string(),
-                    e.get("ran").and_then(Value::bool).unwrap(),
+                    e.get("label").and_then(Json::as_str).unwrap().to_string(),
+                    e.get("ran").and_then(Json::as_bool).unwrap(),
                 )
             })
             .collect(),
@@ -285,7 +288,7 @@ fn a_restore_gives_the_acts_of_node() {
         let got = services::plan_restore(
             &record_of(&c),
             &running(&c),
-            c.get("app").and_then(Value::bool).unwrap(),
+            c.get("app").and_then(Json::as_bool).unwrap(),
         );
         assert_eq!(got, strs(c.get("expect")), "{}", id(&c));
     }
@@ -335,7 +338,7 @@ fn the_code_folders_and_the_check_give_the_acts_of_node() {
         want.sort();
         assert_eq!(got, want, "{}: folders", id(&c));
         let indexed: Vec<String> = strs(c.get("indexed"));
-        let acts = spotlight::check_plan(&indexed, c.get("app").and_then(Value::bool).unwrap());
+        let acts = spotlight::check_plan(&indexed, c.get("app").and_then(Json::as_bool).unwrap());
         assert_eq!(acts, strs(c.get("acts")), "{}: acts", id(&c));
         fs::remove_dir_all(&home).unwrap();
     }
@@ -368,21 +371,21 @@ fn a_canary_run_gives_the_lost_and_the_halt_of_node() {
             })
             .collect();
         let goes: Vec<String> = goes.iter().map(|n| path(n)).collect();
-        let halted = c.get("halted").and_then(Value::bool).unwrap_or(false);
-        let retest = c.get("retest").and_then(Value::bool).unwrap_or(false);
+        let halted = c.get("halted").and_then(Json::as_bool).unwrap_or(false);
+        let retest = c.get("retest").and_then(Json::as_bool).unwrap_or(false);
         let out = canary::after_run(&list, &goes, retest, halted.then_some("halt text\n"));
         let want = c.get("expect").unwrap();
         assert_eq!(out.lost, strs(want.get("lost")), "{}: lost", id(&c));
         let after = out.halt || (halted && out.cleared.is_none());
         assert_eq!(
             after,
-            want.get("halted").and_then(Value::bool).unwrap(),
+            want.get("halted").and_then(Json::as_bool).unwrap(),
             "{}: halted",
             id(&c)
         );
         assert_eq!(
             out.cleared.is_some(),
-            want.get("cleared").and_then(Value::bool).unwrap(),
+            want.get("cleared").and_then(Json::as_bool).unwrap(),
             "{}: cleared",
             id(&c)
         );
@@ -392,12 +395,12 @@ fn a_canary_run_gives_the_lost_and_the_halt_of_node() {
 #[test]
 fn the_canary_clock_gives_the_plants_of_node() {
     for c in of_kind("canary-tick") {
-        let phase = c.get("phaseMs").and_then(Value::num).unwrap_or(0.0) as i64;
-        let mut last = c.get("lastAt").and_then(Value::num).map(|n| n as i64);
+        let phase = c.get("phaseMs").and_then(Json::as_f64).unwrap_or(0.0) as i64;
+        let mut last = c.get("lastAt").and_then(Json::as_f64).map(|n| n as i64);
         for s in c.get("steps").unwrap().arr() {
             let t = int(s, "t");
-            let halted = s.get("halted").and_then(Value::bool).unwrap_or(false);
-            let retest = s.get("retest").and_then(Value::bool).unwrap_or(false);
+            let halted = s.get("halted").and_then(Json::as_bool).unwrap_or(false);
+            let retest = s.get("retest").and_then(Json::as_bool).unwrap_or(false);
             let got = canary::should_plant(
                 t,
                 last,
@@ -409,7 +412,7 @@ fn the_canary_clock_gives_the_plants_of_node() {
             );
             assert_eq!(
                 got,
-                s.get("plant").and_then(Value::bool).unwrap(),
+                s.get("plant").and_then(Json::as_bool).unwrap(),
                 "{} at {t}",
                 id(&c)
             );
