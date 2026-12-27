@@ -2,7 +2,7 @@
 //! the first keep wins. The safety rule comes first: a state that cannot be read (no process list, no session records,
 //! git that failed, a user that cannot be read) is a keep, never a guess. The judge only answers; it removes nothing.
 //!
-//! Ported: the process rules that go by shape (`shapes::PORTED`), the protected list and the never-reached folders.
+//! Ported: the process rules that go by shape (`shapes::ported`), the protected list and the never-reached folders.
 //! Not ported yet: the other process rules (they need the owner readers of OSS-5002) and the folder rules (they need
 //! the folder facts of OSS-5004); each of them keeps its item, saying so. See `NOT_PORTED`.
 
@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use crate::json::{self, Json};
 use crate::protected::{self, Entry};
-use crate::shapes::PORTED;
+use crate::shapes::ported;
 use crate::types::{GitAnswer, OwnerAnswer, Process, Verdict};
 
 const FACTS: &str = include_str!("../../src/facts.json");
@@ -22,7 +22,7 @@ pub fn gate_folder(rule_name: &str, verdict: Verdict) -> Verdict {
     if !matches!(verdict, Verdict::Remove(_)) {
         return verdict;
     }
-    let ported = crate::foldrules::FOLDER_PORTED.contains(&rule_name);
+    let ported = crate::foldrules::folder_ported().contains(&rule_name);
     match rule(rule_name) {
         Some(r) if r.folder && !ported => Verdict::Keep(format!(
             "rule {rule_name} is not ported to Rust yet, so the folder stays"
@@ -127,7 +127,7 @@ pub fn not_ported() -> Vec<&'static str> {
     rules()
         .iter()
         .map(|r| r.name.as_str())
-        .filter(|n| !PORTED.contains(n) && !crate::foldrules::FOLDER_PORTED.contains(n))
+        .filter(|n| !ported().contains(n) && !crate::foldrules::folder_ported().contains(n))
         .collect()
 }
 
@@ -239,7 +239,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     if look.off.contains(rule_name) {
         return Verdict::keep("its rule is off");
     }
-    if !PORTED.contains(&rule_name) {
+    if !ported().contains(&rule_name) {
         return Verdict::Keep(format!(
             "rule {rule_name} is not ported to Rust yet, so the item stays"
         ));
