@@ -97,6 +97,7 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
+import { createRemovalsCheck } from "./results.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
@@ -304,7 +305,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const walkRoots = heldRoots(() => job("roots", () => roots()), cache, { phaseMs: HOUR_PHASES.roots });
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
-	canary ??= createCanary({ dir, commit: tested, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
+	const removals = createRemovalsCheck({ dir });
+	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
 	// The heavy-command trial (heavy-trial.mjs): every 10 minutes, kept across restarts in the cache.
 	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
@@ -385,7 +387,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
 	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
 	act ??= realAct({ report, processes: listProcesses, engineDir: dir, ...actDeps });
-	const relief = createRelief({ dir, log, onBack: (b) => report.cameBack?.(b), actMany: act.many && (async (items) => ((stopped || canary.halted()) ? items.map(() => ({})) : act.many(items))), act: async (item) => {
+	const relief = createRelief({ dir, log, onChecked: (r) => removals.checked(r), onBack: (b) => report.cameBack?.(b), actMany: act.many && (async (items) => ((stopped || canary.halted()) ? items.map(() => ({})) : act.many(items))), act: async (item) => {
 			// A lost canary halts every act but a resume, which only undoes a pause or a slow, until a person looks.
 			// A stop ends a batch of removals at its next folder, so the walk ends, and saves its verdicts, within the stop's wait.
 			if ((stopped || canary.halted()) && item.act !== "resume") return {};
@@ -830,6 +832,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const claimed = claims.line();
 			if (claimed && !stopped) log({ claimHour: claimed });
 			rotateLog(join(dir, "engine.log"));
+			removals.hour();
 			if (!stopped) await checkTickets();
 		});
 	const hourNext = () => {

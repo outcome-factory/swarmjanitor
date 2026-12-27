@@ -20,6 +20,10 @@ An error's class is `<place>:<kind>`. The place is one of `fast-loop`, `slow-loo
 else a standard error name (`TypeError`), else `Error`; the error-ticket watch adds `NotLoaded`, `PassFailed` and
 `Stale`, and the probe `Exited` (it ended by itself or by a signal) and `TimeoutError` (it gave no answer).
 
+## results.jsonl
+
+`results.jsonl` in the settings folder holds the engine's own checks, one JSON line for each reading, append only, kept 60 days. It holds counts and rule names, never a path. The check `removals` asks, ten minutes after each removal or stop, whether the item was used again. Each hour adds `{"at","check":"removals","engine":"node","n","stops"}`: `n` the removals and stops checked, `stops` how many were programs. Each item that came back, and each lost planted item, adds `{"at","check":"removals","engine":"node","fault":true,"rule","item"}`. A folder that is there again and newer than its removal is a fault. A program that runs again is a fault when its parent is a live process other than launchd; a start with launchd as its parent is a scheduled job and no fault.
+
 ## Metrics
 
 Metrics are off until you turn them on. While they are off nothing is sent.
