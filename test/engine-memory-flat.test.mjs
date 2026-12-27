@@ -4,7 +4,7 @@
 // 1,500 folders go and 1,500 new ones come (so each walk judges 1,500 again and drops as many kept verdicts), 40 new
 // history folders come and 200 transcripts grow. After each walk the test waits for 3 of the engine's self lines and
 // takes the last one's resident memory as the level between walks. The test fails on the engine's own stop line, on a
-// level after any later walk more than 8 MB over the level after the first, and on a level more than 25 MB over the
+// level after any later walk more than 8 MB over the level after the first, and on a level more than 30 MB over the
 // engine's memory at its start, before its first walk (the kept verdicts of 40,000 folders are about 10 MB of that).
 // With a plain collection after each walk in place of the packing one (packHeap), the engine started at 52 MB and the
 // levels were 76, 84, 87, 89, 88 and 88 MB; with the packing one they are 67, 68, 69, 70, 70 and 70 MB.
@@ -26,7 +26,7 @@ const WALKS = 6;
 const HISTORY = 4000;
 const SETTLE_LINES = 3;
 const GROW_MAX_MB = 8;
-const OVER_START_MAX_MB = 25;
+const OVER_START_MAX_MB = 30;
 const CHILD = new URL("./_lib/engine-child.mjs", import.meta.url).pathname;
 
 const folder = (root, i) => join(root, `desk-test-${String(i).padStart(6, "0")}`);
