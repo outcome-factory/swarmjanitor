@@ -1,7 +1,7 @@
 /**
  * src/sizer.mjs — sizes the folders the walk left alone and did not measure, a little each pass, at low priority.
  * Sizes are kept in `sizes.json` in the settings folder (path -> bytes) so they last across restarts. Each pass sizes
- * the folders that have none yet, one niced `du -sk` each, one at a time (the many children of one parent, such as the temp folder, go to one niced `du -sk` for each batch of 100, so a cut pass keeps its progress), and stops at its time budget; a folder gone from the status is forgotten. The sizing never runs while
+ * the folders that have none yet, one niced `du -sk` each, one at a time (the many children of one parent, such as the temp folder, go to one niced `du -sk` for each batch of 25, so a cut pass keeps its progress), and stops at its time budget; a folder gone from the status is forgotten. The sizing never runs while
  * the engine is hot, so it adds no load when the Mac is busy. It has its own clock (`createSizer`), not the end of a walk:
  * on a busy Mac a walk is cut by a restart or held by hot memory for hours, and the sizing would wait as long.
  */
@@ -11,12 +11,16 @@ import { dirname, join } from "node:path";
 import { platform } from "./platform/index.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 
-/** The wall time one sizing pass spends, the quiet time after one before the next begins, and the wait after the engine starts. */
-export const SIZER_MARKS = { budgetMs: 20_000, gapMs: 300_000, startMs: 60_000 };
+/**
+ * The wall time one sizing pass spends, the quiet time after one before the next begins, and the wait after the engine starts.
+ * A niced du uses about half a second of CPU for each second it runs: a 20 s pass cost 10 s of CPU, 17 to 21 percent of one
+ * core in its minute. 8 s is about 4 s of CPU, 7 percent of a core in the minute, and the 2 minute gap keeps the same sizing time an hour.
+ */
+export const SIZER_MARKS = { budgetMs: 8_000, gapMs: 120_000, startMs: 60_000 };
 
 /** A parent with at least this many unsized children has them measured in batches of one du each, not one du for each child. */
 export const BULK_MIN = 8;
-export const BULK_BATCH = 100;
+export const BULK_BATCH = 25;
 
 export const sizesFile = (dir) => join(dir, "sizes.json");
 
