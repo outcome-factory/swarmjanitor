@@ -11,7 +11,7 @@ import { ruleFacts } from "../facts.mjs";
 // A runner that fetches a package and runs it, and the caches those runners run packages from.
 const RUNNER = /^(?:npx|uvx|bunx|pnpx)$/;
 const RUNNER_WORDS = /^(?:\S*\/)?(?:npm|pnpm|yarn)\s+(?:exec|dlx)\s|^(?:\S*\/)?uv\s+tool\s+run\s/;
-const RUNNER_CACHE = /\/_npx\/|\/\.npm\/_npx\/|\/uv\/archive-v\d|\/uv\/tools\/|\/\.cache\/uv\/|\/bunx-/;
+const RUNNER_CACHE = /\/_npx\/|\/\.npm\/_npx\/|\/uv\/archive-v\d|\/\.cache\/uv\/|\/bunx-/;
 
 /** True when `command` is a tool server started by a package runner, or that runner itself. */
 export function toolServerShaped(command) {

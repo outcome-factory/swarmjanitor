@@ -3,7 +3,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -82,6 +82,9 @@ test("unconnected-tool-server: a tool server whose client is gone ends; one unde
 		proc(700, 1, "claude"),
 	]);
 	assert.deepEqual(goes(r, "unconnected-tool-server"), [[500, "end"]]);
+	// A server a user installed with `uv tool install` lasts: its folder is no runner cache.
+	assert.ok(!toolServerShaped("/Users/foo/.local/share/uv/tools/acme-server/bin/python /Users/foo/.local/share/uv/tools/acme-server/bin/acme-server"));
+	assert.ok(toolServerShaped("/Users/foo/.cache/uv/archive-v0/ab12/bin/python /Users/foo/.cache/uv/archive-v0/ab12/bin/acme-server"));
 });
 
 test("idle-dev-server: a server with no request for 60 minutes ends; one that served, or holds a connection, stays", async () => {
@@ -137,6 +140,12 @@ test("quiet-headless-job: a job quiet for 30 minutes with no live board run ends
 	const guarded = await pass([claudeJob], { now: T0, sessionsDir, historyDir, boards: [{ db, worktrees }] });
 	assert.equal(guarded.rules["quiet-headless-job"].candidates, 1);
 	assert.deepEqual(goes(guarded, "quiet-headless-job"), []);
+	// A job whose transcript is not at the direct path is not judged quiet, however old it started.
+	const lost = job(905, "run-done", old);
+	rmSync(join(historyDir, claudeScratchName(join(worktrees, "run-done")), "s-905.jsonl"));
+	const missing = await pass([lost], { now: T0, sessionsDir, historyDir, boards: [{ db, worktrees }] });
+	assert.equal(missing.rules["quiet-headless-job"].candidates, 1);
+	assert.deepEqual(goes(missing, "quiet-headless-job"), []);
 	// With no board set, a live board run cannot be ruled out: every job stays.
 	const none = await pass(processes, { now: T0, sessionsDir, historyDir });
 	assert.deepEqual(goes(none, "quiet-headless-job"), []);

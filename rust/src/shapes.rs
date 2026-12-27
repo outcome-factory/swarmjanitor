@@ -208,7 +208,7 @@ pub fn session_shaped(command: &str, scratch_root: Option<&str>) -> bool {
 // ── unconnected-tool-server ─────────────────────────────────────────────────
 
 fn runner_cache(s: &str) -> bool {
-    ["/_npx/", "/uv/tools/", "/.cache/uv/", "/bunx-"]
+    ["/_npx/", "/.cache/uv/", "/bunx-"]
         .iter()
         .any(|m| s.contains(m))
         || s.match_indices("/uv/archive-v").any(|(i, m)| {
@@ -895,6 +895,10 @@ mod tests {
         assert!(tool_server_shaped("npm exec @a/b"));
         assert!(tool_server_shaped("uvx acme"));
         assert!(!tool_server_shaped("npm exec"));
+        // A server installed with `uv tool install` lasts: its folder is no runner cache.
+        assert!(!tool_server_shaped(
+            "/h/.local/share/uv/tools/acme/bin/python /h/.local/share/uv/tools/acme/bin/acme"
+        ));
         assert!(tool_server_shaped(
             "node /h/.npm/_npx/1a/node_modules/.bin/x"
         ));

@@ -39,7 +39,11 @@ const world = () => [
 ];
 
 const READERS = { foreground: async () => new Set(), cwdOf: async () => new Map(), alive: () => true };
-const run = (rule, rows, { heat = HOT, marks = {} } = {}) => pass(rule, table(rows), { ctx: { ...READERS, ...heat }, marks: { ...MARKS, ...marks } });
+// `paused`: the pids the engine holds stopped (its pause records); by default every stopped row of the table.
+const run = (rule, rows, { heat = HOT, marks = {}, paused } = {}) => {
+	const held = paused ?? rows.filter((r) => r[2] === "T").map((r) => ({ pid: r[0], startKey: table([r])[0].startKey }));
+	return pass(rule, table(rows), { ctx: { ...READERS, ...heat, paused: held }, marks: { ...MARKS, ...marks } });
+};
 const stop = (rows, pids) => rows.map((r) => (pids.includes(r[0]) ? [r[0], r[1], "T", r[3], r[4]] : r));
 
 test("pause-bulk-work: the newest pausable run goes whole, then the next newest; never git, a model run or a watched run", async () => {
@@ -88,6 +92,15 @@ test("resume-bulk-work: once cool, the oldest stopped run is resumed, one a pass
 	assert.ok(r.items.every((g) => g.act === "resume"));
 	assert.deepEqual((await run(resume, stop(world(), [301, 302, 303]), { heat: COOL })).goes, [301, 302, 303]);
 	assert.deepEqual((await run(resume, world(), { heat: COOL })).goes, [], "nothing stopped, nothing to resume");
+});
+
+test("resume-bulk-work: a stopped run the engine did not pause is kept, and so is one with no pause records", async () => {
+	const rows = stop(world(), [201, 202]);
+	assert.deepEqual((await run(resume, rows, { heat: COOL, paused: [] })).goes, [], "the user's own stop stays stopped");
+	const only = [{ pid: 201, startKey: table([rows.find((r) => r[0] === 201)])[0].startKey }];
+	assert.deepEqual((await run(resume, rows, { heat: COOL, paused: only })).goes, [201], "only the process the engine paused");
+	const unread = await pass(resume, table(rows), { ctx: { ...READERS, ...COOL }, marks: MARKS });
+	assert.equal(unread.candidates, 0, "no record read, none resumed");
 });
 
 test("resume-bulk-work: never while hot or on a missing reading", async () => {

@@ -415,7 +415,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			memSpells.sawProcesses(processes);
 			// memSpell: a memory spell is open (the kernel's pressure, not CPU heat); memLong: it passed its pause mark.
 			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs), criticalSince: memSpells.criticalSince(), launchdJobs: () => readJobPids(platform.launchctlList) };
-			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards, listening: known ? listening : null, skipPids: [process.pid, probe?.pid].filter(Boolean) }, look, log, onSeen });
+			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards, listening: known ? listening : null, paused: relief.held(), skipPids: [process.pid, probe?.pid].filter(Boolean) }, look, log, onSeen });
 			report.sawFast(seen);
 			// A spell's line says whether one command of an agent held over the runaway share of the memory in any pass.
 			if (look.memSpell) {

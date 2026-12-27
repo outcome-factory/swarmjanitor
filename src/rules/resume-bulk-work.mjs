@@ -10,10 +10,12 @@ import { ruleFacts } from "../facts.mjs";
 export default {
 	...ruleFacts("resume-bulk-work"),
 	async find(ctx, marks) {
-		if (!isCool(ctx)) return [];
+		// Only a run the engine paused is resumed: a user's own stop (Ctrl-Z, a debugger) is theirs. No record read, none resumed.
+		if (!isCool(ctx) || !Array.isArray(ctx.paused)) return [];
 		const { runs } = await bulkRuns(ctx, marks);
-		const run = runs.filter((r) => !r.neverTouch && r.procs.some(isStopped)).sort((a, b) => a.started - b.started)[0];
-		return run ? run.procs.filter(isStopped).map((p) => inRun(run, p)) : [];
+		const run = runs.filter((r) => !r.neverTouch && r.procs.some((p) => isStopped(p) && ctx.paused.some((q) => q.pid === p.pid && q.startKey === p.startKey))).sort((a, b) => a.started - b.started)[0];
+		const ours = (p) => ctx.paused.some((q) => q.pid === p.pid && q.startKey === p.startKey);
+		return run ? run.procs.filter((p) => isStopped(p) && ours(p)).map((p) => inRun(run, p)) : [];
 	},
 	checks: [
 		({ pid, startKey, look }) => {

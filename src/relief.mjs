@@ -303,6 +303,9 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			return { acted, named, left, ...(waiting ? { waiting } : {}) };
 		},
 
+		/** The pauses and slows this engine holds, as `{ pid, startKey }`: what a resume rule may undo. */
+		held: () => paused.map(({ pid, startKey }) => ({ pid, startKey })),
+
 		/** Resumes every paused or slowed process once `pressed()` is false. */
 		async resume(pressed = () => false, { cpuHot = false } = {}) {
 			// A hold made for CPU heat ends with the CPU spell, whatever memory does.

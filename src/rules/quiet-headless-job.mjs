@@ -49,11 +49,13 @@ export default {
 				const { id, cwd } = jobs.get(p.pid);
 				const folder = cwd ? join(historyDir, claudeScratchName(cwd)) : null;
 				const wrote = folder ? Math.max(mtime(join(folder, `${id}.jsonl`)), mtime(join(folder, id))) : 0;
-				return { ...p, sessionId: id, cwd, boards, quietMs: now - Math.max(p.started ?? now, wrote) };
+				// No transcript at the direct path: where it writes is unknown, so the job is not judged quiet.
+				return { ...p, sessionId: id, cwd, boards, quietMs: wrote ? now - Math.max(p.started ?? now, wrote) : null };
 			});
 	},
 	checks: [noLiveBoardRun],
 	idle({ quietMs }, { quietMinutes }) {
+		if (quietMs == null) return "its transcript was not found, so its output cannot be read";
 		return quietMs >= quietMinutes * 60_000 ? null : `it wrote output within ${quietMinutes} minutes`;
 	},
 };
