@@ -48,7 +48,7 @@ jobs:
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
           echo "Mac checks: $mac" >> "$GITHUB_STEP_SUMMARY"
       # The tests that read words or pictures.
-      - run: node --test test/ci-scope.test.mjs test/metrics.test.mjs test/scorecard-note.test.mjs
+      - run: node --test test/ci-scope.test.mjs test/metrics.test.mjs test/scorecard-note.test.mjs test/readme.test.mjs
       - if: steps.scope.outputs.mac != 'none'
         run: cargo fmt --check
         working-directory: rust

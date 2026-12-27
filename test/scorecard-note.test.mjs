@@ -1,4 +1,4 @@
-// The Scorecard screen has its release note picture and a line in the README.
+// The Scorecard screen has its release note picture and a section in the dashboard guide.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -14,6 +14,6 @@ test("the note picture draws the picker, the rows and the hot graph", () => {
 	for (const m of svg.matchAll(/font-size="(\d+)"/g)) assert.ok(Number(m[1]) >= 10, `font ${m[1]}`);
 });
 
-test("the README tells of the Scorecard section", () => {
-	assert.match(read("README.md"), /## The scorecard in the app[\s\S]*Scorecard section[\s\S]*\/v1\/scorecard/);
+test("the dashboard guide tells of the Scorecard section", () => {
+	assert.match(read("docs/dashboard-api.md"), /## The scorecard in the app[\s\S]*Scorecard section[\s\S]*\/v1\/scorecard/);
 });

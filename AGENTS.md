@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Swarm Janitor is a Node engine (`src/`, `bin/`) with a Swift probe (`mac/`). A Rust engine is in `rust/`; the `engine` setting picks which one cleans (README, "The acts").
+Swarm Janitor is a Node engine (`src/`, `bin/`) with a Swift probe (`mac/`). A Rust engine is in `rust/`; the `engine` setting picks which one cleans ([docs/rules.md](docs/rules.md), "Which engine cleans").
 
 ## Before you edit `rust/`
 
@@ -8,7 +8,7 @@ Read [docs/rust.md](docs/rust.md) first. It holds the crates allowed, the thread
 
 ## Commands
 
-Node (unchanged): `node --test test/<file>.test.mjs` for one file; CI runs the whole suite.
+Node: `node --test test/<file>.test.mjs` for one file; CI runs the whole suite (`npm test`). Swift: `swift test --package-path mac` runs the Spotlight helper rules and the probe tests, and builds `swarmjanitor-probe`, which the Node engine test starts. CI runs both on macOS, Swift first.
 
 Rust (run from `rust/`; run only the tests of the code you changed, by name):
 
@@ -26,6 +26,10 @@ A change under `rust/` runs the Lint and Format commands before its commit, not 
 CI takes a GitHub Mac only for a change that needs one: words and pictures take none, a change in `rust/` alone takes the Rust checks, anything else takes every check (`ops/ci-scope.mjs`).
 
 The engine runs on macOS only. Linux can build and unit-test the pure parts; a number measured on Linux is labelled Linux and never stands for a Mac number.
+
+## Docs
+
+The README is the page a new visitor reads: what the tool does, what it clears, what it never touches, how to install and remove it. Engine detail lives in `docs/`: [engine.md](docs/engine.md) (loops, logs, self-test), [rules.md](docs/rules.md) (owners, rules, the judge, the acts), [commands.md](docs/commands.md) (every command, setting and the removal steps) and [dashboard-api.md](docs/dashboard-api.md). Change the guide in the same pull request as the behaviour it describes. A README claim, number or command must have been run or read from code; `test/readme.test.mjs` checks the links and the order of the README. A change to visible README text needs the owner's yes again.
 
 ## Rules
 
