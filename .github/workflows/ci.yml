@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
           # The full history, so the leak guard can compare this branch's first commit with the base's. A one-commit checkout gives a different first commit and the guard refuses it as old history.
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # The checkout of a pull request is its merge with the base, so the first parent is the base. No renames: both paths of a moved file count.
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB (docs/rust.md) on a loop that takes its look.
