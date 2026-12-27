@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { SPELL, appQuit, memorySpells, spellFile } from "../src/spells.mjs";
+import { SPELL, appQuit, memorySpells, passPrint, spellFile } from "../src/spells.mjs";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-12-21T10:00:00Z");
@@ -183,4 +183,29 @@ test("spells: heavy is kept when a spell carries over to the next engine", () =>
 	const second = clocked({ dir });
 	second.s.update("normal");
 	assert.equal(second.spells()[0].heavy, true);
+});
+
+test("spells: the judge runs once per change of the process set or level while nothing can be ended", () => {
+	const { s } = clocked();
+	const list = [{ pid: 1, startKey: "a" }, { pid: 2, startKey: "b" }];
+	const same = [{ pid: 2, startKey: "b" }, { pid: 1, startKey: "a" }];
+	let judged = 0;
+	const pass = (procs, level) => {
+		s.update(level);
+		const print = passPrint(procs, level, false);
+		if (s.same(print)) return;
+		judged++;
+		s.judged(print, true);
+	};
+	pass(list, "warn");
+	pass(same, "warn");
+	pass(list, "warn");
+	assert.equal(judged, 1);
+	pass(list, "critical");
+	assert.equal(judged, 2);
+	pass([...list, { pid: 3, startKey: "c" }], "critical");
+	assert.equal(judged, 3);
+	s.judged(passPrint(list, "critical", false), false);
+	assert.equal(s.same(passPrint(list, "critical", false)), false);
+	assert.notEqual(passPrint(list, "warn", true), passPrint(list, "warn", false));
 });
