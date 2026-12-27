@@ -78,6 +78,7 @@ export function workBoard(root, tickets) {
 export function headlessSession(root, pid, cwd) {
 	mkdirSync(join(root, "sessions"), { recursive: true });
 	mkdirSync(join(root, "projects", claudeScratchName(cwd)), { recursive: true });
+	writeFileSync(join(root, "projects", claudeScratchName(cwd), `job-${pid}.jsonl`), "{}\n");
 	writeFileSync(join(root, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: `job-${pid}`, cwd, entrypoint: "sdk-cli" }));
 }
 
