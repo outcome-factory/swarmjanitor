@@ -62,6 +62,8 @@ export const MARKS = {
 	passEndMs: 3500,
 	// How often a walk held for hot memory looks again whether memory is cool (daemon.mjs).
 	holdEveryMs: 1000,
+	// The most a pass waits for hot memory in all its holds together; past it the pass goes on at its own pace.
+	memHoldMaxMs: 10 * 60 * 1000,
 	// How long the walk of a memory spell asks and removes rebuildable folders (daemon.mjs).
 	memWalkMs: 5000,
 	// How long a 15-minute walk and a session end's walk rest after each 50 ms slice of work (daemon.mjs). The rest is
@@ -154,8 +156,7 @@ export function diskMeter({ now = Date.now, marks = MARKS } = {}) {
  * The engine's own reading since the last call: resident memory and heap in MB, the memory outside the heap that node
  * knows of (`externalMb`: what its C++ objects hold, the buffers among them; `arrayBuffersMb`: the buffers alone), and
  * its CPU in percent of one core (`process.memoryUsage()`, `process.cpuUsage()`), no program. Resident memory over the
- * heap and `externalMb` is the allocator's and the program's own: pages freed but not given back, and code read in. `avgPct` is its CPU over all the time since the sampler
- * began (the engine's start), and `hourPct` over the last hour (since the start, in the first hour): `cpuMs` and `cpuSec` are
+ * heap and `externalMb` is the allocator's and the program's own: pages freed but not given back, and code read in. `avgPct` is the same share as `minutePct`, its CPU over that line's own window (never since the start, which a restart inflates), and `hourPct` over the last hour (since the start, in the first hour): `cpuMs` and `cpuSec` are
  * the CPU time and the seconds one minute's `cpuPct` covers (null with it), so an average over lines is their two sums; `minutePct` is `cpuMs` over `cpuSec`. One minute's `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
  */
 export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = process.cpuUsage, now = Date.now, hourMs = MARKS.selfHourMs } = {}) {
@@ -185,7 +186,8 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 		while (hour.length > 2 && t - hour[1].at >= hourMs) hour.shift();
 		// The share of that window, the one the 1 percent mark reads: `cpuMs` over `cpuSec`, so a restart or one burst never skews a mean of lines.
 		const minutePct = whole ? Math.round((cpuMs / (cpuSec * 10)) * 1000) / 1000 : null;
-		const avgPct = pct(us - start.us, t - start.at, 100);
+		// Kept for the line's check: the share of this line's own window, so a restart's burst never lingers in later lines and the plain mean of lines is the time-weighted share.
+		const avgPct = minutePct;
 		const hourPct = pct(us - hour[0].us, t - hour[0].at, 100);
 		const mb = (bytes) => Math.round((bytes / MB) * 10) / 10;
 		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, cpuMs, cpuSec, minutePct, avgPct, hourPct };
@@ -195,7 +197,7 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 /**
  * The engine's watch on itself, ticked once a second: reads its resident memory (`rssMb()`, one system call) each
  * tick, logs one self line a minute (`line()` plus the peak since the last hourly check, so a short slow-loop walk
- * shows), with the commit the engine runs when `commit` is given, and calls `onOver` once when memory goes over
+ * shows), with the commit the engine runs when `commit` is given, and calls `onOver` (a log line; the engine never stops for memory) once when memory goes over
  * `selfMaxMb`. `fresh()` (async, optional) runs before each line. `held` keeps the peak across a restart (`load()` gives `{ peakMb, since }` or null, `save()` takes it
  * at each new peak): a restart cannot hide a peak. `hour()` starts the next window, at the hour line.
  * Each tick it also reads the heap (`heapMb()`): once it is `selfGcGrowMb` over what the last collection left,

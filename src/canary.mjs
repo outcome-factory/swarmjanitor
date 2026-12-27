@@ -24,10 +24,11 @@ import { workSaved } from "./judge.mjs";
 import { isAlive } from "./proc.mjs";
 
 export const CANARY_EVERY_MS = 60 * 60_000;
-// Longer than any run; the engine ends it after the run, so it outlives the engine only if the engine dies.
-const PROCESS_MS = 7_200_000;
 // A test run by shape (a script host running a `.test.mjs` file), so the process rules match it; its parent, the engine, is alive.
-const PROCESS_SCRIPT = `setTimeout(() => {}, ${PROCESS_MS});\n`;
+// It has no time limit of its own: a walk that waits out a memory hold ran 3.6 hours, longer than the 2 hours it once lived, and the
+// process ended by itself and was counted lost. It ends when the engine that planted it is gone, or when the engine kills it.
+export const WATCH_MS = 1000;
+export const PROCESS_SCRIPT = `const parent = process.ppid;\nsetInterval(() => {\n\ttry {\n\t\tprocess.kill(parent, 0);\n\t} catch (e) {\n\t\tif (e.code !== "EPERM") process.exit(0);\n\t}\n}, ${WATCH_MS});\n`;
 
 export const haltFile = (dir) => join(dir, "halt");
 export const isHalted = (dir) => existsSync(haltFile(dir));
@@ -124,7 +125,8 @@ export function createCanary({ dir, commit = null, now = Date.now, log = () => {
 			const planted = held.list.length;
 			const cleared = !lost.length && held.retest && isHalted(dir) ? readFileSync(haltFile(dir), "utf8").trim() : null;
 			if (cleared !== null) resume(dir);
-			log({ canary: { planted, survived: planted - lost.length, lost, ...(cleared !== null && { cleared }) } });
+			// `by` names who lifted the halt: a clean self-test on new code, never a person's resume (that one is logged by the command).
+			log({ canary: { planted, survived: planted - lost.length, lost, ...(cleared !== null && { cleared, by: "self-test on new code" }) } });
 			cleanup();
 			if (!lost.length) return;
 			const body = `Canary lost: ${lost.join(", ")}. Removals are stopped until you look and run swarmjanitor resume.`;

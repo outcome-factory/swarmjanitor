@@ -32,8 +32,9 @@
  * kept there too (`spotlightAt`), so a restart does not find the code folders again within the hour.
  *
  * Each minute it logs a self line with its own memory and CPU, and the peak since the last hour line, kept in
- * `self-peak.json` across a restart. Over 150 MB it stops with code 75, and launchd starts
- * it again fresh: it never holds more than that for longer than one second. A stop ends a running walk at its next item,
+ * `self-peak.json` across a restart. Over 150 MB it logs one `over` line and stays up: the engine restarts only for a
+ * release (code moved, code 75). A pass is never held by hot memory for more than `memHoldMaxMs`.
+ * A stop ends a running walk at its next item,
  * and a running measure of the biggest holders too, and no loop starts after it. launchd starts the next engine only once
  * this process has gone, so a stop waits at most 10 seconds for what still runs, names what it left, and exits.
  *
@@ -596,11 +597,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
 		// While memory is hot the walk waits: its reads and removals would only add to the pressure. A pass ends instead.
 		let heldMs = 0;
-		const holdForMemory = () => (engine.state.memHot && !ended() && !limited() ? untilCool() : undefined);
+		// The holds of one pass add up to at most memHoldMaxMs: a pass is never held for hours by memory.
+		const holdMax = marks.memHoldMaxMs ?? MARKS.memHoldMaxMs;
+		const holdForMemory = () => (engine.state.memHot && !ended() && !limited() && heldMs < holdMax ? untilCool() : undefined);
 		const untilCool = async () => {
 			const from = Date.now();
 			log({ loop: "slow", held: "memory hot" });
-			while (engine.state.memHot && !ended()) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
+			while (engine.state.memHot && !ended() && heldMs + Date.now() - from < holdMax) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
 			heldMs += Date.now() - from;
 		};
 		if (over() && !carry()) return { candidates: 0, rest: over() };
@@ -769,7 +772,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
 	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
 	await sysCpu.fresh();
-	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => log({ over: `memory ${rssMb} MB is over ${marks.selfMaxMb} MB; the engine stays up, it restarts only for a release` }) });
 	// The probe tells its memory with each self reply; each ask walks the process table, so ask once a minute.
 	const helperTimer = setInterval(() => sampleNode().catch(() => {}), marks.probeAskEveryMs ?? MARKS.probeAskEveryMs);
 	helperTimer.unref();
