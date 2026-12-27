@@ -94,7 +94,7 @@ so merges in a row never cut every walk.
   core, read from the system's own CPU time of the engine, the programs it ran and its probe (the hour line's reading;
   with no probe, the node process's alone), and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
   hide a peak.
-  Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
+  Its memory is read each second; over 150 MB it logs one `over` line and stays up: the engine restarts only for a release. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
   is collected once it is 20 percent over what is in use (`--heap-growing-percent=20`: macOS still counts the pages a
   late collection frees as resident), `--optimize-for-size`, no optimizing compiler (`--no-opt --no-maglev`: the

@@ -596,11 +596,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
 		// While memory is hot the walk waits: its reads and removals would only add to the pressure. A pass ends instead.
 		let heldMs = 0;
-		const holdForMemory = () => (engine.state.memHot && !ended() && !limited() ? untilCool() : undefined);
+		// The holds of one pass add up to at most memHoldMaxMs: a pass is never held for hours by memory.
+		const holdMax = marks.memHoldMaxMs ?? MARKS.memHoldMaxMs;
+		const holdForMemory = () => (engine.state.memHot && !ended() && !limited() && heldMs < holdMax ? untilCool() : undefined);
 		const untilCool = async () => {
 			const from = Date.now();
 			log({ loop: "slow", held: "memory hot" });
-			while (engine.state.memHot && !ended()) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
+			while (engine.state.memHot && !ended() && heldMs + Date.now() - from < holdMax) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
 			heldMs += Date.now() - from;
 		};
 		if (over() && !carry()) return { candidates: 0, rest: over() };
@@ -770,7 +772,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
 	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
 	await sysCpu.fresh();
-	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => log({ over: `memory ${rssMb} MB is over ${marks.selfMaxMb} MB; the engine stays up, it restarts only for a release` }) });
 	// The probe tells its memory with each self reply; each ask walks the process table, so ask once a minute.
 	const helperTimer = setInterval(() => sampleNode().catch(() => {}), marks.probeAskEveryMs ?? MARKS.probeAskEveryMs);
 	helperTimer.unref();

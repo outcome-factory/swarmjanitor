@@ -439,7 +439,7 @@ test("self-gc: the watch collects the heap once it is 20 MB over what the last c
 	assert.equal(MARKS.selfGcGrowMb, 20);
 });
 
-test("self-cap: memory over 150 MB stops the engine once, so launchd starts it again fresh", () => {
+test("self-cap: memory over 150 MB calls the over watch once (the engine logs it and stays up)", () => {
 	let rss = 149;
 	const over = [];
 	const watch = selfWatch({ now: () => 0, rssMb: () => rss, line: () => ({}), onOver: (mb) => over.push(mb) });
