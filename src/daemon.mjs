@@ -320,7 +320,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const folders = loadStore(dir);
 	// What the walks left alone and never measured is sized a little at a time, at low priority, on a clock of its own and
 	// never while hot: a walk that is cut or held does not stop it.
-	const sizer = createSizer({ dir, store: folders, hot: () => stopped || engine.state.verdict === "hot" });
+	const sizer = createSizer({ dir, store: folders, hot: () => stopped || engine.state.verdict === "hot", onEnd: () => packHeap?.() });
 	report ??= createReport({ onSizes: (by) => sizeStore(folders, by), log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and leaves it to restart itself while `walkSince` names a running walk.
