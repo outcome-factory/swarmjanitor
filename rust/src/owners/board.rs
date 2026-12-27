@@ -119,11 +119,7 @@ pub fn ticket_of_folder(name: &str) -> Option<String> {
 struct Hashes(Vec<u64>);
 
 fn hash(s: &str) -> u64 {
-    let mut h = 0xcbf29ce484222325u64;
-    for b in s.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
-    }
-    h
+    super::fnv1a(s)
 }
 
 impl Hashes {

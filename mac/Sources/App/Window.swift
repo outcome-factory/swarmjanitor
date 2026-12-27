@@ -62,8 +62,8 @@ struct SpaceGraph: View {
                         .fill(bar.period == chosen ? Color.accentColor : Color.secondary.opacity(0.4))
                         .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
                         .opacity(bar.bytes == nil ? 0.25 : 1)
-                    Text(bar.period.title).font(.caption2).foregroundStyle(.secondary)
-                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 9)).foregroundStyle(.secondary)
+                    Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
+                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
             }
