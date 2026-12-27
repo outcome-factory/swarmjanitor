@@ -1,0 +1,62 @@
+TRACE main-start now 1786288 peak 1802672
+TRACE after-settings now 1786288 peak 1802672
+TRACE after-newowners now 2294192 peak 2834864
+TRACE after-unreadable now 2294192 peak 2834864
+TRACE after-cached-roots now 2310576 peak 2834864
+TRACE after-real-roots now 2294192 peak 2834864
+TRACE walk-start now 2966008 peak 4342264
+TRACE after-passroots now 3768824 peak 4342264
+TRACE after-find_found now 3998200 peak 4342264
+TRACE after-plain now 5587448 peak 6357496
+TRACE before-slow now 5243384 peak 6357496
+TRACE after-cache-read now 5734904 peak 6357496
+TRACE look-before-take now 5603832 peak 6357496
+TRACE take-procs now 6226424 peak 6357496
+TRACE load-0 now 6226424 peak 6357496
+TRACE load-boards now 6291960 peak 6554104
+TRACE load-transcripts-new now 6291960 peak 6554104
+TRACE desk-0 now 6291960 peak 6554104
+TRACE desk-read now 8077816 peak 9028088
+TRACE desk-registry now 8045048 peak 9028088
+TRACE desk-built now 8077816 peak 9028088
+TRACE load-desktop now 8077816 peak 9028088
+TRACE load-headless now 8110584 peak 9028088
+TRACE take-owners now 8110584 peak 9028088
+TRACE look-after-take now 8126968 peak 9028088
+TRACE ask0 now 8126968 peak 9028088
+TRACE after-named-judge now 7733752 peak 9028088
+TRACE ask400 now 7799288 peak 9028088
+TRACE ask800 now 7799288 peak 9028088
+TRACE ask1200 now 7832056 peak 9028088
+TRACE ask1600 now 7766520 peak 9028088
+TRACE ask2000 now 7766520 peak 9028088
+TRACE after-judge now 7766520 peak 9028088
+TRACE walk-done now 6226424 peak 9028088
+TRACE after-transcript_turn now 7176696 peak 9028088
+TRACE after-transcripts_once now 7176696 peak 9028088
+TRACE before-owners now 7160312 peak 9028088
+TRACE after-owners now 7160312 peak 9028088
+TRACE walk-done now 7160312 peak 9028088
+TRACE after-transcript_turn now 7160312 peak 9028088
+TRACE after-transcripts_once now 7160312 peak 9028088
+TRACE before-owners now 7160312 peak 9028088
+TRACE after-owners now 7160312 peak 9028088
+      198.20 real         9.25 user        86.71 sys
+            17219584  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               19662  page reclaims
+                 262  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+              254545  voluntary context switches
+              184043  involuntary context switches
+        766117004496  instructions retired
+        260050958083  cycles elapsed
+             9028088  peak memory footprint
+done

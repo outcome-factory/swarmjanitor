@@ -1,0 +1,19 @@
+{"at":"2026-12-27T06:18:50.580Z","engine":"rust","event":"start","version":"0.0.0","preview":true}
+{"at":"2026-12-27T06:18:50.634Z","guard":"services","preview":true,"would":"off"}
+{"at":"2026-12-27T06:18:50.634Z","verdict":"hot","was":null,"memory":"warn","cpuPct":null}
+{"at":"2026-12-27T06:18:50.635Z","loop":"fast","reason":"memory","processes":2006,"ms":1}
+{"at":"2026-12-27T06:18:50.635Z","engine":"rust","event":"pressure","level":"warn"}
+{"at":"2026-12-27T06:22:05.556Z","engine":"rust","event":"walk","folders":689212,"opened":70165,"changed":70165,"cacheVerdicts":19258,"cacheKept":17690,"cacheDropped":1823,"candidates":3585,"cached":1808,"checked":1777,"differs":3,"judged":1777,"wouldRemove":0,"keptByJudge":1777,"reused":0,"recorded":0,"cacheWritten":false,"cpuMs":95412}
+{"at":"2026-12-27T06:22:06.304Z","engine":"rust","event":"transcripts","answers":0,"trusted":0,"opened":191,"cpuMs":747}
+{"at":"2026-12-27T06:22:06.304Z","engine":"rust","event":"transcripts","named":14,"rescan":false,"opened":0,"cpuMs":0}
+{"at":"2026-12-27T06:22:06.304Z","engine":"rust","event":"transcripts","opened":0,"cpuMs":0}
+{"at":"2026-12-27T06:22:06.310Z","engine":"rust","event":"processes","candidates":253,"cpuMs":5}
+{"at":"2026-12-27T06:22:06.325Z","engine":"rust","event":"look","asked":253,"kept":253,"processes":612,"filesRead":0,"cpuMs":14}
+{"at":"2026-12-27T06:22:06.343Z","engine":"rust","event":"owners","reader":"process","asked":26,"cpuMs":15}
+{"at":"2026-12-27T06:22:06.343Z","engine":"rust","event":"memorySpell","start":1798348443947,"end":1798348446090,"sec":2,"peak":"warn","cut":"engine stopped"}
+{"at":"2026-12-27T06:22:07.354Z","guard":"services","preview":true,"would":"reapply"}
+{"at":"2026-12-27T06:22:07.354Z","guard":"spotlight","preview":true,"would":"check"}
+{"at":"2026-12-27T06:22:07.354Z","loop":"fast","reason":"every-30s","processes":612,"ms":0}
+{"at":"2026-12-27T06:22:07.354Z","engine":"rust","event":"pressure","level":"normal"}
+{"at":"2026-12-27T06:22:07.467Z","engine":"rust","event":"events","named":1931,"rescan":false,"folders":624891,"opened":704,"changed":0,"cpuMs":51}
+{"at":"2026-12-27T06:22:08.469Z","engine":"rust","event":"stop","turns":2}

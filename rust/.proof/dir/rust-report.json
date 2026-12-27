@@ -1,0 +1,1 @@
+{"at":"2026-12-27T05:14:06.090Z","engine":"rust","version":"0.0.0","footprintSource":"footprint","turns":2,"footprintBytes":10174992,"peakFootprintBytes":39322128,"cpuMs":147866.5,"programsStarted":0,"acts":0,"differs":0,"candidates":3022,"asked":3022,"overBar":true,"own":{"mb":37.501,"cpuMs":147866.5},"programs":{"mb":0,"cpuMs":0,"started":0},"diffs":[]}
