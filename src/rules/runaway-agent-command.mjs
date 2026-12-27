@@ -71,6 +71,8 @@ const runaway = (it) => {
  * (src/spells.mjs, `heavy`) asks it of every pass of a spell.
  */
 export function heavyCommands(procs, sharePercent, totalMb) {
+	// The probe gives no list when it is down: no command is heavy then.
+	if (!Array.isArray(procs)) return [];
 	const byPid = pidMap(procs);
 	const servers = new Set(toolServers(procs).map((s) => s.proc.pid));
 	return procs
