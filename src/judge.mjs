@@ -444,7 +444,7 @@ async function gitAllows(it) {
 				return resolve(p);
 			}
 		};
-		now = trees.find((t) => real(t.path) === real(path)) ?? { ...rec, prunable: true };
+		now = trees.find((t) => t.path === path) ?? trees.find((t) => real(t.path) === real(path)) ?? { ...rec, prunable: true };
 	} catch {
 		return "git could not say whether it is locked";
 	}
@@ -661,7 +661,7 @@ export function systemProtectedMany(paths, chunk = 500, find = findFlagged) {
 		}
 		const tops = new Set(part);
 		for (const p of part) answers.set(p, false);
-		for (let hit of out.split("\n").filter(Boolean)) {
+		for (let hit of out.split("\0").filter(Boolean)) {
 			while (!tops.has(hit) && dirname(hit) !== hit) hit = dirname(hit);
 			if (tops.has(hit)) answers.set(hit, true);
 		}
