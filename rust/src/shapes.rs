@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::types::Process;
+use crate::types::{GitAnswer, Process, Verdict};
 
 /// `split(/\s+/)` of a trimmed command, with a program path that holds a space put back together (`ps` prints the
 /// command unquoted): for an absolute path the shortest space-separated prefix that exists is the program.
@@ -377,6 +377,10 @@ pub struct FindCtx {
     pub marks: Option<std::collections::HashMap<i32, crate::owners::SessionMarks>>,
     /// The pids of launchd's jobs; `None` when they could not be read.
     pub launchd_pids: Option<std::collections::HashSet<i32>>,
+    /// When memory became critical, in ms; `runaway-agent-command` finds nothing without it.
+    pub critical_since_ms: Option<i64>,
+    /// The Mac's memory in MB; `None` finds nothing.
+    pub total_mb: Option<f64>,
 }
 
 /// One open file of a process, as `lsof -F pftdn` names it.
@@ -412,7 +416,8 @@ fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `rulejudge::not_ported`.
-pub const PORTED: [&str; 13] = [
+pub const PORTED: [&str; 14] = [
+    "runaway-agent-command",
     "lower-bulk-work",
     "pause-bulk-work",
     "resume-bulk-work",
@@ -505,6 +510,7 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
             .cloned()
             .collect(),
         "idle-tool-servers" => idle_tool_servers(procs, ctx),
+        "runaway-agent-command" => runaway_find(procs, ctx),
         "dead-test-runs" => crate::deadruns::find(
             procs,
             ctx.mem_hot,
@@ -617,7 +623,7 @@ pub fn never_end_reason(command: &str, never_touch_set: bool) -> Option<&'static
     (built_in || never_touch_set).then_some("never touched")
 }
 
-fn subtree(root: &Process, procs: &[Process]) -> Vec<Process> {
+pub(crate) fn subtree(root: &Process, procs: &[Process]) -> Vec<Process> {
     let mut out = vec![root.clone()];
     let mut i = 0;
     while i < out.len() {
@@ -658,7 +664,7 @@ fn connected(
 }
 
 /// A tool server: not a session, npx or shell, whose parent is a session, or npx under one (through one shell).
-fn tool_servers(procs: &[Process]) -> Vec<(Process, Vec<Process>)> {
+pub(crate) fn tool_servers(procs: &[Process]) -> Vec<(Process, Vec<Process>)> {
     let by = |pid: i32| procs.iter().find(|q| q.pid == pid);
     let mut out = Vec::new();
     for p in procs {
@@ -731,6 +737,139 @@ fn idle_tool_servers(procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
         }
     }
     out
+}
+
+// ── runaway-agent-command ───────────────────────────────────────────────────
+
+/// The shell above `p` when an agent's shell started it (`shellOf`).
+fn shell_of<'a>(p: &Process, procs: &'a [Process]) -> Option<&'a Process> {
+    let shell = procs.iter().find(|q| q.pid == p.ppid)?;
+    let agent = procs.iter().find(|q| q.pid == shell.ppid)?;
+    (is_shell(&shell.command)
+        && is_agent(&agent.command)
+        && !is_shell(&p.command)
+        && !is_agent(&p.command))
+    .then_some(shell)
+}
+
+/// The memory of a command and everything it started, in MB (the physical footprint).
+fn tree_mb(p: &Process, procs: &[Process]) -> f64 {
+    subtree(p, procs)
+        .iter()
+        .map(|q| q.footprint_kb as f64 / 1024.0)
+        .sum()
+}
+
+fn runaway_marks() -> (f64, f64) {
+    let r = crate::rulejudge::rule("runaway-agent-command");
+    (
+        r.and_then(|r| r.critical_seconds).unwrap_or(20.0),
+        r.and_then(|r| r.share_percent).unwrap_or(40.0),
+    )
+}
+
+/// The commands an agent's shell started that, with all they started, hold over the share of the Mac's memory, once
+/// memory has been critical (`heavyCommands`). Without the critical mark or the total nothing is found.
+fn runaway_find(procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
+    let (Some(_), Some(total)) = (ctx.critical_since_ms, ctx.total_mb) else {
+        return Vec::new();
+    };
+    let (_, share) = runaway_marks();
+    let servers: Vec<i32> = tool_servers(procs).iter().map(|(p, _)| p.pid).collect();
+    procs
+        .iter()
+        .filter(|p| !servers.contains(&p.pid) && shell_of(p, procs).is_some())
+        .filter(|p| tree_mb(p, procs) > total * share / 100.0)
+        .cloned()
+        .collect()
+}
+
+/// The checks of `runaway-agent-command` after the common ones: `Ok(verdict)` ends the judge, `Err(why)` keeps.
+pub(crate) fn runaway_check(
+    rule: &crate::rulejudge::Rule,
+    p: &Process,
+    look: &crate::rulejudge::Look,
+    reach: Option<&str>,
+) -> Result<Verdict, String> {
+    let procs = look.procs.as_deref().unwrap_or(&[]);
+    if !procs
+        .iter()
+        .any(|q| q.pid == p.pid && q.started_ms == p.started_ms)
+    {
+        return Err("the process is gone".into());
+    }
+    let secs = rule.critical_seconds.unwrap_or(20.0);
+    let share_mark = rule.share_percent.unwrap_or(40.0);
+    let Some(since) = look.critical_since_ms else {
+        return Err("memory is not critical".into());
+    };
+    if look.now_ms - since < (secs * 1000.0) as i64 {
+        return Err(format!("memory has not been critical for {secs} seconds"));
+    }
+    let Some(shell) = shell_of(p, procs) else {
+        return Err("no agent's shell started it".into());
+    };
+    if tool_servers(procs).iter().any(|(t, _)| t.pid == p.pid) {
+        return Err("it is a tool server".into());
+    }
+    let Some(launchd) = look.launchd_pids.as_ref() else {
+        return Err("the launchd jobs cannot be read".into());
+    };
+    let mut guarded = vec![p.clone(), shell.clone()];
+    guarded.extend(subtree(p, procs));
+    if let Some(why) = guarded.iter().find_map(|q| {
+        if launchd.contains(&q.pid) {
+            Some("a service launchd runs")
+        } else {
+            never_end_reason(&q.command, look.never_touch_set)
+        }
+    }) {
+        return Err(format!("never ended: {why}"));
+    }
+    if let Some(r) = reach.filter(|r| *r != "open sessions") {
+        return Err(format!("on the protected list: {r}"));
+    }
+    let Some(total) = look.total_mb.filter(|t| *t > 0.0) else {
+        return Err("the Mac's memory cannot be read".into());
+    };
+    let mb = tree_mb(p, procs);
+    let share = mb / total * 100.0;
+    if share <= share_mark {
+        return Err(format!(
+            "it holds {} percent of the memory, not over {}",
+            share.round() as i64,
+            share_mark
+        ));
+    }
+    let Some(cwd) = look.cwds.get(&p.pid) else {
+        return Err(
+            "the folder it runs in cannot be read, so its unsaved work cannot be checked".into(),
+        );
+    };
+    let mut at = std::path::PathBuf::from(cwd);
+    let checkout = loop {
+        if at.join(".git").exists() {
+            break Some(at.to_string_lossy().to_string());
+        }
+        if !at.pop() {
+            break None;
+        }
+    };
+    if let Some(c) = checkout {
+        match look.checkout_git.get(&c) {
+            Some(GitAnswer::Clean | GitAnswer::NotARepo) => {}
+            Some(GitAnswer::Dirty) => {
+                return Err("unsaved work: a git checkout with local changes".into())
+            }
+            Some(GitAnswer::Unpushed) => return Err("unsaved work: commits no remote holds".into()),
+            _ => return Err("unsaved work: a git checkout that could not be checked".into()),
+        }
+    }
+    Ok(Verdict::Remove(format!(
+        "rule runaway-agent-command: memory has been critical for {secs} seconds, and this command of an agent holds {} MB, {} percent of the Mac's memory; ended with a normal stop first, the agent stays",
+        mb.round() as i64,
+        share.round() as i64
+    )))
 }
 
 #[cfg(test)]

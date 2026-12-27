@@ -54,6 +54,9 @@ pub struct Rule {
     pub grace_minutes: Option<f64>,
     pub idle_minutes: Option<f64>,
     pub quiet_minutes: Option<f64>,
+    /// `criticalSeconds` and `sharePercent` of `runaway-agent-command`.
+    pub critical_seconds: Option<f64>,
+    pub share_percent: Option<f64>,
 }
 
 /// Every rule of `src/facts.json`. A file that cannot be read gives no rule, and every item is then kept.
@@ -94,6 +97,14 @@ pub fn rules() -> &'static [Rule] {
                 quiet_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("quietMinutes"))
+                    .and_then(Value::num),
+                critical_seconds: v
+                    .get("marks")
+                    .and_then(|m| m.get("criticalSeconds"))
+                    .and_then(Value::num),
+                share_percent: v
+                    .get("marks")
+                    .and_then(|m| m.get("sharePercent"))
                     .and_then(Value::num),
             })
             .collect()
@@ -158,6 +169,12 @@ pub struct Look {
     pub watched: HashSet<i32>,
     /// The working folder of a git command, by pid; a missing one counts as a real lock.
     pub cwds: std::collections::HashMap<i32, String>,
+    /// When memory became critical, in ms; `None` when it is not critical (`runaway-agent-command`).
+    pub critical_since_ms: Option<i64>,
+    /// The Mac's memory in MB; `None` when it could not be read.
+    pub total_mb: Option<f64>,
+    /// The git answer of each checkout path a command runs in; a checkout not here could not be checked.
+    pub checkout_git: std::collections::HashMap<String, GitAnswer>,
 }
 
 /// A headless agent job: its working folder, and how long its transcript has been quiet.
@@ -203,7 +220,10 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     }
     let mut reach: Option<String> = None;
     if let Some(by) = protected::protected_by(p, procs, &list, &look.home) {
-        if rule.in_sessions && look.mem_long {
+        if rule.in_sessions
+            && (look.mem_long
+                || (rule_name == "runaway-agent-command" && look.critical_since_ms.is_some()))
+        {
             reach = Some(by);
         } else {
             return Verdict::Keep(format!("on the protected list: {by}"));
@@ -296,6 +316,12 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
         };
         if let Some(why) = crate::deadruns::proof(p, &w) {
             return Verdict::keep(why);
+        }
+    }
+    if rule_name == "runaway-agent-command" {
+        match crate::shapes::runaway_check(rule, p, look, reach.as_deref()) {
+            Ok(v) => return v,
+            Err(why) => return Verdict::Keep(why),
         }
     }
     if rule_name == "idle-dev-server" {

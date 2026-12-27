@@ -97,7 +97,7 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
-import { createRemovalsCheck } from "./results.mjs";
+import { createRemovalsCheck, pruneResults } from "./results.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
@@ -113,6 +113,8 @@ import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
+import { createFactsLog, plantPrograms, writeChoiceHour } from "./choices.mjs";
+import { setFactsSink } from "./judge.mjs";
 
 /**
  * The folders whose every folder the slow loop judges, a rule matching it or not: the temp folder, Claude's scratch
@@ -781,6 +783,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();
 	const starts = countStarts();
+	// The facts of each choice are saved on this Mac for the Rust preview to judge again; the hour compares the two.
+	setFactsSink(createFactsLog(dir).sink);
 	const sampleNode = async () => {
 		const total = (await probe?.cpuMs()) ?? null;
 		const own = ownCpuMs();
@@ -827,6 +831,20 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			await sampleNode().catch(() => {});
 			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
 			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
+			if (!stopped) {
+				try {
+					await plantPrograms(dir);
+					const kept = writeChoiceHour(dir, cache.data.choice ?? {});
+					cache.data.choice = { afterId: kept.afterId };
+					log({ choiceHour: kept.groups });
+					if (Date.now() - (cache.data.resultsPrunedAt ?? 0) > 86_400_000) {
+						cache.data.resultsPrunedAt = Date.now();
+						pruneResults(dir);
+					}
+				} catch (e) {
+					log({ choiceHour: "failed", error: String(e?.message ?? e) });
+				}
+			}
 			const free = disk.line();
 			if (free && !stopped) log({ diskHour: free });
 			const claimed = claims.line();
@@ -853,6 +871,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		clearInterval(hourTimer);
 		clearInterval(helperTimer);
 		starts.stop();
+		setFactsSink(null);
 		probe?.stop();
 		done();
 	}
