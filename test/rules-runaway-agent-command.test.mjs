@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { realAct } from "../src/act.mjs";
-import rule from "../src/rules/runaway-agent-command.mjs";
+import rule, { heavyCommands } from "../src/rules/runaway-agent-command.mjs";
 import { pass, table } from "./_lib/virama-world.mjs";
 
 const START = "Wed Nov 25 21:00:00 2026";
@@ -100,4 +100,9 @@ test("runaway-agent-command: the end signals that command alone, with a normal s
 	const out = await act(r.items[0]);
 	assert.deepEqual(signals, [[111, "SIGTERM"]]);
 	assert.equal(out.ended, true);
+});
+
+test("no process list (the probe gave none) names no heavy command and does not throw", () => {
+	assert.deepEqual(heavyCommands(null, 40, 16384), []);
+	assert.deepEqual(heavyCommands(undefined, 40, 16384), []);
 });
