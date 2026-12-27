@@ -585,6 +585,7 @@ pub fn take_look_with(
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
             scan_when_asked: true,
+            marks: Default::default(),
         },
         owners,
         pending: None,
