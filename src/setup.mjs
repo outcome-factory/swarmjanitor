@@ -30,6 +30,7 @@ import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
+import { NODE_ENGINE } from "../ops/release.mjs";
 import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
@@ -483,6 +484,14 @@ const installedVersion = (root) => JSON.parse(readFileSync(join(root, "package.j
  * The code the running engine started from (`engine.json` beside its lock, written by daemon.mjs), `null` when its
  * record is missing or names another process, or `undefined` when no engine runs (no lock held by a live process).
  */
+/** True when a file the Node engine runs (NODE_ENGINE in ops/release.mjs) differs between the commits `from` and `to`, or when that cannot be read. */
+function nodeFilesChanged(root, from, to, git) {
+	try {
+		return git(["-C", root, "diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").some((p) => NODE_ENGINE.test(p));
+	} catch {
+		return true;
+	}
+}
 function engineCode(dir, alive = isAlive) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	if (!pid || !alive(pid)) return undefined;
@@ -612,6 +621,14 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			} catch {}
 			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] }, false);
 		}
+	}
+	// The Node engine restarts only when a file it runs changed between the code it started from and the installed copy: a
+	// release that changes only rust/ (or only words) leaves it running. The record of its code stays as it is, so a later
+	// release that does change its files compares with the commit it really runs. A diff that cannot be read restarts it.
+	if (typeof running === "string" && running !== installed && !nodeFilesChanged(root, running, installed, git)) {
+		state.good = installed;
+		state.fails = 0;
+		return out({ changes: moved ? ["updated the installed copy; the files of the Node engine did not change, so it keeps running"] : [], problems: [] });
 	}
 	const stale = running !== undefined && running !== installed;
 	if (!moved && !stale) {
