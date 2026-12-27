@@ -332,10 +332,7 @@ struct Kept {
 
 /// FNV-1a folded to 32 bits; a collision only makes a look scan one more chunk.
 fn name_hash(name: &str) -> u32 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in name.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = super::fnv1a(name);
     (h ^ (h >> 32)) as u32
 }
 
@@ -695,9 +692,7 @@ struct ShortHit {
 /// A 64-bit FNV-1a hash of `s`: the kept answers are keyed by the hash of a transcript's path, so the path is not kept
 /// as text (about 60 bytes for each of 20,000 transcripts).
 fn hash_of(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    super::fnv1a(s)
 }
 
 /// The hash of a list of strings, each cut off from the next.
