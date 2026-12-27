@@ -21,25 +21,82 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
 
-/// One session record, cut to what the reader needs.
+/// One session record, cut to what the reader needs. Its names are kept as 63-bit hashes, never as text: a home folder
+/// holds well over a thousand records, and a record names the same long paths again and again. A hash that met another
+/// is as unlikely as 1 in 10^11, and the tables check the live set first.
 #[derive(Debug, Clone, Default)]
 pub struct Record {
-    paths: Vec<String>,
-    ids: Vec<String>,
-    cli: Option<String>,
-    cwds: Vec<String>,
+    /// The hash of each path key the record names (itself and its resolved one).
+    keys: Vec<u64>,
+    /// The hash of each folder above those keys, with the keys: kept only for a record that is not archived.
+    above: Vec<u64>,
+    ids: Vec<u64>,
+    /// A hash of what the short numbers are asked with (the CLI session and the working folders), the archived flag
+    /// and the side flag. The text itself is read again from the records when a short number is asked, which is rare.
+    part: u64,
     archived: bool,
     side: bool,
 }
 
-/// What a look builds from the records, kept while no record changes: every record in path order and the three tables
-/// that answer a question.
+/// A name as a hash with its lowest bit clear (the tables use that bit).
+fn hashed(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in s.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    h & !1
+}
+
+/// A set of names that each say whether an unarchived record names them: sorted hashes whose lowest bit is that flag.
+#[derive(Default)]
+struct Flags(Vec<u64>);
+
+impl Flags {
+    fn from(mut all: Vec<u64>) -> Flags {
+        all.sort_unstable();
+        // The same name more than once: it is open when any of its entries is.
+        let mut out: Vec<u64> = Vec::with_capacity(all.len());
+        for e in all {
+            match out.last_mut() {
+                Some(last) if *last & !1 == e & !1 => *last |= e & 1,
+                _ => out.push(e),
+            }
+        }
+        out.shrink_to_fit();
+        Flags(out)
+    }
+
+    fn get(&self, name: &str) -> Option<bool> {
+        let h = hashed(name);
+        let i = self.0.partition_point(|e| *e < h);
+        self.0.get(i).filter(|e| **e & !1 == h).map(|e| e & 1 == 1)
+    }
+}
+
+/// A set of names as sorted hashes.
+#[derive(Default)]
+struct Hashes(Vec<u64>);
+
+impl Hashes {
+    fn from(mut all: Vec<u64>) -> Hashes {
+        all.sort_unstable();
+        all.dedup();
+        all.shrink_to_fit();
+        Hashes(all)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.binary_search(&hashed(name)).is_ok()
+    }
+}
+
+/// What a look builds from the records, kept while no record changes: the tables that answer a question, and what the
+/// short numbers are asked with.
 #[derive(Default)]
 struct Built {
-    all: Vec<Record>,
-    by_id: HashMap<String, bool>,
-    by_path: HashMap<String, bool>,
-    above: HashSet<String>,
+    by_id: Flags,
+    by_path: Flags,
+    above: Hashes,
     /// Keys the derived short-number table to these records. Made once with the tables, so a repeat look hashes no record.
     sig: u64,
 }
@@ -407,38 +464,113 @@ fn top_level<R: std::io::Read>(r: R) -> Option<Vec<(String, Json)>> {
     }
 }
 
-fn cut_record(file: &str) -> Result<Record, OwnerError> {
+/// The wanted values of the record at `file`.
+fn read_fields(file: &str) -> Result<Json, OwnerError> {
     let f = fs::File::open(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
-    let r = top_level(f)
+    top_level(f)
         .map(Json::Obj)
-        .ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
-    let text_of = |k: &str| {
-        r.get(k)
-            .and_then(Json::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
+        .ok_or_else(|| OwnerError::new("a session record is not JSON"))
+}
+
+fn text_of(r: &Json, k: &str) -> Option<String> {
+    r.get(k)
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// A record's flags: archived, and a side chat (archived while it runs, in its parent's folder).
+fn flags_of(r: &Json) -> (bool, bool) {
     let spawned = r.get("spawnedFrom");
-    Ok(Record {
-        paths: ["cwd", "worktreePath", "originCwd"]
-            .iter()
-            .filter_map(|k| text_of(k))
-            .collect(),
-        ids: ["sessionId", "cliSessionId"]
-            .iter()
-            .filter_map(|k| text_of(k))
-            .collect(),
-        cli: text_of("cliSessionId"),
-        cwds: ["cwd", "originCwd"]
-            .iter()
-            .filter_map(|k| text_of(k))
-            .collect(),
-        archived: r.get("isArchived").is_some_and(Json::is_true),
-        side: spawned.is_some_and(|s| {
-            s.get("sideSession").is_some_and(Json::is_true)
-                || s.get("btw").is_some_and(Json::is_true)
-        }) || r.get("btwLoweredFrom").is_some(),
-    })
+    let archived = r.get("isArchived").is_some_and(Json::is_true);
+    let side = spawned.is_some_and(|s| {
+        s.get("sideSession").is_some_and(Json::is_true) || s.get("btw").is_some_and(Json::is_true)
+    }) || r.get("btwLoweredFrom").is_some();
+    (archived, side)
+}
+
+/// What the short numbers are asked with: the CLI session, then each working folder, joined by a NUL. `None` when the
+/// record has no CLI session.
+fn asked_of(r: &Json) -> Option<String> {
+    let mut asked = text_of(r, "cliSessionId")?;
+    for k in ["cwd", "originCwd"] {
+        if let Some(c) = text_of(r, k) {
+            asked.push('\0');
+            asked.push_str(&c);
+        }
+    }
+    Some(asked)
+}
+
+fn cut_record(file: &str) -> Result<Record, OwnerError> {
+    let r = read_fields(file)?;
+    let (archived, side) = flags_of(&r);
+    let part = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (asked_of(&r), archived, side).hash(&mut h);
+        h.finish()
+    };
+    let mut rec = Record {
+        archived,
+        side,
+        part,
+        ..Record::default()
+    };
+    // An archived side chat names nothing: it is archived while it runs, in its parent's folder.
+    if archived && side {
+        return Ok(rec);
+    }
+    for k in ["cwd", "worktreePath", "originCwd"] {
+        let Some(path) = text_of(&r, k) else { continue };
+        for key in path_keys(&path) {
+            rec.keys.push(hashed(&key));
+            if !archived {
+                rec.above
+                    .extend(with_parents(&key).iter().map(|p| hashed(p)));
+            }
+        }
+    }
+    rec.above.sort_unstable();
+    rec.above.dedup();
+    rec.above.shrink_to_fit();
+    rec.keys.shrink_to_fit();
+    rec.ids = ["sessionId", "cliSessionId"]
+        .iter()
+        .filter_map(|k| text_of(&r, k))
+        .map(|id| hashed(&id))
+        .collect();
+    Ok(rec)
+}
+
+/// What the short numbers are asked with for each record that can name one (not an archived side chat), and whether the
+/// record is archived. Read from the records again, one at a time and in no order: only a short number asks for it.
+fn read_shorts(dirs: &[String]) -> Vec<(String, bool)> {
+    fn walk(d: &str, depth: u32, out: &mut Vec<(String, bool)>) {
+        let base = under(d);
+        let Ok(ents) = fs::read_dir(d) else { return };
+        for e in ents.flatten() {
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            let p = format!("{base}{name}");
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() && depth > 0 {
+                walk(&p, depth - 1, out);
+            } else if ft.is_file() && name.ends_with(".json") {
+                let Ok(r) = read_fields(&p) else { continue };
+                let (archived, side) = flags_of(&r);
+                if let Some(asked) = asked_of(&r).filter(|_| !(archived && side)) {
+                    out.push((asked, archived));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        walk(d, 4, &mut out);
+    }
+    out
 }
 
 /// Brings the cache's records up to date with `dirs` and says whether any changed. In file event mode, once in step with
@@ -596,7 +728,8 @@ const KEY: &str = "desktop-short";
 
 pub struct DesktopOwner {
     built: Rc<Built>,
-    listed: HashSet<String>,
+    dirs: Vec<String>,
+    listed: Hashes,
     short: Option<Rc<HashMap<String, bool>>>,
     transcripts: Rc<RefCell<Transcripts>>,
 }
@@ -610,40 +743,27 @@ fn note(map: &mut HashMap<String, bool>, key: String, open: bool) {
 fn build(cache: &DesktopCache) -> Built {
     let mut files: Vec<&String> = cache.records.keys().collect();
     files.sort();
-    let all: Vec<Record> = files
-        .into_iter()
-        .map(|f| cache.records[f].1.clone())
-        .collect();
-    let (mut by_id, mut by_path, mut above) = (HashMap::new(), HashMap::new(), HashSet::new());
-    for r in &all {
-        if r.archived && r.side {
-            continue;
-        }
-        for id in &r.ids {
-            note(&mut by_id, id.clone(), !r.archived);
-        }
-        for path in &r.paths {
-            for key in path_keys(path) {
-                note(&mut by_path, key.clone(), !r.archived);
-                if !r.archived {
-                    above.extend(with_parents(&key));
-                }
-            }
-        }
-    }
+    let (mut ids, mut paths, mut above) = (Vec::new(), Vec::new(), Vec::new());
     let sig = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for r in &all {
-            (&r.cli, &r.cwds, r.archived, r.side).hash(&mut h);
+        for f in files {
+            let r = &cache.records[f].1;
+            r.part.hash(&mut h);
+            if r.archived && r.side {
+                continue;
+            }
+            let open = u64::from(!r.archived);
+            ids.extend(r.ids.iter().map(|i| i | open));
+            paths.extend(r.keys.iter().map(|k| k | open));
+            above.extend_from_slice(&r.above);
         }
         h.finish()
     };
     Built {
-        all,
-        by_id,
-        by_path,
-        above,
+        by_id: Flags::from(ids),
+        by_path: Flags::from(paths),
+        above: Hashes::from(above),
         sig,
     }
 }
@@ -656,11 +776,20 @@ impl DesktopOwner {
         cache: &mut DesktopCache,
         transcripts: Rc<RefCell<Transcripts>>,
     ) -> Result<DesktopOwner, OwnerError> {
-        let changed = read_records(&app_folder_copies(sessions_dir), cache)?;
-        let mut listed = HashSet::new();
+        let dirs = app_folder_copies(sessions_dir);
+        let changed = read_records(&dirs, cache)?;
+        let mut listed = Hashes::default();
         if let Some(path) = registry_path {
             match read_registry(path) {
-                Ok(paths) => listed = paths.iter().flat_map(|p| path_keys(p)).collect(),
+                Ok(paths) => {
+                    listed = Hashes::from(
+                        paths
+                            .iter()
+                            .flat_map(|p| path_keys(p))
+                            .map(|k| hashed(&k))
+                            .collect(),
+                    )
+                }
                 Err((_, true)) => {}
                 Err((why, false)) => return Err(OwnerError::new(why)),
             }
@@ -675,6 +804,7 @@ impl DesktopOwner {
         };
         Ok(DesktopOwner {
             built,
+            dirs,
             listed,
             short: None,
             transcripts,
@@ -687,18 +817,17 @@ impl DesktopOwner {
             let kept = self.transcripts.borrow_mut().derived(KEY, sig);
             let short = kept.unwrap_or_else(|| {
                 let mut short = HashMap::new();
-                for r in &self.built.all {
-                    let Some(cli) = &r.cli else { continue };
-                    if r.archived && r.side {
-                        continue;
-                    }
+                for (asked, archived) in &read_shorts(&self.dirs) {
+                    let mut parts = asked.split('\0');
+                    let Some(cli) = parts.next() else { continue };
+                    let cwds: Vec<String> = parts.map(str::to_string).collect();
                     let answer = self
                         .transcripts
                         .borrow_mut()
-                        .short_scratches_shared(cli, &r.cwds);
+                        .short_scratches_shared(cli, &cwds);
                     let (own, every) = (&answer.0, &answer.1);
                     // Every number a session names keeps; only its own, last one can say it is over.
-                    if !r.archived {
+                    if !archived {
                         for number in every {
                             note(&mut short, number.clone(), true);
                         }
@@ -719,21 +848,19 @@ impl DesktopOwner {
 
     pub fn ask(&mut self, item: &Item) -> Answer {
         let keys = path_keys(&item.path);
-        let mut found: Vec<Option<bool>> = vec![item
-            .id
-            .as_ref()
-            .and_then(|id| self.built.by_id.get(id).copied())];
-        found.extend(keys.iter().map(|k| self.built.by_path.get(k).copied()));
+        let mut found: Vec<Option<bool>> =
+            vec![item.id.as_ref().and_then(|id| self.built.by_id.get(id))];
+        found.extend(keys.iter().map(|k| self.built.by_path.get(k)));
         if let Some(n) = &item.short_scratch {
             found.push(self.by_short(n));
         }
-        if found.contains(&Some(true)) || keys.iter().any(|k| self.built.above.contains(k)) {
+        if found.contains(&Some(true)) || keys.iter().any(|k| self.built.above.has(k)) {
             return Answer::no("an unarchived app session names it");
         }
         if found.contains(&Some(false)) {
             return Answer::yes();
         }
-        if keys.iter().any(|k| self.listed.contains(k)) {
+        if keys.iter().any(|k| self.listed.has(k)) {
             Answer::no("the app's registry names it")
         } else {
             Answer::NotMine

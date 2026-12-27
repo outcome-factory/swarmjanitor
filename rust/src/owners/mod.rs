@@ -135,19 +135,22 @@ impl NamedOwners {
     /// Reads the records file of each board once. A board that cannot be read makes every answer `Unknown`, as the
     /// Node engine keeps every item when a reader cannot load.
     pub fn new(settings: &OwnerSettings) -> NamedOwners {
-        let mut boards = Vec::new();
-        let mut unreadable = None;
-        for b in &settings.boards {
-            match board::Board::from_file(&b.db, &b.worktrees, b.work.as_deref()) {
-                Ok(read) => boards.push(read),
-                Err(e) => {
-                    unreadable = Some(e.0);
-                    break;
-                }
+        // The rows are read one at a time into hashes, never held as a list (a board file holds thousands of runs).
+        let specs: Vec<(&str, &str, Option<&str>)> = settings
+            .boards
+            .iter()
+            .map(|b| (b.db.as_str(), b.worktrees.as_str(), b.work.as_deref()))
+            .collect();
+        let (board, unreadable) = if specs.is_empty() {
+            (None, None)
+        } else {
+            match board::BoardOwner::from_files(&specs) {
+                Ok(owner) => (Some(owner), None),
+                Err(e) => (None, Some(e.0)),
             }
-        }
+        };
         NamedOwners {
-            board: (!boards.is_empty()).then(|| board::BoardOwner::new(&boards)),
+            board,
             commands: settings.owner_commands.clone(),
             unreadable,
         }

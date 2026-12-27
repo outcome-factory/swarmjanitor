@@ -34,12 +34,13 @@ pub fn find_code_repos(roots: &[String]) -> CodeRepos {
     let mut plain = Vec::new();
     for_each_root(roots, &mut res.refused, &mut |root, checkouts| {
         let mut on_found = |p: &Path| found.push(p.to_string_lossy().into_owned());
+        let mut on_plain = |p: &Path| plain.push(p.to_string_lossy().into_owned());
         walk(
             Path::new(root),
             1,
             checkouts,
             &mut on_found,
-            &mut Some(&mut plain),
+            &mut Some(&mut on_plain),
         );
     });
     res.found = found;
@@ -53,12 +54,13 @@ pub fn find_plain(roots: &[String]) -> Vec<String> {
     let mut refused = Vec::new();
     let mut plain = Vec::new();
     for_each_root(roots, &mut refused, &mut |root, checkouts| {
+        let mut on_plain = |p: &Path| plain.push(p.to_string_lossy().into_owned());
         walk(
             Path::new(root),
             1,
             checkouts,
             &mut |_| {},
-            &mut Some(&mut plain),
+            &mut Some(&mut on_plain),
         );
     });
     plain
@@ -155,7 +157,7 @@ fn walk(
     depth: u32,
     checkouts: &mut HashSet<PathBuf>,
     on_found: &mut dyn FnMut(&Path),
-    plain: &mut Option<&mut Vec<String>>,
+    plain: &mut Option<&mut dyn FnMut(&Path)>,
 ) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
@@ -184,7 +186,7 @@ fn walk(
             checkouts.insert(path.clone());
         } else if dot_git.is_none() {
             if let Some(p) = plain.as_mut() {
-                p.push(path.to_string_lossy().into_owned());
+                p(&path);
             }
         }
         if depth < 2 {
@@ -336,7 +338,10 @@ pub fn plain_copies_of(
 
 /// The names a group of copies holds, as hashes, before the group is matched: a copy's names are held as sorted 64-bit
 /// hashes (8 bytes each, not a string and a table slot), and a group ends when it holds this many.
-const GROUP_NAMES: usize = 8192;
+const GROUP_NAMES: usize = 2048;
+
+/// A group also ends at this many copies, so a home folder of many small folders never holds more than this many paths.
+const GROUP_COPIES: usize = 512;
 
 fn name_hash(n: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -354,10 +359,52 @@ pub fn plain_copies_in(
     known: &Found,
     top: &mut TopNames,
 ) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut copies: Vec<(String, Vec<u64>)> = Vec::new();
-    let mut held = 0;
-    for (n, dir) in plain.iter().enumerate() {
+    let mut groups = Groups::default();
+    for dir in plain {
+        groups.add(dir, known, top);
+    }
+    groups.end(known, top)
+}
+
+/// The plain copies under the roots, found as the folders are walked: no list of the plain folders is made (a home
+/// folder holds a hundred thousand of them), each one is read as it is met and only one group of copies is held.
+pub fn plain_copies_walked(
+    roots: &[String],
+    known: &Found,
+    top: &mut TopNames,
+) -> Vec<(String, String)> {
+    let groups = std::cell::RefCell::new(Groups::default());
+    let top = std::cell::RefCell::new(top);
+    let mut refused = Vec::new();
+    for_each_root(roots, &mut refused, &mut |root, checkouts| {
+        let mut on_plain = |p: &Path| {
+            if let Some(dir) = p.to_str() {
+                groups.borrow_mut().add(dir, known, &mut **top.borrow_mut());
+            }
+        };
+        walk(
+            Path::new(root),
+            1,
+            checkouts,
+            &mut |_| {},
+            &mut Some(&mut on_plain),
+        );
+    });
+    let groups = groups.into_inner();
+    let top = top.into_inner();
+    groups.end(known, top)
+}
+
+/// The copies read so far and not yet matched, and the copies matched.
+#[derive(Default)]
+struct Groups {
+    copies: Vec<(String, Vec<u64>)>,
+    held: usize,
+    out: Vec<(String, String)>,
+}
+
+impl Groups {
+    fn add(&mut self, dir: &str, known: &Found, top: &mut TopNames) {
         'read: {
             let Ok(real) = fs::canonicalize(dir) else {
                 break 'read;
@@ -372,16 +419,29 @@ pub fn plain_copies_in(
                 .flatten()
                 .filter_map(|e| e.file_name().to_str().map(name_hash))
                 .collect();
+            // A folder with no names holds none of a repository's top-level names, so no group needs it.
+            if names.is_empty() {
+                break 'read;
+            }
             names.sort_unstable();
-            held += names.len();
-            copies.push((real.to_string_lossy().into_owned(), names));
+            self.held += names.len();
+            self.copies
+                .push((real.to_string_lossy().into_owned(), names));
         }
-        if held >= GROUP_NAMES || n + 1 == plain.len() {
-            copy_group(std::mem::take(&mut copies), known, top, &mut out);
-            held = 0;
+        if self.held >= GROUP_NAMES || self.copies.len() >= GROUP_COPIES {
+            self.flush(known, top);
         }
     }
-    out
+
+    fn flush(&mut self, known: &Found, top: &mut TopNames) {
+        copy_group(std::mem::take(&mut self.copies), known, top, &mut self.out);
+        self.held = 0;
+    }
+
+    fn end(mut self, known: &Found, top: &mut TopNames) -> Vec<(String, String)> {
+        self.flush(known, top);
+        self.out
+    }
 }
 
 fn copy_group(
