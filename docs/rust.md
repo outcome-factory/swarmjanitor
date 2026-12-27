@@ -183,6 +183,7 @@ The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names
 ### Files the Rust engine may write
 
 - Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
+- A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
 - The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
 - The cache is read and rewritten a line at a time, and is never held whole.
 - A folder's print in the cache is `mtimeMs:ctimeMs:ino`, the order of `folderPrint` in `src/rules.mjs`. A print in another order matches nothing.
@@ -297,4 +298,4 @@ On the dev Mac the walk saw 967,000 folders, and its tree held a name for each: 
 
 ### A root past the cap is counted once a day, and events never read a root whole (2026-12-27)
 
-The loop walks about 38 roots with one walker, which keeps one tree: a root's pass dropped the tree of the root before it, so each timed walk and each event turn that named a folder read every folder of every root again (about 970,000 folders). The loop now counts a root past `TREE_CAP` at most once a day (`BIG_REPEAT`) and between counts reports its last count; an event turn opens only the folders the stream named in a root that has no tree here, and reads nothing for a root the stream did not name. The timed walk still reads every root under the cap each time.
+The loop walks about 38 roots with one walker, which keeps one tree: a root's pass dropped the tree of the root before it, so each timed walk and each event turn that named a folder read every folder of every root again (about 970,000 folders). The loop now counts a root past `TREE_CAP` at most once a week (`BIG_REPEAT`) and between counts reports its last count; the counts are kept in `walk-big.list` of the settings folder (`bigroots.rs`), so a restart does not count a big root again; an event turn opens only the folders the stream named in a root that has no tree here, and reads nothing for a root the stream did not name. The timed walk still reads every root under the cap each time.
