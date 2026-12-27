@@ -111,6 +111,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
+	let resuming = null;
 	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
 	/** key -> when it came back. A list written before the day's hold (bare names) is dropped: it held folders that were only made again empty. */
 	const respawning = new Map((files ? readList(files.respawning) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])).map((e) => [e[0], e[1]]));
@@ -304,10 +305,16 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		},
 
 		/** Resumes every paused or slowed process once `pressed()` is false. */
-		async resume(pressed = () => false, { cpuHot = false } = {}) {
-			// A hold made for CPU heat ends with the CPU spell, whatever memory does.
-			const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
-			for (const p of [...list]) await unhold(p);
+		resume(pressed = () => false, { cpuHot = false } = {}) {
+			// One resume at a time: a call made while one runs gets that one, so a busy act queue holds one resume per hold.
+			resuming ??= (async () => {
+				// A hold made for CPU heat ends with the CPU spell, whatever memory does.
+				const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
+				for (const p of [...list]) await unhold(p);
+			})().finally(() => {
+				resuming = null;
+			});
+			return resuming;
 		},
 
 		/** Undoes each hold `protects(held)` covers: a hold an earlier run left on a process this run now protects. */
