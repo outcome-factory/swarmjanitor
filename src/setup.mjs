@@ -238,7 +238,7 @@ export const rustBinary = (root) => join(root, "rust", "target", "release", "swa
 /** Where a Mac keeps cargo; launchd's PATH holds none of them. */
 const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
 /** The build command: at the lowest priority (nice 19), from the locked dependencies only. */
-export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked"] });
+export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
 /** The real build; throws "cargo not found" (code ENOCARGO) when no cargo is installed. */
 function defaultCargo({ cwd, home = homedir() }) {
 	const cargo = cargoPaths(home).find((p) => existsSync(p));
