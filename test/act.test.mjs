@@ -165,7 +165,7 @@ test("act-hold: pause, slow, lower and resume reach the process only while its i
 test("act-hold-exited: a process that has exited is refused without reading the process list", async () => {
 	let lists = 0;
 	const r = await holdProcess({ pid: 4242, startKey: "1000" }, "slow", { processes: async () => (lists++, [{ pid: 4242, startKey: "1000" }]), priority: async () => assert.fail("no call"), alive: () => false });
-	assert.deepEqual([r, lists], [{ held: false, why: "its id now belongs to another process, or it is gone" }, 0]);
+	assert.deepEqual([r, lists], [{ held: false, gone: true, why: "its id now belongs to another process, or it is gone" }, 0]);
 });
 
 test("act-hold-real: a real process is paused, then resumed, by the engine's act", async () => {
@@ -253,7 +253,7 @@ test("act-real: the engine's act runs each item through one queue, logs each act
 		act({ pid: 5, startKey: "1", act: "pause", pause: "CPU is hot" }),
 	]);
 	// A removal gives relief the bytes it freed, so a folder made again empty is told from one that grew back.
-	assert.deepEqual(results, [{ removed: true, bytes: 4096 }, { ended: true }, {}, {}]);
+	assert.deepEqual(results, [{ removed: true, bytes: 4096 }, { ended: true }, {}, { gone: true }]);
 	assert.equal(existsSync(folder), false);
 	assert.deepEqual(sent, ["SIGTERM 77"]);
 	assert.deepEqual(
@@ -449,4 +449,24 @@ test("clone-folder: a folder of cloned files counts the rise in free disk, never
 	assert.equal(acts[0].freedBytes, 3);
 	assert.equal(acts[0].listedBytes, 50);
 	rmSync(root, { recursive: true, force: true });
+});
+
+test("act: an end whose process list cannot be read is not reported as stopped", async () => {
+	const w = world([{ pid: 79, startKey: "1000" }]);
+	let polls = 0;
+	w.processes = async () => (++polls < 2 ? [{ pid: 79, startKey: "1000" }] : null);
+	const r = await endProcess({ pid: 79, startKey: "1000" }, w);
+	assert.equal(r.ended, false);
+	assert.match(r.why, /could not be read/);
+	const none = world([]);
+	none.processes = async () => null;
+	assert.equal((await endProcess({ pid: 79, startKey: "1000" }, none)).ended, false);
+});
+
+test("act: a hold says gone for a gone process and nothing of the sort for an unreadable list", async () => {
+	const gone = await holdProcess({ pid: 80, startKey: "1" }, "resume", { processes: async () => [], alive: () => true, kill: () => {} });
+	assert.deepEqual([gone.held, gone.gone], [false, true]);
+	const unread = await holdProcess({ pid: 80, startKey: "1" }, "resume", { processes: async () => null, alive: () => true, kill: () => {} });
+	assert.equal(unread.held, false);
+	assert.equal(unread.gone, undefined);
 });

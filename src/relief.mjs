@@ -200,6 +200,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		return false;
 	};
 	const took = (item, r) => {
+		if (r.gone) item.gone = true;
 		if (r.changed) changing.set(keyOf(item), now());
 		// A slow at sight (`stays`) lasts until the process exits: it is not kept for the resume.
 		if (r.paused || (r.slowed && !item.stays)) {
@@ -223,8 +224,10 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 
 	/** Drops a hold's record only once the resume signal went out: with no process list it stays, and a later resume sends it. */
 	const unhold = async (p) => {
-		const sent = await one({ ...p, act: "resume", waste: true });
-		if (!sent) return;
+		const req = { ...p, act: "resume", waste: true };
+		const sent = await one(req);
+		// A gone process has nothing to resume; a list that could not be read keeps the record for a later resume.
+		if (!sent && !req.gone) return;
 		paused = paused.filter((q) => q !== p);
 		save();
 	};
