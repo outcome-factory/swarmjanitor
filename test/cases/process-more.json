@@ -188,6 +188,54 @@
 		]
 	},
 	{
+		"id": "dead-test-runs: a run only its marks tie to a live session stays, though its own session process is gone",
+		"rule": "dead-test-runs",
+		"heat": {
+			"memHot": true,
+			"cpuHot": false
+		},
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/bin/zsh -c eval 'node --test test/c.test.mjs'",
+				"ageMinutes": 60
+			},
+			{
+				"pid": 11,
+				"ppid": 10,
+				"command": "node --test test/c.test.mjs",
+				"ageMinutes": 60
+			},
+			{
+				"pid": 950,
+				"ppid": 1,
+				"command": "/usr/local/bin/resumed-session",
+				"ageMinutes": 120
+			}
+		],
+		"owners": {
+			"10": {
+				"pid": 800,
+				"session": "s-resumed"
+			},
+			"11": {
+				"pid": 800,
+				"session": "s-resumed"
+			},
+			"950": {
+				"pid": 950,
+				"session": "s-resumed"
+			}
+		},
+		"expect": [],
+		"left": [
+			10,
+			11,
+			950
+		]
+	},
+	{
 		"id": "dead-test-runs: a hot memory is the condition, a cool one keeps the run",
 		"rule": "dead-test-runs",
 		"heat": {
