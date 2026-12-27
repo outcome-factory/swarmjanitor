@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::jsonv::{self, Value};
+use crate::json::{self, Json};
 
 /// `SERVICE_MARKS` of `services.mjs`.
 #[derive(Clone, Debug)]
@@ -138,20 +138,20 @@ impl Default for Settings {
 /// `serviceSettings`: the text of `services.json`, or the defaults. `env_off` is `SWARMJANITOR_SERVICES=off`.
 pub fn settings(text: Option<&str>, env_off: bool) -> Settings {
     let mut out = Settings::default();
-    let parsed = text.and_then(jsonv::parse);
+    let parsed = text.and_then(json::parse);
     let v = parsed.as_ref();
-    out.on = !env_off && v.and_then(|v| v.get("on")).and_then(Value::bool) != Some(false);
-    out.contacts_off = v.and_then(|v| v.get("contactsOff")).and_then(Value::bool) == Some(true);
-    if let Some(Value::Arr(keep)) = v.and_then(|v| v.get("keep")) {
+    out.on = !env_off && v.and_then(|v| v.get("on")).and_then(Json::as_bool) != Some(false);
+    out.contacts_off = v.and_then(|v| v.get("contactsOff")).and_then(Json::as_bool) == Some(true);
+    if let Some(Json::Arr(keep)) = v.and_then(|v| v.get("keep")) {
         out.keep = keep
             .iter()
-            .filter_map(|k| k.str().map(String::from))
+            .filter_map(|k| k.as_str().map(String::from))
             .collect();
     }
     let mark = |name: &str| {
         v.and_then(|v| v.get("marks"))
             .and_then(|m| m.get(name))
-            .and_then(Value::num)
+            .and_then(Json::as_f64)
             .filter(|n| *n >= 0.0)
     };
     let m = &mut out.marks;
@@ -285,16 +285,16 @@ pub struct Record {
 
 /// The record of `services-acted.json` (the Node engine's), or `None` when there is none.
 pub fn read_record(text: &str) -> Option<Record> {
-    let v = jsonv::parse(text)?;
+    let v = json::parse(text)?;
     let labels = |name: &str| -> Vec<(String, i32)> {
         v.get(name)
-            .map(Value::arr)
+            .map(Json::arr)
             .unwrap_or(&[])
             .iter()
             .filter_map(|e| {
                 Some((
-                    e.get("label")?.str()?.to_string(),
-                    e.get("pid")?.num()? as i32,
+                    e.get("label")?.as_str()?.to_string(),
+                    e.get("pid")?.as_f64()? as i32,
                 ))
             })
             .collect()
@@ -302,13 +302,13 @@ pub fn read_record(text: &str) -> Option<Record> {
     Some(Record {
         off: v
             .get("off")
-            .map(Value::arr)
+            .map(Json::arr)
             .unwrap_or(&[])
             .iter()
             .filter_map(|e| {
                 Some((
-                    e.get("label")?.str()?.to_string(),
-                    e.get("ran").and_then(Value::bool) == Some(true),
+                    e.get("label")?.as_str()?.to_string(),
+                    e.get("ran").and_then(Json::as_bool) == Some(true),
                 ))
             })
             .collect(),
@@ -316,10 +316,10 @@ pub fn read_record(text: &str) -> Option<Record> {
         slowed: labels("slowed"),
         system: v
             .get("system")
-            .map(Value::arr)
+            .map(Json::arr)
             .unwrap_or(&[])
             .iter()
-            .filter_map(|e| e.str().map(String::from))
+            .filter_map(|e| e.as_str().map(String::from))
             .collect(),
     })
 }
@@ -461,6 +461,15 @@ impl Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ten_thousand_nested_arrays_give_the_defaults_and_no_crash() {
+        let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        let st = settings(Some(&deep), false);
+        assert!(st.on);
+        assert!(st.keep.is_empty());
+        assert!(json::parse(&deep).is_none());
+    }
 
     #[test]
     fn the_list_has_the_node_services_and_contacts_stay_on() {
