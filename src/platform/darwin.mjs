@@ -26,6 +26,8 @@ export const LSOF_BIN = "/usr/sbin/lsof";
 const TOP_BIN = "/usr/bin/top";
 const DU_BIN = "/usr/bin/du";
 const RM_BIN = "/bin/rm";
+// -x: rm never crosses into a volume mounted inside the folder. GNU rm (Linux, unit tests only) spells it --one-file-system.
+const RM_FLAGS = process.platform === "darwin" ? ["-rfx"] : ["-rf", "--one-file-system"];
 const NICE_BIN = "/usr/bin/nice";
 const RENICE_BIN = "/usr/bin/renice";
 const TASKPOLICY_BIN = "/usr/sbin/taskpolicy";
@@ -105,13 +107,13 @@ export function findGo({ existsSyncImpl = existsSync } = {}) {
 const CODE_OF = new Map([...getSystemErrorMap().values()].map(([code, words]) => [words, code]));
 
 /**
- * Deletes `path` and everything in it with `rm -rf`, in a process of its own: node's own delete of a tree of 30,000
+ * Deletes `path` and everything in it with `rm -rfx` (-x: never into a volume mounted inside the folder), in a process of its own: node's own delete of a tree of 30,000
  * files left the engine 36 to 55 MB of resident memory outside its heap, and one walk that removed a worktree took it
  * over its memory mark. A failure carries the code of rm's first complaint (EACCES, EPERM, ENOTEMPTY).
  */
-async function rmTree(path, { execImpl = execFileP } = {}) {
+export async function rmTree(path, { execImpl = execFileP } = {}) {
 	try {
-		await execImpl(RM_BIN, ["-rf", "--", path]);
+		await execImpl(RM_BIN, [...RM_FLAGS, "--", path]);
 	} catch (e) {
 		const said = String(e?.stderr ?? "").split("\n")[0];
 		throw Object.assign(new Error(said || String(e?.message ?? e)), { code: CODE_OF.get(said.slice(said.lastIndexOf(": ") + 2).toLowerCase()) ?? e?.code });
@@ -159,7 +161,7 @@ const TREES_AT_ONCE = 200;
  * for read-only folders and says why it failed.
  */
 export async function removeTrees(paths, { execImpl = execFileP } = {}) {
-	for (let i = 0; i < paths.length; i += TREES_AT_ONCE) await execImpl(RM_BIN, ["-rf", "--", ...paths.slice(i, i + TREES_AT_ONCE)]).catch(() => {});
+	for (let i = 0; i < paths.length; i += TREES_AT_ONCE) await execImpl(RM_BIN, [...RM_FLAGS, "--", ...paths.slice(i, i + TREES_AT_ONCE)]).catch(() => {});
 	const left = [];
 	for (const path of paths) await lstat(path).then(() => left.push(path), () => {});
 	return left;

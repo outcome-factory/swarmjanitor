@@ -4,7 +4,7 @@ Read this before you edit `rust/`. It says what the Rust engine may use, what ea
 
 **No measurement results here.** A result goes on the ticket, as proof that its line is met, and the pull request text can quote it. The raw output stays in the log of the build. This page holds limits, rules and design choices only, and changes only when one of those changes. Results recorded before this rule: [this page on 2026-12-26](https://github.com/outcome-factory/swarmjanitor/blob/64ec73e/docs/rust.md).
 
-## The bars (set 2026-12-24)
+## The bars
 
 - CPU: at most one hundredth of the Node engine's.
 - Memory: at most 5 MB physical footprint at its highest.
@@ -23,14 +23,14 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 
 | Topic | Choice | Reason and source |
 |---|---|---|
-| Crates | `libc` only (MIT or Apache-2.0). Add another only with a measured gain, given in the pull request. | `libc` declares every call this engine needs for macOS: `proc_listpids`, `proc_pidinfo`, `proc_pid_rusage`, `proc_pidpath`, `proc_name`, `getattrlistbulk`, `host_statistics64`, `task_info`, `sysctlbyname`, `kevent`, and the struct `rusage_info_v4` with `ri_phys_footprint` ([libc source, apple/mod.rs](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). `mach_task_self` was not found in that file; declare it by hand (see Unsafe). No async runtime, no `serde` (hand-write the one-line JSON logs), no `regex`, no `sysinfo`. Allocator stays the system one, in its space-saving mode: macOS reads `MallocSpaceEfficient` once, at start, so the loop starts itself again once with it set (`rust/src/sys/spacemalloc.rs`; `exec` keeps the process id, and a value the caller already set is kept). The default mode keeps free blocks of small allocations dirty, and the footprint then holds about twice the live heap. A separate allocator is not added: alternative allocators "are likely to increase binary size" ([Perf Book, build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). |
-| Threads | One thread. | Each extra thread costs a stack and runtime state; the walk of 40,000 folders is 97 percent system time on one thread (measured), so threads would not cut it, and it is slowed on purpose (`walkRestMs`). A thread pool buys nothing the bar needs. Reopen only with a measured case. |
+| Crates | None today: `rust/Cargo.toml` has no dependency. `libc` (MIT or Apache-2.0) is the only crate allowed; add it or another only with a measured gain, given in the pull request. | `libc` declares every call this engine needs for macOS: `proc_listpids`, `proc_pidinfo`, `proc_pid_rusage`, `proc_pidpath`, `proc_name`, `getattrlistbulk`, `host_statistics64`, `task_info`, `sysctlbyname`, `kevent`, and the struct `rusage_info_v4` with `ri_phys_footprint` ([libc source, apple/mod.rs](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). `mach_task_self` was not found in that file; declare it by hand (see Unsafe). No async runtime, no `serde` (hand-write the one-line JSON logs), no `regex`, no `sysinfo`. Allocator stays the system one, in its space-saving mode: macOS reads `MallocSpaceEfficient` once, at start, so the loop starts itself again once with it set (`rust/src/sys/spacemalloc.rs`; `exec` keeps the process id, and a value the caller already set is kept). The default mode keeps free blocks of small allocations dirty, and the footprint then holds about twice the live heap. A separate allocator is not added: alternative allocators "are likely to increase binary size" ([Perf Book, build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). |
+| Threads | One thread for the loop. The one other thread allowed is the reader that ends a runaway owner command (`rust/src/owners/command.rs`), which stops with the command. | Each extra thread costs a stack and runtime state; the walk of 40,000 folders is 97 percent system time on one thread (measured), so threads would not cut it, and it is slowed on purpose (`walkRestMs`). A thread pool buys nothing the bar needs. Reopen only with a measured case; a new thread needs a budget row. |
 | Processes | `proc_listpids` and `sysctl KERN_PROC_PID` for each id, for pids and owners (`KERN_PROC_ALL` stays the fallback) (all owners; libproc `proc_pidinfo` saw only the caller's), `proc_pid_rusage` for the footprint of chosen candidates. The existing Swift probe reads `sysctl` `KERN_PROC` and libproc the same way ([Probe.swift](../mac/Sources/SwarmJanitorCore/Probe.swift)). Never start `ps` or `top`. | Node's `top -l 1` takes about a quarter second per reading and starts a program ([memreader.mjs](../src/memreader.mjs)). `ri_phys_footprint` is the physical footprint, the number the bar is stated in ([libc struct](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). |
 | Memory pressure | Level: `sysctlbyname("kern.memorystatus_vm_pressure_level")`, as the probe does now. Wait without polling: a `kqueue` with `EVFILT_VM` / `NOTE_VM_PRESSURE` ([xnu sys/event.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h)), or the dispatch memory-pressure source ([Apple docs](https://developer.apple.com/documentation/dispatch/dispatch_source_type_memorypressure)). | The one-second watch can be one `kevent` call with a one-second timeout: it sleeps in the kernel. Mac: a `kevent` wait with `EVFILT_VM` held 1.20 MB; no event arrived during the test, so delivery is not yet observed (see "Memory pressure"). |
 | Folders | One thread, depth first, a stack of folders. `getattrlistbulk` reads names and types for many entries per call ([man page](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getattrlistbulk.2.html)); fall back to `readdir`. Cache one 16-byte entry per folder (a 64-bit hash of its path and its mtime); never keep the paths. | Mac, measured: 40,201 folders, `getattrlistbulk` with an 8 KB buffer and a fixed table of 65,536 eight-byte entries: 1.8 MB peak, about 1.2 s CPU. `std::fs::read_dir` with a `HashMap` held 3.8 MB. Linux proxy: 1.9 MB, 0.23 s. |
 | Changes | FSEvents ([docs](https://developer.apple.com/documentation/coreservices/file_system_events)), in `rust/src/sys/fsevents.rs`: a stream on a private dispatch queue (no run loop thread of our own), folder level, one second of coalescing. It feeds `Walker::pass_events`; the folder-times pass stays as the fallback. | Measured on a Mac: the event-fed repeat pass costs about 0.2 percent of Node's repeat walk. |
 | Errors | `Result<T, E>` with one small enum error; no `unwrap` or `expect` outside tests; `panic = "abort"` so a panic ends the process and launchd restarts it. One JSON log line per error, same fields as [docs/telemetry.md](telemetry.md). | [Rust API guidelines](https://rust-lang.github.io/api-guidelines/): functions return `Result` with meaningful error types. [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html): `panic = "abort"` terminates the process on panic. |
-| Unsafe | Allowed only in `rust/src/sys/`, one small function per system call, each with a `// SAFETY:` comment, returning a safe type. Nothing else in the crate uses `unsafe` (`#![deny(unsafe_code)]` outside `sys`). Each wrapper has a test that runs the real call on the test machine (macOS) and checks the shape, and a test that feeds the parser a captured buffer. | [Rustonomicon, FFI](https://doc.rust-lang.org/nomicon/ffi.html); [The Rust Book, unsafe](https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html). |
+| Unsafe | Allowed only in `rust/src/sys/`, one small function per system call, each with a `// SAFETY:` comment, returning a safe type. Nothing else in the library crate uses `unsafe` (`#![deny(unsafe_code)]` outside `sys`). The trial programs in `rust/src/bin/` (`argsread`, `pass400`, `pressure`, `lookprobe`) may call a system function directly; they are not part of the engine. Each wrapper has a test that runs the real call on the test machine (macOS) and checks the shape, and a test that feeds the parser a captured buffer. | [Rustonomicon, FFI](https://doc.rust-lang.org/nomicon/ffi.html); [The Rust Book, unsafe](https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html). |
 | Build profile | `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`. | Defaults are `opt-level 3`, `lto false`, `codegen-units 16`, `panic unwind`, `strip none` ([Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)). The Perf Book names these settings for size and says to benchmark ([build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). Measured (Linux musl, sleep and walk programs): 370 KB and 388 KB on disk. Binary size does not set memory in use; resident code pages do, so measure both. |
 | Signing and start | On Apple silicon the program must carry a signature to run; `codesign -s - <binary>` gives an ad-hoc one (see [Apple, code signing](https://developer.apple.com/documentation/security/code_signing_services)). launchd starts it with `KeepAlive` and a low-priority `ProcessType` ([launchd.plist man page](https://developer.apple.com/library/archive/documentation/Darwin/Reference/ManPages/man5/launchd.plist.5.html)); the Node engine's job file already does the restart. | Not measured. |
 
@@ -194,13 +194,17 @@ A turn drops each part's memory before the next part starts. The plain-copy find
 
 The first line of the cache file is megabytes of the Node engine's own records on a home folder. The engine checks its format by reading only the first member, steps over the rest of the line and never holds it as text or as a tree; a rewrite copies it to the new file in pieces. `rust/tests/cache_head_heap.rs` bounds the read and the rewrite. The named owners at start read the board file one row at a time into hashes (`BoardOwner::from_files`), as the look does, never as a list of rows. The desktop session reader keeps each record as hashes of its path keys, its folders above them and its ids, and tables of sorted hashes; the text a short number is asked with is read from the records again when a short number is asked.
 
-### Session scratch folders get a removal verdict; worktrees and plain copies do not yet
+### Session scratch folders get a removal verdict
 
-`copyrules.rs` ports the own checks of the `session-scratch` rule (the `scratch` kind of `src/judge.mjs`): plain folder, readable session records, owner asked with the folder name as session id, one walk (a finished session lets it go at once, any other must be unchanged since the idle backstop), nothing uses it, file flags. A git checkout or bare repository inside the folder keeps it: its unsaved-work check starts git, which the engine never does. The `worktrees` and `plain-copies` kinds need a `git status` and a commit lookup (and a SHA-1 of the tree, for which no crate is allowed), so they keep their folder with the reason "not ported". A `Remove` is still only an answer; the preview never acts.
+`copyrules.rs` ports the own checks of the `session-scratch` rule (the `scratch` kind of `src/judge.mjs`): plain folder, readable session records, owner asked with the folder name as session id, one walk (a finished session lets it go at once, any other must be unchanged since the idle backstop), nothing uses it, file flags. A git checkout or bare repository inside the folder keeps it: its unsaved-work check is not ported to this rule. The `worktrees` and `plain-copies` kinds are ported in `foldrules.rs` and `plaincopy.rs`; the plain-copy judge starts git only through `gitcli.rs` (see above). A `Remove` is still only an answer; the preview never acts.
 
 ### Files the Rust engine may write
 
-- Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
+- Only its own lock and state files, each written by one source file that `rust/tests/no_harm.rs` allows:
+  - `spell.json`, `cache.json`, the kept list of the transcript history and `walk-big.list` (the counts of the roots past the walk's cap) are written through a temporary file and a rename.
+  - `choice-rust.jsonl` is appended to, not renamed over; only its roll to `choice-rust.old.jsonl` is a rename.
+  - The commands write `metrics` and `ended/<pid>` in place, with no temporary file or rename, and remove `metrics-id` and `halt`.
+  - The lock and the report (`rust-report.json`) are not renamed over either.
 - A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
 - The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
 - The cache is read and rewritten a line at a time, and is never held whole.
@@ -208,112 +212,27 @@ The first line of the cache file is megabytes of the Node engine's own records o
 
 ### How the Rust preview is compared with Node
 
-The preview rewrites `rust-report.json` each turn. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line; an hour in which no report was read gives `differs` and `rustActs` null, never 0. The preview's job passes `--roots-from-cache yes`, so it walks the roots Node keeps in `cache.json` and its verdicts meet Node's; a report of a binary from before `own` and `programs` is still read from its footprint and CPU fields. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`. It plants a finished and a live item for twelve rules (test runs, tool servers, session leftovers, headless browsers, dev caches, the three bulk-work rules, idle dev servers, idle simulators, job apps and quiet headless jobs), prints `planted-pass <rule>` for each rule that passes (the Mac job runs `cargo test` with `--nocapture` so the lines reach its log), and fails when a ported rule has no pair and is not named as not yet planted.
+The preview rewrites `rust-report.json` each turn. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line; an hour in which no report was read gives `differs` and `rustActs` null, never 0. The preview's job passes `--roots-from-cache yes`, so it walks the roots Node keeps in `cache.json` and its verdicts meet Node's; a report of a binary from before `own` and `programs` is still read from its footprint and CPU fields. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`. It plants a finished and a live item for every ported rule (process rules and folder rules alike), prints `planted-pass <rule>` for each rule that passes (the Mac job runs `cargo test` with `--nocapture` so the lines reach its log), and fails when a ported rule has no pair and is not named as not yet planted.
 
 ### How the Rust preview reaches each Mac
 
 `swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it. The preview has its own launchd job, lock (`rust.lock`) and log.
 
-Peak memory footprint of the plain-copy finder over 300 repositories and 600 plain folders: 2.62 MB, within the 5 MB bar.
-
-## Cached against the real cache over all roots (2026-12-26)
-
-The cache of the Node engine on the measuring Mac lists 35 roots, then 33, never 38; no Mac reachable holds 38. The 35-root walk below is the measured one, and the 38-root part is closed as 35 roots. The explanation of the differing prints was read before the later merges that changed the look print, so a repeat on current main may give another `cached` count.
-
-### The walk over all roots of the real cache, run on the merged main (2026-12-26)
-
-Measured on an Apple silicon Mac, release build of main with the doc-only merge, `swarmjanitor-rs --dir <copy> --turns 1` with a copy of the Node engine's own `cache.json` (format 4, 3,409 verdicts; the live file is never given) and a `--walk-root` for each of the 35 roots in the cache's `roots.list` (all 35 exist; this Mac's list has 35, not 38). The first pass finished in about 4 minutes (the 13 minute pass earlier waited on a loaded Mac). `walk` line: `folders 261644, cacheVerdicts 3409, cacheKept 2083, cacheDropped 1340, candidates 285, cached 0, checked 285, differs 271, judged 285, wouldRemove 0, keptByJudge 285, cacheWritten false, cpuMs 8415`. `/usr/bin/time -l` peak memory footprint 18,956,744 bytes (over the 5 MB bar; not the subject here).
-
-Why `differs` counts 271 of 285 and `cached` is 0, read from the cache copy itself (a script that read every verdict line and took the folder's print now, in Node's order `mtimeMs:ctimeMs:ino`):
-
-- The folder print is right. Of 760 own keeps in the file, 693 equal the print of the folder now, so the print order and the number format match Node's (the 12 of them whose inode is the same but whose times moved, and the 55 whose inode changed, are folders that were rewritten after the Node walk).
-- All 760 own keeps have an `until` in the past, so each needs its print to be equal to be held. The candidates that do hold an own keep are few; the larger part of what the cache keeps for a repository is a look keep or a held keep (the two-element entries: 2,000 of them by kind in the file), and those are held only under the same look print.
-- The loop's look print is not Node's. The loop writes the rules part as the empty list and a boot minute of 0 (`look_spec` in `main.rs`), because the rule registry's switches and the boot time are not read, so `look_answer` never accepts a look keep Node wrote. That is the one reason a stored verdict is asked again with no folder change: 271 candidates had a verdict and were asked again. The 14 with none are candidates the Node engine never judged under their own path.
-- Cached went from 20 of 639 on the earlier copy to 0 of 285 here: the cache and the candidate set both moved (the Node engine walked again; the 285 candidates are a different set), and its own keeps' `until` times were all past before this run. This is a measurement of a different file, so the two do not compare as a trend.
-
-Not done: pass the registered rules' print and the boot minute into `look_spec` so a Node look keep is answered; until then `cached` stays near 0 on a cache the Node engine wrote. The count of own keeps against look keeps among the 285 candidates was not taken for each candidate (the loop logs no per-candidate kind); the split above is of the whole file.
-
-### A repeat of the all-roots walk on 33 roots (2026-12-26)
-
-The cache's `roots.list` on this Mac now holds 33 roots (all exist); no Mac reachable here has 38, so the 38-root count cannot be measured and the 35-root walk above stands as the measured one. A repeat pass (`swarmjanitor-rs --dir <copy> --turns 1`, a `--walk-root` per root, release build, copy of the Node `cache.json`) gave no `walk` line in about 20 minutes of wall time and was stopped at the run's time limit; the Mac was loaded (load average 9 to 11). So no new `cached` number is taken. The reason a stored verdict's print "differs" is the one found above: the loop's look print is not Node's (empty rules part, boot minute 0), not the folder print.
-
-## Folder print against a Node cache, measured again (2026-12-26)
-
-Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; the live file is never given). Counts only.
-
-- The print format is not the cause of a 0. The copy holds 1,345 own keeps with a print. Node's own `folderPrint` (`mtimeMs:ctimeMs:ino`) of each folder now equals the stored print for 688 of them. Of the rest, 501 folders are gone and 156 changed (138 in every part, 17 in the times, 1 in the inode alone): those are folders rewritten after the Node walk, so no print can match.
-- 2,598 other entries are look keeps and held keeps. A candidate that holds only one of those is answered by the look print, not the folder print.
-- A walk over the six smaller worktree roots finds 2 candidates, 1 with a held keep and 1 with no verdict. So `cached` of 0 over 1 to 3 candidates is the candidates' own state (no own keep, or a keep whose folder changed), not a print fault.
-- The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
-- After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
-
-## The process look's CPU against one hundredth of Node's (2026-12-26)
-
-Measured on an Apple silicon Mac, release build of main, `argsread 20` under `/usr/bin/time -l` (679 processes, 486 command lines read, 193 refused by the kernel as another owner's). One full pass of `KERN_PROCARGS2` for every process costs 6.2 to 8.8 ms of CPU (about 6.7 ms in steady passes) and the run peaks at 3.0 MB (peak memory footprint).
-
-- Read for every process each 60 s, that is about 0.11 ms each second: over the 0.03 ms bar, and over the 1.8 ms row for the 60 s re-read. So command lines are not read for every process each minute.
-- Read as the design says (a known process again about once an hour), the same pass is about 0.002 ms each second: under the bar.
+## Walk and look rules
 
 ### When the loop reads the processes
 
 The loop's look for a walk takes its owners and settings first (the print of the look needs only whether the owners and the process list can be read, and the process list answers that with one size call). The processes themselves (the working folder and open files of each, the protected list read from the process list) are read when the first candidate folder is asked, never before. A walk whose candidates are all answered from the cache reads no process. A read is never kept from one walk to the next, because a process may move into a folder between two walks.
 
+
 The two scans of a candidate folder, for a git entry (`git_of_folder`) and for file flags that forbid removal (`flagged_in`), follow the same rule: the judge starts each one at the question that needs it (`Look::scan_when_asked`), never before the question. A folder kept for a live owner, an app name, a recent change or an open file is never scanned. The scratch rule scans for flags only after its own checks pass; the plain-copy rule never read the flags, so it starts no flag scan.
 
-## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
+Command lines are never read for every process each minute: that costs more than the CPU bar. A known process is read again about once an hour.
 
-Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.
+### The walk's tree is capped
 
-| Run | CPU a repeat look | Peak memory footprint | Meets 0.02 ms |
-|---|---|---|---|
-| Node, asked by working folder | 2.05 ms | 21.4 MB | reference |
-| Node, asked by listing | 1.84 ms | 32.3 MB | reference |
-| Rust, no stream (`transcripts-events <root> 20 off`) | 1.25 ms (folders read 501, trusted 0) | 2.2 MB | no |
-| Rust, folder stream (`transcripts-events <root> 20`) | 0.59 ms (folders read 0, trusted 10,000) | 2.0 MB | no |
-| Rust, file stream, answers kept (`transcripts-kept <root> 20`) | 0.007 ms (look only) | 2.2 MB | yes, about 1/290 of Node's |
+The walker keeps a tree of at most 32,768 folders (`TREE_CAP`). Past that it lets the tree go and counts the rest folder by folder with no names kept; such a pass names every folder as changed, as a first pass does. A tree under the cap works as before.
 
-Only the file stream with the answers kept (no copy of an answer, no `stat` of an unnamed file) is under the bar; the stream alone, with answers copied each look, is not.
+### A root past the cap is counted rarely, and events never read a root whole
 
-## Sum of the owner readers' peaks in one process, and the transcripts reader on a real history
-
-Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: the process, board, desktop, headless and transcripts readers in one process, one pass after another, 400 asks each). The history folder is this Mac's own session history (about 49.6 GB, 8,251 folders), the sessions folder holds 9 records, the board file is a one-line empty board, and the registry is left out. Read only; nothing was ended or removed.
-
-- Peak physical footprint of the one process, by `/usr/bin/time -l`: 14,467,504 bytes (13.8 MB). Inside the process, the footprint peak after each pass: 12.36 MB, 13.73 MB, 13.78 MB. This is the sum for all readers together. It is above the 5 MB bar.
-- CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
-- Answers: 1,200 asks, 375 answered differently from "not mine".
-- The first pass sets most of the peak: it is the transcripts full look over the whole history. These figures are from before the transcript reader cuts (flat stat table, reused buffers, pages given back); a later run of the reader alone on a real history is on the ticket, not here.
-
-### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
-
-Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.
-
-## The loop's look reads: memory and CPU on a Mac (2026-12-26)
-
-Release build of main, ad-hoc signed, on an Apple silicon Mac with about 600 processes. Each row is `lookreads <mode>` run three times; the program prints its own `cpu_ms` (whole run, about 2 ms of which is the floor) and `peak_footprint`. The floor alone peaks at 1.56 MB. The sessions folder for `gitflags` was made up (`gensessions`, 3 folders).
-
-| Look read | Mode | Passes | Peak footprint | CPU a pass |
-|---|---|---|---|---|
-| Process list, own orphans (304) | `procs orphan` | 20 | 2.16 MB | about 0.14 ms |
-| Process list, all (608) | `procs all` | 20 | 2.2 MB | about 0.14 ms |
-| Command lines, own orphans | `cmdlines orphan` | 20 | 2.9 MB | about 1.2 ms |
-| Command lines, kept between looks | `cmdlines kept` | 20 | 2.9 MB | about 0.25 ms |
-| Steady re-read of every process | `reread` | 20 | 4.4 to 4.6 MB | 0.29 to 0.30 ms (first read 6.1 ms) |
-| Working folders and open files | `files` | 20 | 4.3 to 4.4 MB | about 0.65 ms |
-| Owner list over 608 processes | `owners` | 20 | 2.1 MB | about 0.09 ms |
-| Rule registry (31 rules) | `registry` | 200 | 1.9 MB | about 0.03 ms |
-| Owner command (`sh`) | `command` | 20 | 2.1 MB | 0.5 to 1.7 ms (CPU of the whole run: 13, 34 and 35 ms) |
-| Git and file flags, 3 folders | `gitflags` | 5 | 1.8 MB | 2 to 5 ms |
-
-Reading against the bars: every look read peaks under 5 MB alone. The two reads that open every process (`reread`, `files`) peak at 4.3 to 4.6 MB, so they leave under 1 MB beside the other parts and must run one after another, as the owner reader gap above says. The steady re-read of 0.29 ms is under the 1.8 ms bar for a re-read every 60 s. The command lines read of the orphans (about 1.2 ms a pass) is 4 times the kept form (0.25 ms); the loop uses the kept form. `command` and `gitflags` start a program, so their CPU varies with the load of the Mac; they run only for a candidate that passed the cheaper questions.
-
-### Walk peak memory on 7,501 folders, measured on a Mac (2026-12-26)
-
-Release build of current main, `walkmem gen <root> 3750 <cache>` (made-up repositories, a kept verdict each), then `/usr/bin/time -l walkmem walk <root> <cache> count`, three runs: peak memory footprint 2,884,064, 2,900,448 and 2,982,368 bytes for a `walk` line of 7,501 folders. This is under the 5 MB bar; the 5.41 to 5.92 MB reading in the ticket does not repeat on main. On the same build: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` all pass (187 unit tests, no failure in any test file).
-
-### The walk's tree is capped (2026-12-27)
-
-On the dev Mac the walk saw 967,000 folders, and its tree held a name for each: the footprint passed 8.7 MB before the first walk ended (the bar is 5 MB). The loop reads only the counts of a pass (`folders`, `opened`, `changed`), never the tree, so the walker keeps a tree of at most 32,768 folders (`TREE_CAP`). Past that it lets the tree go and counts the rest folder by folder with no names kept; such a pass names every folder as changed, as a first pass does. A tree under the cap works as before.
-
-### A root past the cap is counted once a day, and events never read a root whole (2026-12-27)
-
-The loop walks about 38 roots with one walker, which keeps one tree: a root's pass dropped the tree of the root before it, so each timed walk and each event turn that named a folder read every folder of every root again (about 970,000 folders). The loop now counts a root past `TREE_CAP` at most once a week (`BIG_REPEAT`) and between counts reports its last count; the counts are kept in `walk-big.list` of the settings folder (`bigroots.rs`), so a restart does not count a big root again; an event turn opens only the folders the stream named in a root that has no tree here, and reads nothing for a root the stream did not name. The timed walk still reads every root under the cap each time.
+The loop walks many roots with one walker, which keeps one tree. A root past `TREE_CAP` is counted at most once a week (`BIG_REPEAT`) and between counts reports its last count; the counts are kept in `walk-big.list` of the settings folder (`bigroots.rs`), so a restart does not count it again. An event turn opens only the folders the stream named in a root that has no tree here, and reads nothing for a root the stream did not name. The timed walk still reads every root under the cap each time.

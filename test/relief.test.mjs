@@ -284,3 +284,28 @@ test("an entry found changed since it was judged is not tried again within the h
 	await relief.run([folder("/t/lock", 1)]);
 	assert.equal(tried.length, 2);
 });
+
+test("a hold stays in paused.json while no SIGCONT could be sent, and a later resume sends it", async () => {
+	const { realAct } = await import("../src/act.mjs");
+	const dir = mkdtempSync(join(tmpdir(), "relief-unsent-"));
+	const signals = [];
+	let list = null;
+	const act = realAct({ report: { act() {} }, processes: async () => list, kill: (p, s) => signals.push([p, s]), alive: () => true });
+	const relief = createRelief({ now: () => 1_000_000, dir, act });
+	const held = { pid: 60, startKey: "k60", command: "/opt/agent" };
+	list = [held];
+	await relief.run([proc(60, "/opt/agent", 10, { act: "pause" })], { pressed: () => false });
+	assert.deepEqual(signals, [[60, "SIGSTOP"]]);
+
+	list = null;
+	await relief.resume(() => false);
+	assert.deepEqual(signals, [[60, "SIGSTOP"]]);
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")).map((p) => p.pid), [60]);
+	await relief.release(() => true);
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")).map((p) => p.pid), [60]);
+
+	list = [held];
+	await relief.resume(() => false);
+	assert.deepEqual(signals, [[60, "SIGSTOP"], [60, "SIGCONT"]]);
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")), []);
+});
