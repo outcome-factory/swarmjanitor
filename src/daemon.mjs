@@ -97,7 +97,7 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
-import { createRemovalsCheck, pruneResults } from "./results.mjs";
+import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
@@ -499,7 +499,21 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				since = performance.now();
 				handed({ pass: sofar });
 			};
+			// One full-pass line in results.jsonl: the highest memory read during the pass, and whether it is the first pass of this code.
+			const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
+			let peakMb = rssMb();
+			const peakTimer = setInterval(() => (peakMb = Math.max(peakMb, rssMb())), 1000);
+			peakTimer.unref();
 			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
+			whole
+				.then((out) => {
+					clearInterval(peakTimer);
+					if (stopped || out?.paused || out?.rest === "memory hot") return;
+					const afterUpdate = cache.data.passCommit !== commit;
+					cache.data.passCommit = commit;
+					appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate });
+				})
+				.catch(() => clearInterval(peakTimer));
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
 			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},
