@@ -3,6 +3,7 @@
 //! the Node order, then the rule's own, then the answer. It reads and answers; a `Remove` is only the answer. A state
 //! that cannot be read (a look nobody took, open files, processes, a folder gone) keeps the folder.
 
+use crate::json::Json;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -589,16 +590,16 @@ fn read_browsers(file: &str) -> Option<Option<Named>> {
         return Some(None);
     }
     let text = fs::read_to_string(file).ok()?;
-    let v = crate::jsonv::parse(&text)?;
-    let crate::jsonv::Value::Arr(list) = v.get("browsers")? else {
+    let v = crate::json::parse(&text)?;
+    let Json::Arr(list) = v.get("browsers")? else {
         return None;
     };
     let mut out = Vec::new();
     for b in list {
-        let prefix = b.get("name")?.str()?.replace('-', "_");
+        let prefix = b.get("name")?.as_str()?.replace('-', "_");
         let rev = match b.get("revision")? {
-            crate::jsonv::Value::Str(s) => s.clone(),
-            crate::jsonv::Value::Num(n) if n.fract() == 0.0 => format!("{}", *n as i64),
+            Json::Str(s) => s.clone(),
+            Json::Num(n) if n.fract() == 0.0 => format!("{}", *n as i64),
             _ => return None,
         };
         out.push((prefix.clone(), format!("{prefix}-{rev}")));
