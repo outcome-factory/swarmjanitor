@@ -555,6 +555,108 @@ fn every_ported_rule_has_a_planted_pair_or_is_named_as_not_yet_planted() {
 }
 
 #[test]
+fn the_planted_finished_test_run_goes_and_the_live_one_is_kept() {
+    assert_pair("orphan-test-run", FINISHED, LIVE, &FindCtx::default());
+}
+
+#[test]
+fn the_planted_finished_tool_server_goes_and_the_live_one_is_kept() {
+    let cmd = "npx -y @planted/files-server";
+    assert_pair("unconnected-tool-server", cmd, cmd, &FindCtx::default());
+}
+
+#[test]
+fn the_planted_finished_session_leftover_goes_and_the_live_one_is_kept() {
+    let shell = |n: u8| {
+        format!("/bin/zsh -c source /tmp/planted/.claude/shell-snapshots/snapshot-zsh-{n}.sh && eval 'npm run watch'")
+    };
+    assert_pair(
+        "gone-session-leftover",
+        &shell(1),
+        &shell(2),
+        &FindCtx::default(),
+    );
+}
+
+#[test]
+fn the_planted_finished_headless_browser_goes_and_the_live_one_is_kept() {
+    let root = "/tmp/planted-browser".to_string();
+    let browser = |profile: &str| {
+        format!("{root}/Chromium.app/Contents/MacOS/chrome-headless-shell --headless=new --user-data-dir={root}/{profile}")
+    };
+    let ctx = FindCtx {
+        temp_roots: vec![root.clone()],
+        ..FindCtx::default()
+    };
+    assert_pair(
+        "orphan-headless-browser",
+        &browser("finished-profile"),
+        &browser("kept-profile"),
+        &ctx,
+    );
+}
+
+/// The ported rules that have a planted pair here. A rule ported later without a pair fails the next test.
+const PLANTED_PROCESS: [&str; 4] = [
+    "orphan-test-run",
+    "unconnected-tool-server",
+    "gone-session-leftover",
+    "orphan-headless-browser",
+];
+const PLANTED_FOLDER: [&str; 1] = ["dev-caches"];
+/// Ported rules with no pair yet: each needs state beyond a process or a folder (board runs, session marks, bulk
+/// lists, ports, device use, git, heat). The list only shrinks: a name that has a pair is refused here.
+const NOT_YET_PLANTED: [&str; 25] = [
+    "lower-bulk-work",
+    "pause-bulk-work",
+    "resume-bulk-work",
+    "dead-test-runs",
+    "idle-tool-servers",
+    "gone-job-app",
+    "idle-simulator",
+    "idle-dev-server",
+    "quiet-headless-job",
+    "idle-node-modules",
+    "rebuildable-folders",
+    "session-scratch",
+    "worktrees",
+    "plain-copies",
+    "temp-entries",
+    "private-tmp-folders",
+    "listed-run-folders",
+    "finished-board-runs",
+    "module-caches",
+    "claude-vm-images",
+    "uv-cache-entries",
+    "chrome-copies",
+    "test-folders",
+    "closed-ticket-folders",
+    "playwright-browsers",
+];
+
+#[test]
+fn every_ported_rule_has_a_planted_pair_or_is_named_as_not_yet_planted() {
+    let mut ported: Vec<&str> = PORTED.to_vec();
+    ported.extend(swarmjanitor::foldrules::FOLDER_PORTED);
+    let mut planted: Vec<&str> = PLANTED_PROCESS.to_vec();
+    planted.extend(PLANTED_FOLDER);
+    for r in &ported {
+        let (p, n) = (planted.contains(r), NOT_YET_PLANTED.contains(r));
+        assert!(
+            p || n,
+            "ported rule {r} has no planted pair and is not named as not yet planted"
+        );
+        assert!(
+            !(p && n),
+            "rule {r} has a planted pair: take it off the not-yet list"
+        );
+    }
+    for r in planted.iter().chain(NOT_YET_PLANTED.iter()) {
+        assert!(ported.contains(r), "{r} is not a ported rule");
+    }
+}
+
+#[test]
 fn every_rule_is_judged_by_a_ported_pair_or_named_as_not_ported_and_kept() {
     let ported = rules().iter().filter(|r| PORTED.contains(&r.name.as_str()));
     assert_eq!(ported.count(), PORTED.len());
