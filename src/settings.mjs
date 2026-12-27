@@ -10,8 +10,10 @@
  * and named in the log; a file that is not JSON is refused and the last good settings hold.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isAlive } from "./proc.mjs";
+import { writeJson } from "./state-file.mjs";
 
 /** The user's settings file, in the settings folder. */
 export const settingsFile = (dir) => join(dir, "settings.json");
@@ -72,4 +74,85 @@ export function createSettings(dir, { log = () => {} } = {}) {
 			return good;
 		},
 	};
+}
+
+export const LEASE_FILE = "act.lease";
+/** A lease older than this is stale, whatever process id it holds (the id may have been given to another process). */
+export const LEASE_STALE_MS = 5 * 60_000;
+const LEASE_WAIT_MS = 30_000;
+const LEASE_POLL_MS = 25;
+const leaseFile = (dir) => join(dir, LEASE_FILE);
+
+function takeLease(dir) {
+	try {
+		const fd = openSync(leaseFile(dir), "wx");
+		writeFileSync(fd, `${process.pid}\n`);
+		closeSync(fd);
+		return true;
+	} catch (e) {
+		if (e.code !== "EEXIST") throw e;
+	}
+	// A lease whose holder is gone, or that is too old to be one act, is dropped.
+	try {
+		const holder = Number.parseInt(readFileSync(leaseFile(dir), "utf8"), 10);
+		const old = Date.now() - statSync(leaseFile(dir)).mtimeMs > LEASE_STALE_MS;
+		if (old || (Number.isInteger(holder) && holder !== process.pid && !isAlive(holder))) unlinkSync(leaseFile(dir));
+	} catch {}
+	return false;
+}
+
+/** The value of `key` in `settings.json` of `dir`; undefined when the file is missing, not JSON or not an object. */
+export function readSetting(dir, key) {
+	try {
+		const parsed = JSON.parse(readFileSync(settingsFile(dir), "utf8"));
+		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed[key] : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Runs `fn` under the lease when `settings.json` of `dir` names `engine` now (`null` asks for no such check). Gives `fn`'s result, or
+ * `{ refused: true, why }` when the setting names the other engine or the lease stays held for `waitMs`.
+ */
+export async function withEngineLease(dir, engine, fn, { waitMs = LEASE_WAIT_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+	mkdirSync(dir, { recursive: true });
+	let waited = 0;
+	while (!takeLease(dir)) {
+		if (waited >= waitMs) return { refused: true, why: "another act holds the lease" };
+		await sleep(LEASE_POLL_MS);
+		waited += LEASE_POLL_MS;
+	}
+	try {
+		const named = readSetting(dir, "engine") === "rust" ? "rust" : "node";
+		if (engine !== null && named !== engine) return { refused: true, why: `the engine setting names ${named}, not ${engine}` };
+		return await fn();
+	} finally {
+		try {
+			unlinkSync(leaseFile(dir));
+		} catch {}
+	}
+}
+
+/**
+ * The one write of `settings.json`: under the lease, reads the file (a missing one is `{}`), gives the object to
+ * `edit(object)` (it changes it in place and may return false for no change), and replaces the file by a rename. Every other
+ * key stays. Gives `{ changed }`; throws for a file that is not a JSON object (it is never overwritten) or a lease held too long.
+ */
+export async function writeSettings(dir, edit, opts) {
+	const file = settingsFile(dir);
+	const done = await withEngineLease(dir, null, () => {
+		let parsed = {};
+		try {
+			parsed = JSON.parse(readFileSync(file, "utf8"));
+		} catch (e) {
+			if (e.code !== "ENOENT") throw new Error("settings.json is not JSON: it is left as it is");
+		}
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("settings.json is not a JSON object: it is left as it is");
+		if (edit(parsed) === false) return { changed: false };
+		writeJson(file, parsed, { indent: "\t" });
+		return { changed: true };
+	}, opts);
+	if (done.refused) throw new Error(done.why);
+	return done;
 }
