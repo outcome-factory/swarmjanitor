@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -134,6 +134,21 @@ test("setup-new-node: a moved node replaces this tool's hook and reloads the job
 	assert.deepEqual(r.changes, ["loaded the job io.github.swarmjanitor.engine", "loaded the job io.github.swarmjanitor.update", "installed the session-end hook in ~/.claude/settings.json"]);
 	assert.deepEqual(json(claudeSettingsPath(home)).hooks.SessionEnd, [{ hooks: [{ type: "command", command: hookCommand("/opt/new/node", SCRIPT) }] }]);
 	assert.deepEqual(json(join(home, ".swarmjanitor", "hooks.json")), { onHot: ["/opt/mine.sh"] });
+});
+
+test("setup-writes-claude-settings-by-rename: the file is replaced through a temp file, a link stays a link, no temp file is left", async () => {
+	const { home, apps } = oldWorld();
+	const file = claudeSettingsPath(home);
+	const real = join(home, "dotfiles", "claude-settings.json");
+	write(real, readFileSync(file, "utf8"));
+	rmSync(file);
+	symlinkSync(real, file);
+	const before = statSync(real).ino;
+	await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [apps], ...fakeLaunchctl() });
+	assert.ok(lstatSync(file).isSymbolicLink());
+	assert.notEqual(statSync(real).ino, before);
+	assert.ok(json(real).hooks.SessionEnd);
+	assert.deepEqual(readdirSync(join(home, "dotfiles")), ["claude-settings.json"]);
 });
 
 test("setup-refuses-broken-files: Claude's settings or settings.json that is not JSON is named and left as it is", async () => {
