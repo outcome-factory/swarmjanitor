@@ -52,6 +52,10 @@ fn world(c: &Value) -> Vec<Process> {
                 ppid: p.get("ppid").and_then(Value::num).unwrap_or(0.0) as i32,
                 uid: if other { USER + 1 } else { USER },
                 started_ms: now - (age * MINUTE as f64) as i64,
+                footprint_kb: p
+                    .get("mb")
+                    .and_then(Value::num)
+                    .map_or(0, |m| m as u64 * 1024),
                 stopped: p
                     .get("state")
                     .and_then(Value::str)
@@ -202,7 +206,42 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
             .unwrap_or("")
             .to_string()
     };
+    // `runaway-agent-command`: how long memory has been critical, the Mac's memory, and the folder each command runs in
+    // (a plain folder in no checkout; "dirty" is a checkout with local changes; "unknown" cannot be read).
+    let now = c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64);
+    let mut cwds = std::collections::HashMap::new();
+    let mut checkout_git = std::collections::HashMap::new();
+    if c.get("rule").and_then(Value::str) == Some("runaway-agent-command") {
+        let given = c.get("cwd");
+        for p in &procs {
+            let how = given
+                .and_then(|g| g.get(&p.pid.to_string()))
+                .and_then(Value::str)
+                .unwrap_or("plain");
+            match how {
+                "unknown" => {}
+                "dirty" => {
+                    let d =
+                        std::env::temp_dir().join(format!("sj-case-dirty-{}", std::process::id()));
+                    std::fs::create_dir_all(d.join(".git")).unwrap();
+                    let d = d.to_string_lossy().to_string();
+                    checkout_git.insert(d.clone(), swarmjanitor::types::GitAnswer::Dirty);
+                    cwds.insert(p.pid, d);
+                }
+                _ => {
+                    cwds.insert(p.pid, "/sj-case-no-checkout".to_string());
+                }
+            }
+        }
+    }
     Look {
+        critical_since_ms: c
+            .get("criticalSeconds")
+            .and_then(Value::num)
+            .map(|s| now - (s * 1000.0) as i64),
+        total_mb: c.get("totalMb").and_then(Value::num),
+        cwds,
+        checkout_git,
         bulk_marks: Some(Marks {
             bulk: text("bulk"),
             never_touch: text("neverTouch"),
@@ -252,6 +291,9 @@ fn check_process_case(c: &Value) -> usize {
         mem_hot: heat(c, "memHot"),
         marks: l.marks.clone(),
         launchd_pids: l.launchd_pids.clone(),
+        critical_since_ms: l.critical_since_ms,
+        total_mb: l.total_mb,
+        ..FindCtx::default()
     };
     let found = if name.ends_with("-bulk-work") {
         bulk::find(name, &procs, l.bulk_marks.as_ref().unwrap(), &l)
@@ -279,7 +321,16 @@ fn check_process_case(c: &Value) -> usize {
             }
             _ => assert_eq!(
                 got,
-                Verdict::Keep(e.get("reason").and_then(Value::str).unwrap().to_string()),
+                Verdict::Keep(
+                    // Node reads the checkout itself and says it has no remote; Rust is handed git's answer.
+                    match e.get("reason").and_then(Value::str).unwrap() {
+                        "unsaved work: a git checkout with no remote" => {
+                            "unsaved work: a git checkout with local changes"
+                        }
+                        r => r,
+                    }
+                    .to_string()
+                ),
                 "{id}: {pid}"
             ),
         }
