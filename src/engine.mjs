@@ -62,6 +62,8 @@ export const MARKS = {
 	passEndMs: 3500,
 	// How often a walk held for hot memory looks again whether memory is cool (daemon.mjs).
 	holdEveryMs: 1000,
+	// The most a pass waits for hot memory in all its holds together; past it the pass goes on at its own pace.
+	memHoldMaxMs: 10 * 60 * 1000,
 	// How long the walk of a memory spell asks and removes rebuildable folders (daemon.mjs).
 	memWalkMs: 5000,
 	// How long a 15-minute walk and a session end's walk rest after each 50 ms slice of work (daemon.mjs). The rest is
@@ -195,7 +197,7 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 /**
  * The engine's watch on itself, ticked once a second: reads its resident memory (`rssMb()`, one system call) each
  * tick, logs one self line a minute (`line()` plus the peak since the last hourly check, so a short slow-loop walk
- * shows), with the commit the engine runs when `commit` is given, and calls `onOver` once when memory goes over
+ * shows), with the commit the engine runs when `commit` is given, and calls `onOver` (a log line; the engine never stops for memory) once when memory goes over
  * `selfMaxMb`. `fresh()` (async, optional) runs before each line. `held` keeps the peak across a restart (`load()` gives `{ peakMb, since }` or null, `save()` takes it
  * at each new peak): a restart cannot hide a peak. `hour()` starts the next window, at the hour line.
  * Each tick it also reads the heap (`heapMb()`): once it is `selfGcGrowMb` over what the last collection left,

@@ -111,7 +111,7 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	assert.equal(existsSync(lock), false);
 });
 
-test("self-over: the engine stops with code 75 when its own memory goes over the mark, and frees the lock", async () => {
+test("self-over: the engine stays up when its own memory goes over the mark, logs it once, and stops only on a signal", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "over-"));
 	const lines = [];
 	const saved = process.env.SWARMJANITOR_PROBE;
@@ -119,13 +119,16 @@ test("self-over: the engine stops with code 75 when its own memory goes over the
 	try {
 		// Stand-in guards: the test never reads top or walks the real home folder.
 		const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-		const code = await runDaemon({ dir, marks: { ...MARKS, selfMaxMb: 1 }, log: (o) => lines.push(o), guards });
-		assert.equal(code, OVER_CODE);
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), marks: { ...MARKS, selfMaxMb: 1 }, log: (o) => lines.push(o), guards });
+		await new Promise((r) => setTimeout(r, 2500));
+		assert.equal(lines.some((l) => l.stop), false, JSON.stringify(lines));
+		process.emit("SIGTERM");
+		assert.equal(await running, 0);
 	} finally {
 		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
 		else process.env.SWARMJANITOR_PROBE = saved;
 	}
-	assert.ok(lines.some((l) => /^memory \d+ MB is over 1 MB$/.test(l.stop ?? "")), JSON.stringify(lines));
+	assert.equal(lines.filter((l) => /^memory \d+ MB is over 1 MB/.test(l.over ?? "")).length, 1, JSON.stringify(lines));
 	assert.equal(existsSync(join(dir, "engine.pid")), false);
 });
 
@@ -140,8 +143,10 @@ test("stop-in-time: work that never ends does not hold up a stop, is named in th
 	try {
 		const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {}, stop: async () => (restored = true) };
 		const report = { act() {}, sawFast() {}, sawSlow() {}, tick() {}, stop: () => never, settled: () => never };
-		const code = await runDaemon({ dir, marks: { ...MARKS, selfMaxMb: 1, stopWaitMs: 200 }, log: (o) => lines.push(o), guards, report });
-		assert.equal(code, OVER_CODE);
+		const running = runDaemon({ dir, marks: { ...MARKS, stopWaitMs: 200 }, log: (o) => lines.push(o), guards, report });
+		await new Promise((r) => setTimeout(r, 300));
+		process.emit("SIGTERM");
+		assert.equal(await running, 0);
 	} finally {
 		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
 		else process.env.SWARMJANITOR_PROBE = saved;
@@ -474,6 +479,16 @@ test("history-written: a fast pass with a find and a slow pass each leave one hi
 	assert.doesNotMatch(readFileSync(historyFile(scene.dir), "utf8"), /folders/, "no path in the log");
 });
 
+test("memory-hold-cap: memory that never cools holds a pass only for memHoldMaxMs, then the pass ends and logs its hold", async () => {
+	const scene = boardScene();
+	const text = readFileSync(scene.probe, "utf8");
+	writeFileSync(scene.probe, text.replace("say({ pressure: 1 });", "say({ pressure: 2 });"));
+	const held = (l) => typeof l.heldMs === "number" && l.heldMs > 0;
+	const lines = await runScene(scene, (l) => l.some(held), { marks: { ...MARKS, memHoldMaxMs: 1000 } });
+	const pass = lines.find(held);
+	assert.ok(pass.heldMs < 3000, `held ${pass.heldMs} ms with a cap of 1000`);
+});
+
 test("memory-hold-walk: while memory is hot the slow walk waits and removes nothing; once cool it goes on", async () => {
 	const scene = boardScene();
 	// The stand-in probe says warn at once and normal after 2.5 seconds.
@@ -634,7 +649,7 @@ test("canary-new-code: an engine on a commit not yet self-tested runs the canary
 	try {
 		const lines = await run("c0ffee1", (l) => l.some((o) => o.canary));
 		assert.equal(lines.find((o) => o.start).commit, "c0ffee1");
-		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [], cleared: "old code Canary lost: in-use." });
+		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [], cleared: "old code Canary lost: in-use.", by: "self-test on new code" });
 		assert.equal(isHalted(dir), false);
 		// The same commit again: tested already, so nothing is planted inside the hour.
 		const again = await run("c0ffee1", (l) => l.some((o) => o.loop === "fast"));
