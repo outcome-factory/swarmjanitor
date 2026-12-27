@@ -356,3 +356,46 @@ fn a_keep_names_the_question_that_gave_it() {
     assert!(matches!(v, Verdict::Remove(_)));
     assert_eq!(q, 0);
 }
+
+#[test]
+fn a_program_only_its_marks_tie_to_a_live_session_is_kept() {
+    use std::collections::HashMap;
+    use swarmjanitor::owners::SessionMarks;
+    use swarmjanitor::types::ProcRef;
+    let r = |pid, started_ms| ProcRef {
+        pid,
+        ppid: 1,
+        uid: 501,
+        command: "runner".into(),
+        started_ms,
+    };
+    let item = Item::Process(
+        Process {
+            pid: 500,
+            uid: 501,
+            started_ms: 100,
+            command: "runner".into(),
+            ..Process::default()
+        },
+        OwnerAnswer::Unknown,
+    );
+    let mut l = plook();
+    // Its marks name Claude process 800, which started before it and runs.
+    l.procs = Some(vec![r(500, 100), r(800, 50)]);
+    l.marks = HashMap::from([(
+        500,
+        SessionMarks {
+            pid: Some(800),
+            session: Some("s-1".into()),
+        },
+    )]);
+    let v = judge_with(&item, &l);
+    assert_eq!(why(&v), "its owner is alive: its parent process runs");
+    // Process 800 started after the program: another process with that number, so no proof.
+    l.procs = Some(vec![r(500, 100), r(800, 200)]);
+    assert!(matches!(judge_with(&item, &l), Verdict::Remove(_)));
+    // No marks: no owner is known.
+    l.marks.clear();
+    l.procs = Some(vec![r(500, 100), r(800, 50)]);
+    assert!(matches!(judge_with(&item, &l), Verdict::Remove(_)));
+}
