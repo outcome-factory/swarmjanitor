@@ -32,7 +32,7 @@ jobs:
         run: |
           # Swift runs weekly on main, and on a pull request only when it changes mac/ or this workflow.
           swift=false
-          if [ "$EVENT" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -qE '^(mac/|\.github/workflows/codeql\.yml$)'; then swift=true; fi
+          if [ "$EVENT" != pull_request ] || [ -n "$(git diff --name-only HEAD^1 HEAD | grep -E '^(mac/|\.github/workflows/codeql\.yml$)')" ]; then swift=true; fi
           m='{"include":[{"language":"javascript-typescript","runner":"ubuntu-latest","build-mode":"none"},{"language":"rust","runner":"ubuntu-latest","build-mode":"none"}'
           if [ "$swift" = true ]; then m="$m"',{"language":"swift","runner":"macos-26","build-mode":"manual"}'; fi
           echo "matrix=$m]}" >> "$GITHUB_OUTPUT"
