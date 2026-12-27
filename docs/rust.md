@@ -235,6 +235,10 @@ Measured on an Apple silicon Mac, release build of main, `argsread 20` under `/u
 - Read for every process each 60 s, that is about 0.11 ms each second: over the 0.03 ms bar, and over the 1.8 ms row for the 60 s re-read. So command lines are not read for every process each minute.
 - Read as the design says (a known process again about once an hour), the same pass is about 0.002 ms each second: under the bar.
 
+### When the loop reads the processes
+
+The loop's look for a walk takes its owners and settings first (the print of the look needs only whether the owners and the process list can be read, and the process list answers that with one size call). The processes themselves (the working folder and open files of each, the protected list read from the process list) are read when the first candidate folder is asked, never before. A walk whose candidates are all answered from the cache reads no process. A read is never kept from one walk to the next, because a process may move into a folder between two walks.
+
 ## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
 
 Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.

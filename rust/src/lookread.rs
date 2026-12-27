@@ -460,6 +460,64 @@ pub fn flagged_in(path: &str) -> Vec<String> {
 pub struct Taken {
     pub look: Look,
     owners: Option<Owners>,
+    /// Set while the processes are not read yet (see `take_owners_look`): the user's own protected entries, which the
+    /// shipped ones read from the process list are joined to once it is read.
+    pending: Option<Option<Vec<String>>>,
+}
+
+impl Taken {
+    /// True while the look holds no process reading.
+    pub fn procs_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Whether the process list can be read, as the print of the look needs to know: the answer of the reading once it
+    /// is taken, else the one size call that lists the ids.
+    pub fn procs_readable(&self) -> bool {
+        if self.pending.is_some() {
+            crate::sys::proc_list_readable()
+        } else {
+            self.look.procs.is_some()
+        }
+    }
+
+    /// Reads the processes a question about a folder needs (their working folders and open files) into the look, once.
+    /// Nothing is read until the first folder is asked, so a walk whose candidates are all answered from the cache
+    /// reads no process at all.
+    pub fn read_procs(&mut self, uid: u32, kept: &mut Kept) {
+        let Some(own) = self.pending.take() else {
+            return;
+        };
+        let p = read_processes(uid, &mut kept.procs);
+        self.look.protected = joined_protected(&own, &p.procs, &self.look.home);
+        self.look.cwds = p.cwds;
+        self.look.open_paths = p.open_paths;
+        self.look.unreadable_may_be_in = p.unreadable_may_be_in;
+        self.look.procs = p.procs;
+    }
+}
+
+/// The user's own protected entries with the shipped ones read from the real process list; the user's own alone when
+/// the list cannot be read.
+fn joined_protected(
+    own: &Option<Vec<String>>,
+    procs: &Option<Vec<ProcRef>>,
+    home: &Option<String>,
+) -> Option<Vec<String>> {
+    match (own, procs) {
+        (Some(own), Some(procs)) => {
+            let mut all = own.clone();
+            for c in crate::protect::protected_commands(procs, home.as_deref().unwrap_or("")) {
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+            Some(all)
+        }
+        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
+        (own, None) => own.clone(),
+        _ => None,
+    }
 }
 
 /// Takes the look with no settings (no board, no owner command, an empty protected list).
@@ -492,21 +550,7 @@ pub fn take_look_with(
     let p = read_processes(uid, &mut kept.procs);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
-    // The shipped entries read from the real process list, beside the user's own; the user's own alone when the list cannot be read.
-    let protected = match (&conf.protected, &p.procs) {
-        (Some(own), Some(procs)) => {
-            let mut all = own.clone();
-            for c in crate::protect::protected_commands(procs, &paths.home) {
-                if !all.contains(&c) {
-                    all.push(c);
-                }
-            }
-            Some(all)
-        }
-        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
-        (own, None) => own.clone(),
-        _ => None,
-    };
+    let protected = joined_protected(&conf.protected, &p.procs, &Some(paths.home.clone()));
     Taken {
         look: Look {
             read: true,
@@ -526,6 +570,38 @@ pub fn take_look_with(
             system_flagged: Vec::new(),
         },
         owners,
+        pending: None,
+    }
+}
+
+/// As `take_look_with`, but no process is read: the look holds the clock, the owners and the settings, and
+/// `Taken::read_procs` adds the processes when a folder is first asked. Whether an owner reader is alive is asked of the
+/// kernel for the one pid it names, not read from a process list.
+pub fn take_owners_look(
+    paths: &SessionPaths,
+    kept: &mut Kept,
+    now_ms: i64,
+    boot_ms: i64,
+    uid: u32,
+    claude_config: Option<&str>,
+    conf: &LookConf,
+) -> Taken {
+    let owners = Owners::load(paths, kept, &|pid| !crate::sys::process_gone(pid), conf);
+    Taken {
+        look: Look {
+            read: true,
+            now_ms,
+            boot_ms,
+            idle_days: crate::judge::DEFAULT_IDLE_DAYS,
+            low_space: false,
+            user_id: uid,
+            owners_readable: owners.is_some(),
+            home: Some(paths.home.clone()),
+            never_reached: never_reached_roots(&paths.home, claude_config),
+            ..Look::default()
+        },
+        owners,
+        pending: Some(conf.protected.clone()),
     }
 }
 
@@ -671,50 +747,13 @@ impl Judging {
         self.kept.desktop.attach_events(watched);
         self
     }
-}
 
-impl crate::run::Judge for Judging {
-    fn note_events(&mut self, dirty: &crate::events::Dirty) {
-        if dirty.rescan || dirty.files_lost {
-            self.kept.desktop.events_lost();
-        } else {
-            self.kept.desktop.note_dirty_files(&dirty.records);
-        }
-    }
-
-    fn note_plain(&mut self, copies: Vec<(String, String)>) {
-        self.plain = copies.into_iter().collect();
-    }
-
-    fn look_print(&mut self) -> Option<String> {
-        self.begin();
-        self.fresh = true;
-        let look = &self.taken.as_ref()?.look;
-        // The rules print of Node: the folder rules with the user's `rules.json`, and the boot minute.
-        let user = self.dir.as_deref().and_then(|d| {
-            crate::lookconf::read_json(&d.join("rules.json"))
-                .ok()
-                .flatten()
-        });
-        let boot =
-            crate::sys::boot_ms().map_or(0, |b| ((b as f64) / 600_000.0 + 0.5).floor() as i64);
-        let (entries, _) = crate::rules::folder_entries(user.as_ref());
-        Some(crate::lookprint::look_print_rules(
-            look.owners_readable,
-            look.procs.is_some(),
-            &entries,
-            boot,
-            look.low_space,
-        ))
-    }
-
-    fn end(&mut self) {
-        self.taken = None;
-        self.fresh = false;
-        self.kept.procs = Default::default();
-    }
-
-    fn begin(&mut self) {
+    /// Takes the look with `take` (the whole look, or the one that leaves the processes unread), unless the print of
+    /// this walk took it just before.
+    fn begin_with(
+        &mut self,
+        take: fn(&SessionPaths, &mut Kept, i64, i64, u32, Option<&str>, &LookConf) -> Taken,
+    ) {
         if std::mem::take(&mut self.fresh) {
             return;
         }
@@ -736,7 +775,7 @@ impl crate::run::Judge for Judging {
             protected: shipped,
             ..conf
         };
-        self.taken = Some(take_look_with(
+        self.taken = Some(take(
             &self.paths,
             &mut self.kept,
             now,
@@ -747,11 +786,68 @@ impl crate::run::Judge for Judging {
         ));
     }
 
+    /// Reads the processes into the look when a folder is about to be asked and they are not read yet.
+    fn read_procs(&mut self) {
+        if let Some(t) = self.taken.as_mut() {
+            t.read_procs(self.uid, &mut self.kept);
+        }
+    }
+}
+
+impl crate::run::Judge for Judging {
+    fn note_events(&mut self, dirty: &crate::events::Dirty) {
+        if dirty.rescan || dirty.files_lost {
+            self.kept.desktop.events_lost();
+        } else {
+            self.kept.desktop.note_dirty_files(&dirty.records);
+        }
+    }
+
+    fn note_plain(&mut self, copies: Vec<(String, String)>) {
+        self.plain = copies.into_iter().collect();
+    }
+
+    fn look_print(&mut self) -> Option<String> {
+        // The print needs only whether the owners and the process list can be read: the processes themselves are read
+        // when a folder is first asked, so a walk that asks none reads none.
+        self.begin_with(take_owners_look);
+        self.fresh = true;
+        let taken = self.taken.as_ref()?;
+        let look = &taken.look;
+        // The rules print of Node: the folder rules with the user's `rules.json`, and the boot minute.
+        let user = self.dir.as_deref().and_then(|d| {
+            crate::lookconf::read_json(&d.join("rules.json"))
+                .ok()
+                .flatten()
+        });
+        let boot =
+            crate::sys::boot_ms().map_or(0, |b| ((b as f64) / 600_000.0 + 0.5).floor() as i64);
+        let (entries, _) = crate::rules::folder_entries(user.as_ref());
+        Some(crate::lookprint::look_print_rules(
+            look.owners_readable,
+            taken.procs_readable(),
+            &entries,
+            boot,
+            look.low_space,
+        ))
+    }
+
+    fn end(&mut self) {
+        self.taken = None;
+        self.fresh = false;
+        self.kept.procs = Default::default();
+    }
+
+    fn begin(&mut self) {
+        self.begin_with(take_look_with);
+    }
+
     fn ask(&mut self, path: &str) -> Verdict {
         self.ask_asked(path).0
     }
 
     fn ask_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        self.read_procs();
         if rule == Some("session-scratch") {
             if let Some(t) = self.taken.as_mut() {
                 return judge_scratch_asked(t, path);
@@ -772,6 +868,7 @@ impl crate::run::Judge for Judging {
     }
 
     fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
+        self.read_procs();
         match self.taken.as_mut() {
             Some(t) => judge_folder_asked(t, path),
             None => crate::judge::judge_asked(
