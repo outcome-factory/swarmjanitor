@@ -288,3 +288,7 @@ Reading against the bars: every look read peaks under 5 MB alone. The two reads 
 ### Walk peak memory on 7,501 folders, measured on a Mac (2026-12-26)
 
 Release build of current main, `walkmem gen <root> 3750 <cache>` (made-up repositories, a kept verdict each), then `/usr/bin/time -l walkmem walk <root> <cache> count`, three runs: peak memory footprint 2,884,064, 2,900,448 and 2,982,368 bytes for a `walk` line of 7,501 folders. This is under the 5 MB bar; the 5.41 to 5.92 MB reading in the ticket does not repeat on main. On the same build: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` all pass (187 unit tests, no failure in any test file).
+
+### The walk's tree is capped (2026-12-27)
+
+On the dev Mac the walk saw 967,000 folders, and its tree held a name for each: the footprint passed 8.7 MB before the first walk ended (the bar is 5 MB). The loop reads only the counts of a pass (`folders`, `opened`, `changed`), never the tree, so the walker keeps a tree of at most 32,768 folders (`TREE_CAP`). Past that it lets the tree go and counts the rest folder by folder with no names kept; such a pass names every folder as changed, as a first pass does. A tree under the cap works as before.
