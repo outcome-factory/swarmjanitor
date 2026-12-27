@@ -11,57 +11,232 @@ pub mod sqlite;
 
 /// Removes the folder `path` and what it holds, but never walks into a folder on another device (a mount point).
 /// A folder that `other_device` names stays in place, with its parent. Errors when something was left that way.
+/// The walk goes by open folder handles, never by path, so a subfolder swapped for a link during the walk is removed
+/// as a link and its target stays. A folder the user owns that denies the removal gets u+rwx once and one retry.
 pub fn remove_tree(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let root = path.symlink_metadata()?.dev();
-    remove_tree_with(path, &|p| {
-        p.symlink_metadata()
-            .map(|m| m.dev() != root)
-            .unwrap_or(true)
-    })
+    remove_tree_with(path, &|_, dev| dev != root)
 }
 
-/// As `remove_tree`, with the device test given (a test's own).
+/// As `remove_tree`, with the device test given (a test's own): it gets the folder's path and its device number.
 pub fn remove_tree_with(
     path: &std::path::Path,
-    other_device: &dyn Fn(&std::path::Path) -> bool,
+    other_device: &dyn Fn(&std::path::Path, u64) -> bool,
 ) -> std::io::Result<()> {
+    remove_tree_hooked(path, other_device, &mut |_| {})
+}
+
+/// As `remove_tree_with`; `before_open` runs just before each subfolder is opened (a test swaps it there).
+fn remove_tree_hooked(
+    path: &std::path::Path,
+    other_device: &dyn Fn(&std::path::Path, u64) -> bool,
+    before_open: &mut dyn FnMut(&std::path::Path),
+) -> std::io::Result<()> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let c = cstring(path.as_os_str().as_encoded_bytes())?;
+    // SAFETY: c is a valid NUL-terminated string that outlives the call; the flags are plain integers.
+    let fd = unsafe {
+        openat(
+            AT_FDCWD,
+            c.as_ptr(),
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd is a fresh descriptor that nothing else owns.
+    let dir = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut left = false;
-    walk_remove(path, other_device, &mut left)?;
+    walk_remove(&dir, path, other_device, before_open, &mut left)?;
+    drop(dir);
     if left {
         return Err(std::io::Error::other(
             "a folder on another device inside it was left in place",
         ));
     }
-    Ok(())
+    std::fs::remove_dir(path)
+}
+
+fn cstring(b: &[u8]) -> std::io::Result<std::ffi::CString> {
+    std::ffi::CString::new(b).map_err(|_| std::io::Error::other("a name holds a NUL byte"))
+}
+
+#[cfg(target_os = "macos")]
+mod fl {
+    pub const O_DIRECTORY: i32 = 0x10_0000;
+    pub const O_NOFOLLOW: i32 = 0x100;
+    pub const O_CLOEXEC: i32 = 0x100_0000;
+    pub const AT_FDCWD: i32 = -2;
+    pub const AT_REMOVEDIR: i32 = 0x80;
+    pub const NAME_OFFSET: usize = 21;
+}
+#[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+mod fl {
+    pub const O_DIRECTORY: i32 = 0x4000;
+    pub const O_NOFOLLOW: i32 = 0x8000;
+    pub const O_CLOEXEC: i32 = 0x8_0000;
+    pub const AT_FDCWD: i32 = -100;
+    pub const AT_REMOVEDIR: i32 = 0x200;
+    pub const NAME_OFFSET: usize = 19;
+}
+#[cfg(all(not(target_os = "macos"), not(target_arch = "aarch64")))]
+mod fl {
+    pub const O_DIRECTORY: i32 = 0x1_0000;
+    pub const O_NOFOLLOW: i32 = 0x2_0000;
+    pub const O_CLOEXEC: i32 = 0x8_0000;
+    pub const AT_FDCWD: i32 = -100;
+    pub const AT_REMOVEDIR: i32 = 0x200;
+    pub const NAME_OFFSET: usize = 19;
+}
+use fl::{AT_FDCWD, AT_REMOVEDIR, NAME_OFFSET, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW};
+const O_RDONLY: i32 = 0;
+
+extern "C" {
+    fn openat(dirfd: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
+    fn unlinkat(dirfd: i32, path: *const std::ffi::c_char, flags: i32) -> i32;
+    fn dup(fd: i32) -> i32;
+    fn fdopendir(fd: i32) -> *mut std::ffi::c_void;
+    fn readdir(dir: *mut std::ffi::c_void) -> *const u8;
+    fn closedir(dir: *mut std::ffi::c_void) -> i32;
+    fn geteuid() -> u32;
+}
+
+/// The names in the open folder `dir` (not "." or ".."), read from a copy of its handle.
+fn list_names(dir: &std::os::fd::OwnedFd) -> std::io::Result<Vec<std::ffi::CString>> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: dup takes a valid open descriptor and returns a new one or -1.
+    let copy = unsafe { dup(dir.as_raw_fd()) };
+    if copy < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: copy is a valid directory descriptor; fdopendir takes it over (closedir closes it).
+    let stream = unsafe { fdopendir(copy) };
+    if stream.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: stream is the open stream above; a non-null result points at a dirent that stays valid until the next call.
+        let ent = unsafe { readdir(stream) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: d_name sits at NAME_OFFSET in struct dirent on this target and is NUL-terminated inside the entry.
+        let name = unsafe { std::ffi::CStr::from_ptr(ent.add(NAME_OFFSET).cast()) };
+        let b = name.to_bytes();
+        if b != b"." && b != b".." {
+            names.push(name.to_owned());
+        }
+    }
+    // SAFETY: stream is open and closed once.
+    unsafe { closedir(stream) };
+    Ok(names)
+}
+
+fn unlink_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::CStr, flags: i32) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: dir is an open folder handle and name a valid NUL-terminated string; unlinkat never follows a final link.
+    if unsafe { unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Runs `op`; when it is refused for a folder the user owns, sets u+rwx on that folder through its handle and runs `op` once more.
+fn retry_after_chmod(
+    dir: &std::os::fd::OwnedFd,
+    mut op: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    match op() {
+        Err(e) if e.raw_os_error() == Some(13) => {
+            // SAFETY: the descriptor is borrowed for this call only; ManuallyDrop keeps File from closing it.
+            let f = std::mem::ManuallyDrop::new(unsafe {
+                <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(dir.as_raw_fd())
+            });
+            let m = f.metadata()?;
+            // SAFETY: geteuid takes no arguments and cannot fail.
+            if m.uid() != unsafe { geteuid() } {
+                return Err(e);
+            }
+            f.set_permissions(std::fs::Permissions::from_mode((m.mode() & 0o7777) | 0o700))?;
+            op()
+        }
+        r => r,
+    }
 }
 
 fn walk_remove(
-    dir: &std::path::Path,
-    other_device: &dyn Fn(&std::path::Path) -> bool,
+    dir: &std::os::fd::OwnedFd,
+    path: &std::path::Path,
+    other_device: &dyn Fn(&std::path::Path, u64) -> bool,
+    before_open: &mut dyn FnMut(&std::path::Path),
     left: &mut bool,
 ) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let p = entry.path();
-        if entry.file_type()?.is_dir() {
-            if other_device(&p) {
-                *left = true;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    for name in list_names(dir)? {
+        let p = path.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
+        // A file or a link goes at once; a folder refuses a plain unlink, and is entered.
+        match retry_after_chmod(dir, || unlink_in(dir, &name, 0)) {
+            Ok(()) => continue,
+            Err(e) if is_dir_refusal(&e) => {}
+            Err(e) => return Err(e),
+        }
+        before_open(&p);
+        // SAFETY: dir is an open folder handle, name a valid string; O_NOFOLLOW refuses a link, O_DIRECTORY a non-folder.
+        let fd = unsafe {
+            openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            // Swapped for a link or a file after the check: remove what is there, never its target.
+            if is_swap_refusal(&e) {
+                retry_after_chmod(dir, || unlink_in(dir, &name, 0))?;
                 continue;
             }
-            let mut inner = false;
-            walk_remove(&p, other_device, &mut inner)?;
-            if inner {
-                *left = true;
-            }
+            return Err(e);
+        }
+        // SAFETY: fd is a fresh descriptor that nothing else owns.
+        let sub = unsafe { OwnedFd::from_raw_fd(fd) };
+        let dev = {
+            let f =
+                std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(sub.as_raw_fd()) });
+            f.metadata()?.dev()
+        };
+        if other_device(&p, dev) {
+            *left = true;
+            continue;
+        }
+        let mut inner = false;
+        walk_remove(&sub, &p, other_device, before_open, &mut inner)?;
+        drop(sub);
+        if inner {
+            *left = true;
         } else {
-            std::fs::remove_file(&p)?;
+            retry_after_chmod(dir, || unlink_in(dir, &name, AT_REMOVEDIR))?;
         }
     }
-    if *left {
-        return Ok(());
-    }
-    std::fs::remove_dir(dir)
+    Ok(())
+}
+
+/// A plain unlink of a folder fails with EPERM on macOS and EISDIR on Linux.
+fn is_dir_refusal(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(1) | Some(21))
+}
+
+/// ELOOP (a link) or ENOTDIR (a file) from an open that asked for a folder without following links.
+fn is_swap_refusal(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(20) | Some(40) | Some(62))
 }
 
 #[repr(C)]
@@ -1096,5 +1271,70 @@ mod tests {
         assert_eq!((buf.as_ptr(), buf.capacity()), (ptr, cap));
         assert_eq!(buf, first);
         assert!(!super::kern_procargs_into(i32::MAX, &mut buf));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod remove_tests {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("sj-rm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_tree_holding_a_read_only_folder_is_removed() {
+        let d = scratch("ro");
+        let top = d.join("judged");
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+        std::fs::write(top.join("a/f"), "x").unwrap();
+        std::fs::write(top.join("a/b/g"), "y").unwrap();
+        std::fs::set_permissions(top.join("a/b"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(top.join("a"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        super::remove_tree(&top).unwrap();
+        assert!(!top.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_subfolder_swapped_for_a_link_leaves_the_link_target_alone() {
+        let d = scratch("swap");
+        let top = d.join("judged");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        std::fs::write(top.join("sub/f"), "x").unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "y").unwrap();
+        let mut swapped = false;
+        super::remove_tree_hooked(&top, &|_, _| false, &mut |p| {
+            if p.ends_with("sub") {
+                std::fs::remove_dir_all(p).unwrap();
+                symlink(&outside, p).unwrap();
+                swapped = true;
+            }
+        })
+        .unwrap();
+        assert!(swapped);
+        assert!(outside.join("keep").exists());
+        assert!(!top.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_link_to_a_folder_is_removed_as_a_link() {
+        let d = scratch("link");
+        let top = d.join("judged");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&top).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "y").unwrap();
+        symlink(&outside, top.join("l")).unwrap();
+        super::remove_tree(&top).unwrap();
+        assert!(outside.join("keep").exists());
+        assert!(!top.exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
