@@ -8,7 +8,7 @@ use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{self, parse, Json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
 
 /// The format `cache.mjs` writes.
@@ -91,6 +91,45 @@ impl<R: BufRead> LineBuf<R> {
     }
 }
 
+/// The cache file opened, its first line checked for the format and stepped over, with that line never held as a string
+/// or a tree (a home folder's first line is megabytes of Node's own records). `None` for a file that is no format 4
+/// cache.
+fn open_after_head(file: &Path) -> Option<BufReader<File>> {
+    let mut r = BufReader::new(File::open(file).ok()?);
+    let head = head_members(&mut r, &["format"])?;
+    if head
+        .first()
+        .and_then(|(k, v)| (k == "format").then_some(v))
+        .and_then(Json::as_f64)
+        != Some(FORMAT)
+    {
+        return None;
+    }
+    r.skip_until(b'\n').ok()?;
+    Some(r)
+}
+
+/// Copies the first line of `from` (from its start) to `out`, without its line break, in the buffer's own pieces.
+fn copy_head(from: &mut impl BufRead, out: &mut impl Write) -> Option<()> {
+    loop {
+        let buf = from.fill_buf().ok()?;
+        if buf.is_empty() {
+            return Some(());
+        }
+        if let Some(i) = buf.iter().position(|b| *b == b'\n') {
+            let end = if i > 0 && buf[i - 1] == b'\r' {
+                i - 1
+            } else {
+                i
+            };
+            return out.write_all(&buf[..end]).ok();
+        }
+        let n = buf.len();
+        out.write_all(buf).ok()?;
+        from.consume(n);
+    }
+}
+
 /// How many verdicts `each_chunk` hands over at once.
 pub const BATCH: usize = 100;
 
@@ -100,11 +139,7 @@ pub const BATCH: usize = 100;
 /// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
 /// about the rest again.
 pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
-    let mut lines = LineBuf::new(BufReader::new(File::open(file).ok()?));
-    let head = parse(lines.next_line().ok()??)?;
-    if head.get("format")?.as_f64()? != FORMAT {
-        return None;
-    }
+    let mut lines = LineBuf::new(open_after_head(file)?);
     while let Ok(Some(l)) = lines.next_line() {
         let mut out = Verdicts::default();
         let whole = json::each_pair(l, &mut |dir, name, _, v| {
@@ -580,13 +615,11 @@ pub fn rewrite_keeping_with(
     keep: impl Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
-    let mut lines = LineBuf::new(BufReader::new(File::open(file).ok()?));
-    let head_line = lines.next_line().ok()??.to_string();
-    if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
-        return None;
-    }
+    let mut from = open_after_head(file)?;
+    // The first line is copied as it is, from the start of the same open file, and never held whole.
+    from.rewind().ok()?;
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, &keep, added);
+    let done = write_kept(&tmp, from, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -598,8 +631,7 @@ pub fn rewrite_keeping_with(
 
 fn write_kept(
     tmp: &Path,
-    head_line: &str,
-    mut lines: LineBuf<impl BufRead>,
+    mut from: BufReader<File>,
     keep: &dyn Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
@@ -613,7 +645,9 @@ fn write_kept(
             .open(tmp)
             .ok()?,
     );
-    out.write_all(head_line.as_bytes()).ok()?;
+    copy_head(&mut from, &mut out)?;
+    from.skip_until(b'\n').ok()?;
+    let mut lines = LineBuf::new(from);
     let mut line = Line::default();
     let (mut kept, mut dropped) = (0usize, 0usize);
     while let Some(text) = lines.next_line().ok()? {

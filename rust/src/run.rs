@@ -410,11 +410,6 @@ const KEEP_REUSE_MS: i64 = 60 * 60 * 1000;
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
-fn trace(t: &str) {
-    let (n, p) = crate::sys::footprint_bytes().unwrap_or((0, 0));
-    eprintln!("TRACE {t} now {n} peak {p}");
-}
-
 fn walk_once<W: Write>(
     log: &mut Log<W>,
     walker: &mut Walker,
@@ -423,7 +418,6 @@ fn walk_once<W: Write>(
     kept_at: &mut HashMap<String, i64>,
 ) {
     let cpu0 = crate::cpu_ms();
-    trace("walk-start");
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
@@ -435,9 +429,7 @@ fn walk_once<W: Write>(
     // The Node engine never judges a repository's main checkout: its candidates are the linked worktrees git lists for
     // each repository and the session scratch folders, and the plain copies when the loop was given the names reader. The
     // repositories are packed and read once; only the candidates are kept, sorted, and asked by search.
-    trace("after-passroots");
     let found = find_found(&job.roots);
-    trace("after-find_found");
     let any_found = !found.is_empty();
     // Each candidate keeps the rule that found it, as Node's `item.rule` does: the rules load by file name, so a folder
     // two rules find is asked under the first (plain copies, then session scratch, then worktrees).
@@ -455,7 +447,6 @@ fn walk_once<W: Write>(
         plain_of = plain_copies_walked(&job.roots, &found, top);
         tagged.extend(plain_of.iter().map(|(p, _)| (p.clone(), 0)));
     }
-    trace("after-plain");
     // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
     if let Some(j) = job.judge.as_deref_mut() {
         j.note_plain(plain_of);
@@ -572,7 +563,6 @@ fn walk_once<W: Write>(
         low: spec.is_some_and(|l| l.low),
         rule_of: &rule_of,
     });
-    trace("before-slow");
     let mut slow = SlowPass::default();
     let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own, mut reused) =
         (0i64, 0i64, 0i64, 0i64, 0i64);
@@ -611,7 +601,6 @@ fn walk_once<W: Write>(
                 }
             });
         }
-        trace("after-cache-read");
         for (named, mut chunk) in named_by_line {
             let candidates = named.iter().map(|i| candidate(cands[*i].clone()));
             let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
@@ -626,7 +615,6 @@ fn walk_once<W: Write>(
                 &rule_of,
             );
         }
-        trace("after-named-judge");
         // The candidates no cache line named are asked, a slice at a time.
         let rest: Vec<usize> = (0..cands.len()).filter(|i| !answered[*i]).collect();
         for slice in rest.chunks(CHUNK) {
@@ -711,7 +699,6 @@ fn walk_once<W: Write>(
             }
         }
     }
-    trace("after-judge");
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     // A walk that found nothing (a root that could not be read) never empties the cache.
@@ -988,13 +975,10 @@ fn run_inner<W: Write>(
             } else {
                 events_once(log, &mut walker, j);
             }
-            trace("walk-done");
             transcript_turn(log, j, done);
-            trace("after-transcript_turn");
         }
         if let Some(t) = transcripts.as_mut() {
             transcripts_once(log, t, done == 0);
-            trace("after-transcripts_once");
         }
         if let Some(t) = job.as_ref().and_then(|j| j.transcripts.clone()) {
             if done % crate::consts::TRANSCRIPT_LOOK_EVERY_S == 0 {
@@ -1035,7 +1019,6 @@ fn run_inner<W: Write>(
                 }
             }
         }
-        trace("before-owners");
         for o in owners.iter_mut() {
             if done % o.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
@@ -1049,7 +1032,6 @@ fn run_inner<W: Write>(
                 ]);
             }
         }
-        trace("after-owners");
         if let Some(s) = spell.as_mut() {
             if let Some(c) = spells.update((s.level)(), now_ms(), &mut carried) {
                 log_spell(log, &c);
