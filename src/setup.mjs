@@ -27,6 +27,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { MARKS } from "./engine.mjs";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
@@ -496,14 +497,11 @@ function engineCode(dir, alive = isAlive) {
 	return rec?.pid === pid && typeof rec.code === "string" ? rec.code : null;
 }
 
-/** How long a walk the engine records (`walkSince` in engine.json) holds a restart: the slow loop's 15-minute mark. */
-export const WALK_HOLD_MS = 15 * 60_000;
-
-/** True while the running engine records a walk that began under WALK_HOLD_MS ago. */
+/** True while the running engine records a walk (`walkSince` in engine.json) that began under the slow loop's mark ago. */
 function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	const rec = readJson(join(dir, "engine.json")).value;
-	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < WALK_HOLD_MS);
+	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < MARKS.slowEveryMs);
 }
 
 export const FAILS_BEFORE_ROLLBACK = 3;
