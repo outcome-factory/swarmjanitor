@@ -390,6 +390,61 @@ mod tests {
     }
 
     #[test]
+    fn remove_tree_removes_a_read_only_folder_the_user_owns() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("read-only", "rust");
+        let top = d.join("judged");
+        std::fs::create_dir_all(top.join("ro/deeper")).unwrap();
+        std::fs::write(top.join("ro/f"), "x").unwrap();
+        std::fs::write(top.join("ro/deeper/g"), "y").unwrap();
+        std::fs::set_permissions(
+            top.join("ro/deeper"),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        std::fs::set_permissions(top.join("ro"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = sys::remove_tree(&top);
+        if r.is_err() {
+            // Put the modes back so the scratch folder can go.
+            let _ =
+                std::fs::set_permissions(top.join("ro"), std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::set_permissions(
+                top.join("ro/deeper"),
+                std::fs::Permissions::from_mode(0o755),
+            );
+        }
+        assert!(r.is_ok(), "{r:?}");
+        assert!(!top.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_mid_walk_leaves_the_links_target_alone() {
+        let d = scratch("swap", "rust");
+        let top = d.join("judged");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(top.join("a")).unwrap();
+        std::fs::create_dir_all(top.join("b")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("precious"), "keep").unwrap();
+        // While the first folder is judged, the other one is swapped for a link to a folder outside.
+        let swap = |p: &std::path::Path| {
+            for other in ["a", "b"] {
+                let q = top.join(other);
+                let still_real = q.symlink_metadata().map(|m| m.is_dir()).unwrap_or(false);
+                if q != p && still_real {
+                    std::fs::remove_dir(&q).unwrap();
+                    std::os::unix::fs::symlink(&outside, &q).unwrap();
+                }
+            }
+            false
+        };
+        let _ = sys::remove_tree_with(&top, &swap);
+        assert!(outside.join("precious").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn remove_tree_removes_a_plain_folder_whole() {
         let d = scratch("plain-tree", "rust");
         let top = d.join("judged");

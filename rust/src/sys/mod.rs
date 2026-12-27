@@ -5,20 +5,16 @@ pub mod fsevents;
 pub mod mmap;
 #[cfg(target_os = "macos")]
 pub mod procfiles;
+mod removetree;
 #[cfg(target_os = "macos")]
 pub mod spacemalloc;
 pub mod sqlite;
 
 /// Removes the folder `path` and what it holds, but never walks into a folder on another device (a mount point).
 /// A folder that `other_device` names stays in place, with its parent. Errors when something was left that way.
+/// The walk is by file descriptor, so a folder swapped for a link meanwhile is never followed.
 pub fn remove_tree(path: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let root = path.symlink_metadata()?.dev();
-    remove_tree_with(path, &|p| {
-        p.symlink_metadata()
-            .map(|m| m.dev() != root)
-            .unwrap_or(true)
-    })
+    removetree::remove_tree_fd(path, &|_, dev, root| dev != root)
 }
 
 /// As `remove_tree`, with the device test given (a test's own).
@@ -26,42 +22,7 @@ pub fn remove_tree_with(
     path: &std::path::Path,
     other_device: &dyn Fn(&std::path::Path) -> bool,
 ) -> std::io::Result<()> {
-    let mut left = false;
-    walk_remove(path, other_device, &mut left)?;
-    if left {
-        return Err(std::io::Error::other(
-            "a folder on another device inside it was left in place",
-        ));
-    }
-    Ok(())
-}
-
-fn walk_remove(
-    dir: &std::path::Path,
-    other_device: &dyn Fn(&std::path::Path) -> bool,
-    left: &mut bool,
-) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let p = entry.path();
-        if entry.file_type()?.is_dir() {
-            if other_device(&p) {
-                *left = true;
-                continue;
-            }
-            let mut inner = false;
-            walk_remove(&p, other_device, &mut inner)?;
-            if inner {
-                *left = true;
-            }
-        } else {
-            std::fs::remove_file(&p)?;
-        }
-    }
-    if *left {
-        return Ok(());
-    }
-    std::fs::remove_dir(dir)
+    removetree::remove_tree_fd(path, &|p, _, _| other_device(p))
 }
 
 #[repr(C)]
