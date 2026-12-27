@@ -294,3 +294,7 @@ Release build of current main, `walkmem gen <root> 3750 <cache>` (made-up reposi
 ### The walk's tree is capped (2026-12-27)
 
 On the dev Mac the walk saw 967,000 folders, and its tree held a name for each: the footprint passed 8.7 MB before the first walk ended (the bar is 5 MB). The loop reads only the counts of a pass (`folders`, `opened`, `changed`), never the tree, so the walker keeps a tree of at most 32,768 folders (`TREE_CAP`). Past that it lets the tree go and counts the rest folder by folder with no names kept; such a pass names every folder as changed, as a first pass does. A tree under the cap works as before.
+
+### A root past the cap is counted once a day, and events never read a root whole (2026-12-27)
+
+The loop walks about 38 roots with one walker, which keeps one tree: a root's pass dropped the tree of the root before it, so each timed walk and each event turn that named a folder read every folder of every root again (about 970,000 folders). The loop now counts a root past `TREE_CAP` at most once a day (`BIG_REPEAT`) and between counts reports its last count; an event turn opens only the folders the stream named in a root that has no tree here, and reads nothing for a root the stream did not name. The timed walk still reads every root under the cap each time.
