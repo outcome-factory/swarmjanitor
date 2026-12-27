@@ -62,6 +62,9 @@ public enum Probe {
         public let startMs: Double
         /// Resident memory in KB; 0 when the process is another user's.
         public let rssKb: UInt64
+        /// Physical footprint in KB (`ri_phys_footprint`, compressed memory included, as the memory bars count it);
+        /// 0 when the process is another user's.
+        public let footprintKb: UInt64
         /// User and system CPU time in milliseconds; 0 when the process is another user's.
         public let cpuMs: Double
         /// True when the process is stopped (paused).
@@ -117,6 +120,7 @@ public enum Probe {
                 uid: bsd.pbi_uid,
                 startMs: Double(bsd.pbi_start_tvsec) * 1000 + Double(bsd.pbi_start_tvusec) / 1000,
                 rssKb: haveTask ? task.pti_resident_size / 1024 : 0,
+                footprintKb: bsd.pbi_uid == getuid() ? footprintKb(pid) : 0,
                 cpuMs: haveTask ? Double(task.pti_total_user + task.pti_total_system) * tickMs : 0,
                 stopped: bsd.pbi_status == UInt32(SSTOP),
                 command: commandLine(pid) ?? name
