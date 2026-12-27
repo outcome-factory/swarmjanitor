@@ -54,6 +54,12 @@ public enum ScorecardView {
         return .card(card)
     }
 
+    /// The scorecard a refresh already decoded into the snapshot, so a refresh asks the engine for it once.
+    public static func reading(of snapshot: Dashboard.Snapshot) -> Reading {
+        if let card = snapshot.scorecard { return .card(card) }
+        return snapshot.reading == .engineOff ? .engineOff : .unreadable
+    }
+
     /// The scorecard window that matches the period picked in the window: both use the same names ("6h", "1d", "1w", "1mo").
     public static func window(_ card: Scorecard, for period: Dashboard.Period) -> Scorecard.Window? {
         card.windows.first { $0.window == period.rawValue }
