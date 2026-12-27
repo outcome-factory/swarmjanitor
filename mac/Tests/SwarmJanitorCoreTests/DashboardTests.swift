@@ -14,6 +14,18 @@ import Testing
         }
     }
 
+    @Test func oneRefreshAsksForTheScorecardOnce() {
+        var asked: [String] = []
+        let s = Dashboard.readAll { path in
+            asked.append(path)
+            return path == Dashboard.scorecardPath ? ScorecardView.madeUp : Dashboard.madeUpState
+        }
+        #expect(asked.filter { $0 == "/v1/scorecard" }.count == 1)
+        #expect(ScorecardView.reading(of: s) == .card(s.scorecard!))
+        #expect(ScorecardView.reading(of: Dashboard.readAll { _ in nil }) == .engineOff)
+        #expect(ScorecardView.reading(of: snapshot(scorecard: Data("x".utf8))) == .unreadable)
+    }
+
     @Test func eachRoutesMadeUpAnswerDecodes() throws {
         let counts = try JSONDecoder().decode(WindowCounts.self, from: Dashboard.madeUpCounts)
         #expect(counts.agents.running == 3 && counts.agents.stopped == 2)

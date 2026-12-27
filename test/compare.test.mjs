@@ -138,3 +138,17 @@ test("compare-old-report: a report of a binary that predates own and programs st
 	m.sample("rust", rustSample(r), { acts: 0, differs: 0 });
 	assert.equal(m.line({ floorMb: 1.2 }).compare.compare.differs, 0, "a report read and agreeing is 0");
 });
+
+test("compare-report-age: a report older than two probe asks is no sample", () => {
+	const dir = mkdtempSync(join(tmpdir(), "sj-compare-age-"));
+	try {
+		const body = (atMs) => ({ at: new Date(atMs).toISOString(), engine: "rust", own: { mb: 1, cpuMs: 1 }, programs: { mb: 0, cpuMs: 0, started: 0 }, differs: 0, acts: 0 });
+		const t = Date.UTC(2026, 11, 27, 12, 0, 0);
+		writeFileSync(join(dir, "rust-report.json"), JSON.stringify(body(t - 60_000)));
+		assert.notEqual(readRustReport(dir, { now: () => t }), null, "a minute old is fresh");
+		writeFileSync(join(dir, "rust-report.json"), JSON.stringify(body(t - 121_000)));
+		assert.equal(readRustReport(dir, { now: () => t }), null, "a dead preview reads as no report");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

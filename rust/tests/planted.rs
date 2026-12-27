@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use swarmjanitor::rulejudge::{judge_process, not_ported, rules, Look};
-use swarmjanitor::shapes::{find, FindCtx, PORTED};
+use swarmjanitor::shapes::{find, ported, FindCtx};
 use swarmjanitor::types::{Process, Verdict};
 
 #[path = "planted/caches.rs"]
@@ -546,8 +546,8 @@ const NOT_YET_PLANTED: [&str; 0] = [];
 
 #[test]
 fn every_ported_rule_has_a_planted_pair_or_is_named_as_not_yet_planted() {
-    let mut ported: Vec<&str> = PORTED.to_vec();
-    ported.extend(swarmjanitor::foldrules::FOLDER_PORTED);
+    let mut ported: Vec<&str> = ported();
+    ported.extend(swarmjanitor::foldrules::folder_ported());
     let mut planted: Vec<&str> = PLANTED_PROCESS.to_vec();
     planted.extend(PLANTED_FOLDER);
     for r in &ported {
@@ -568,12 +568,15 @@ fn every_ported_rule_has_a_planted_pair_or_is_named_as_not_yet_planted() {
 
 #[test]
 fn every_rule_is_judged_by_a_ported_pair_or_named_as_not_ported_and_kept() {
-    let ported = rules().iter().filter(|r| PORTED.contains(&r.name.as_str()));
-    assert_eq!(ported.count(), PORTED.len());
-    assert_eq!(
-        not_ported().len() + PORTED.len() + swarmjanitor::foldrules::FOLDER_PORTED.len(),
-        rules().len()
-    );
+    // the ported lists come from the facts: a rule added to src/facts.json is counted with no edit here
+    let facts: Vec<&str> = rules().iter().map(|r| r.name.as_str()).collect();
+    let mut ported = ported();
+    ported.extend(swarmjanitor::foldrules::folder_ported());
+    ported.sort();
+    let mut all = facts.clone();
+    all.sort();
+    assert_eq!(ported, all);
+    assert_eq!(not_ported().len(), 0);
 }
 
 #[test]

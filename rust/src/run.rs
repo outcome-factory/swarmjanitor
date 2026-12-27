@@ -906,6 +906,25 @@ pub fn run_jobs<W: Write>(
     )
 }
 
+/// The saved facts of the Node engine's choices, judged again when the clock says so; the verdicts are written down
+/// and nothing is done.
+fn choice_turn<W: Write>(log: &mut Log<W>, dir: Option<&Path>, clock: &mut crate::choice::Clock) {
+    let Some(dir) = dir else { return };
+    if !clock.due(now_ms()) {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let judged = crate::choice::pass(dir);
+    if judged > 0 {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("event", Value::Str("choices")),
+            ("judged", Value::Int(judged as i64)),
+            ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+        ]);
+    }
+}
+
 /// As `run_jobs`, one pass of each owner reader in `owners` at its own cadence, and the transcript reader when
 /// `transcripts` is given.
 #[allow(clippy::too_many_arguments)]
@@ -945,7 +964,11 @@ fn run_inner<W: Write>(
     let mut report = Report::default();
     let mut kept_at: HashMap<String, i64> = HashMap::new();
     let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
+    let choice_dir = report_file.and_then(Path::parent);
+    let mut choice_clock = crate::choice::Clock::default();
     while turns.is_none_or(|n| done < n) {
+        // The saved choice facts are judged on their own clock, before the walk, so a long first walk does not hold them.
+        choice_turn(log, choice_dir, &mut choice_clock);
         if let Some(w) = watching.as_mut() {
             let t = w.source.now_ms();
             let reading = Reading {
@@ -1037,26 +1060,12 @@ fn run_inner<W: Write>(
                 log_spell(log, &c);
             }
         }
-        // The saved facts of the Node engine's choices, judged again; the verdicts are written down and nothing is done.
-        if let Some(dir) = report_file.and_then(Path::parent) {
-            if done % crate::consts::CHOICE_EVERY_S == 0 {
-                let cpu0 = crate::cpu_ms();
-                let judged = crate::choice::pass(dir);
-                if judged > 0 {
-                    log.write(&[
-                        ("engine", Value::Str("rust")),
-                        ("event", Value::Str("choices")),
-                        ("judged", Value::Int(judged as i64)),
-                        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
-                    ]);
-                }
-            }
-        }
+        choice_turn(log, choice_dir, &mut choice_clock);
         std::thread::sleep(wait);
         done += 1;
         report.turns = done;
         if let Some(file) = report_file {
-            report.write(file, now_ms());
+            crate::report::write_if_due(&report, file, now_ms());
         }
     }
     if let Some(s) = spell.as_ref() {
@@ -1301,6 +1310,66 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
         assert!(text.contains("\"programsStarted\":0"), "{text}");
+        // The gate keeps the file at the first turn: 300 turns inside ten seconds write it once.
+        assert!(text.contains("\"turns\":1,"), "{text}");
+    }
+
+    #[test]
+    fn the_choice_pass_runs_before_the_first_walk_ends() {
+        let dir = std::env::temp_dir().join(format!("sj-run-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root/a")).unwrap();
+        std::fs::write(
+            dir.join(crate::choice::FACTS),
+            "{\"id\":\"1\",\"kind\":\"folder\",\"name\":\"build-1\",\"read\":true,\"owner\":\"over\",\"stop\":0}\n",
+        )
+        .unwrap();
+        let out = dir.join(crate::choice::OUT);
+        let (seen, calls) = (std::cell::Cell::new(false), std::cell::Cell::new(0));
+        let mut hot = || {
+            calls.set(calls.get() + 1);
+            seen.set(seen.get() || out.exists());
+            false
+        };
+        let (mut rest, mut level) = (|| (), || None);
+        let job = WalkJob {
+            roots: vec![dir.join("root").to_string_lossy().into_owned()],
+            scratch_root: None,
+            top_names: None,
+            // Turn counts never line up with the choice clock: one walk, at turn 0, the only turn.
+            every_turns: 7,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            judge: None,
+            transcripts: None,
+            ask: None,
+            look_rules: None,
+        };
+        let mut log = Log::new(Vec::new());
+        let report = dir.join("rust-report.json");
+        run_jobs(
+            &mut log,
+            Some(1),
+            Duration::ZERO,
+            Some(job),
+            None,
+            None,
+            Some(&report),
+            None,
+        );
+        assert!(calls.get() > 0, "the walk never asked");
+        assert!(
+            seen.get(),
+            "choice-rust.jsonl did not exist while the walk ran"
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert!(text.contains("\"event\":\"choices\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
