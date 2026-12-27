@@ -239,6 +239,8 @@ Measured on an Apple silicon Mac, release build of main, `argsread 20` under `/u
 
 The loop's look for a walk takes its owners and settings first (the print of the look needs only whether the owners and the process list can be read, and the process list answers that with one size call). The processes themselves (the working folder and open files of each, the protected list read from the process list) are read when the first candidate folder is asked, never before. A walk whose candidates are all answered from the cache reads no process. A read is never kept from one walk to the next, because a process may move into a folder between two walks.
 
+The two scans of a candidate folder, for a git entry (`git_of_folder`) and for file flags that forbid removal (`flagged_in`), follow the same rule: the judge starts each one at the question that needs it (`Look::scan_when_asked`), never before the question. A folder kept for a live owner, an app name, a recent change or an open file is never scanned. The scratch rule scans for flags only after its own checks pass; the plain-copy rule never read the flags, so it starts no flag scan.
+
 ## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
 
 Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.
