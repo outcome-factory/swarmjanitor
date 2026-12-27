@@ -562,7 +562,11 @@ fn a_look_reads_the_first_line_and_only_the_verdicts_it_asks_for() {
     let head = read_head(&file).unwrap();
     assert_eq!(head.verdicts.len(), 0);
     assert_eq!(head.keeps().len(), whole.keeps().len());
-    assert_eq!(head.head.len(), whole.head.len());
+    // The head read keeps only the members the engine uses; the fixture holds none of them.
+    assert!(head
+        .head
+        .iter()
+        .all(|(k, _)| matches!(k.as_str(), "keeps" | "roots" | "git")));
     let one = read_cache_for(&file, &["/scratch/repo-3".to_string()]).unwrap();
     assert_eq!(one.verdicts.len(), 500);
     assert!(one

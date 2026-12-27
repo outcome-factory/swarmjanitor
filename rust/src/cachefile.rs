@@ -223,10 +223,21 @@ fn read_cache_with(
     want: Option<Option<&[String]>>,
     paths: Option<&HashSet<String>>,
 ) -> Option<Cache> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
-        return None;
+    let mut reader = BufReader::new(File::open(file).ok()?);
+    // The first line of a large cache holds Node's own records, megabytes of them, which this engine never reads.
+    // A read that wants no verdicts takes only the members it uses, straight from the file, so that line is never
+    // held as a string or a tree.
+    let mut head = if want.is_none() {
+        head_members(&mut reader, HEAD_WANTED)?
+    } else {
+        let mut first = String::new();
+        reader.read_line(&mut first).ok()?;
+        let Json::Obj(head) = parse(first.trim_end_matches(['\n', '\r']))? else {
+            return None;
+        };
+        head
     };
+    let lines = reader.lines();
     if head
         .first()
         .and_then(|(k, v)| (k == "format").then_some(v))
@@ -282,6 +293,106 @@ fn read_cache_with(
         head,
         verdicts: out,
     })
+}
+
+/// The members of the first line the engine reads when it holds no verdicts: the format, the look keeps, the roots
+/// the walk starts from and the git names it kept.
+const HEAD_WANTED: &[&str] = &["format", "keeps", "roots", "git"];
+
+/// The members `wanted` of the one-line object at the start of `from`, in file order, read a byte at a time: every
+/// other member is stepped over and never stored, so memory is the size of the members kept. `None` when the line is
+/// not one whole object.
+fn head_members(from: &mut impl BufRead, wanted: &[&str]) -> Option<Vec<(String, Json)>> {
+    fn peek(r: &mut impl BufRead) -> Option<u8> {
+        r.fill_buf().ok()?.first().copied()
+    }
+    fn ws(r: &mut impl BufRead) {
+        while matches!(peek(r), Some(b' ' | b'\t')) {
+            r.consume(1);
+        }
+    }
+    fn eat(r: &mut impl BufRead, want: u8) -> Option<()> {
+        ws(r);
+        (peek(r)? == want).then(|| r.consume(1))
+    }
+    // One value's bytes, into `keep` when given: a string, an object or array to its close, or a scalar.
+    fn value(r: &mut impl BufRead, mut keep: Option<&mut Vec<u8>>) -> Option<()> {
+        ws(r);
+        let (mut depth, mut quoted, mut escaped, mut first) = (0usize, false, false, true);
+        loop {
+            let c = peek(r)?;
+            if !quoted && depth == 0 && !first && matches!(c, b',' | b'}' | b']' | b' ') {
+                return Some(());
+            }
+            if c == b'\n' {
+                return None;
+            }
+            r.consume(1);
+            if let Some(k) = keep.as_deref_mut() {
+                k.push(c);
+            }
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if c == b'\\' {
+                    escaped = true;
+                } else if c == b'"' {
+                    quoted = false;
+                    if depth == 0 {
+                        return Some(());
+                    }
+                }
+            } else {
+                match c {
+                    b'"' => quoted = true,
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            first = false;
+        }
+    }
+    eat(from, b'{')?;
+    let mut out = Vec::new();
+    ws(from);
+    if peek(from)? == b'}' {
+        from.consume(1);
+        return Some(out);
+    }
+    loop {
+        ws(from);
+        let mut key = Vec::new();
+        if peek(from)? != b'"' {
+            return None;
+        }
+        value(from, Some(&mut key))?;
+        let Json::Str(key) = parse(std::str::from_utf8(&key).ok()?)? else {
+            return None;
+        };
+        eat(from, b':')?;
+        if wanted.contains(&key.as_str()) {
+            let mut text = Vec::new();
+            value(from, Some(&mut text))?;
+            out.push((key, parse(std::str::from_utf8(&text).ok()?)?));
+        } else {
+            value(from, None)?;
+        }
+        ws(from);
+        match peek(from)? {
+            b',' => from.consume(1),
+            b'}' => {
+                from.consume(1);
+                return Some(out);
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// How many verdicts one line holds, as in `src/cache.mjs`.
@@ -616,6 +727,20 @@ mod tests {
         assert!(made[9].is_none());
         assert_eq!(head.keeps().iter().filter(|k| k.is_some()).count(), 400);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_head_read_keeps_only_the_members_it_uses_and_steps_over_the_rest() {
+        let text = "{\"format\":4,\"records\":{\"/a\":{\"k\":\"}\\\"{\",\"l\":[1,{\"m\":null}]}},\"keeps\":[1,2],\"seen\":true,\"n\":12.5,\"roots\":[\"/r\"],\"git\":{\"/r\":{\"used\":5}}}\n{\"/a\":{}}";
+        let mut from = std::io::Cursor::new(text);
+        let head = head_members(&mut from, HEAD_WANTED).unwrap();
+        let keys: Vec<&str> = head.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["format", "keeps", "roots", "git"]);
+        assert_eq!(head[0].1.as_f64(), Some(4.0));
+        assert_eq!(head[1].1.render(), "[1,2]");
+        assert_eq!(head[2].1.render(), "[\"/r\"]");
+        assert_eq!(head[3].1.get("/r").unwrap().render(), "{\"used\":5}");
+        assert!(head_members(&mut std::io::Cursor::new("{\"a\":[1,2\n}"), HEAD_WANTED).is_none());
     }
 
     #[test]
