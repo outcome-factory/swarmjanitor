@@ -788,12 +788,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const peakFile = join(dir, "self-peak.json");
 	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeFileSync(peakFile, `${JSON.stringify(o)}\n`) };
 	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
-	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
-	await sysCpu.fresh();
-	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => log({ over: `memory ${rssMb} MB is over ${marks.selfMaxMb} MB; the engine stays up, it restarts only for a release` }) });
-	// The probe tells its memory with each self reply; each ask walks the process table, so ask once a minute.
-	const helperTimer = setInterval(() => sampleNode().catch(() => {}), marks.probeAskEveryMs ?? MARKS.probeAskEveryMs);
-	helperTimer.unref();
+	// The probe is asked once a minute, by `sampleNode`; the self line reads the total that ask left.
+	let probeTotal = null;
+	const sysCpu = systemCpu(() => probeTotal);
+	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: async () => { await sampleNode().catch(() => {}); await sysCpu.fresh(); }, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => log({ over: `memory ${rssMb} MB is over ${marks.selfMaxMb} MB; the engine stays up, it restarts only for a release` }) });
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();
 	const starts = countStarts();
@@ -801,6 +799,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	setFactsSink(createFactsLog(dir).sink);
 	const sampleNode = async () => {
 		const total = (await probe?.cpuMs()) ?? null;
+		if (Number.isFinite(total)) probeTotal = total;
 		const own = ownCpuMs();
 		compare.sample("node", nodeSample({ footprint: probe?.footprint?.() ?? null, rssMb: process.memoryUsage.rss() / 1048576, ownCpuMs: own, totalCpuMs: total, started: starts.started() }));
 		const preview = readRustReport(dir);
@@ -883,7 +882,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		log({ stop: why });
 		clearInterval(timer);
 		clearInterval(hourTimer);
-		clearInterval(helperTimer);
 		starts.stop();
 		setFactsSink(null);
 		probe?.stop();

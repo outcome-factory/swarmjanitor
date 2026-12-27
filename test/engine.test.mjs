@@ -865,10 +865,16 @@ test("self-minute-share: each self line logs minutePct, equal to cpuMs over cpuS
 	}
 });
 
-test("probe-ask-rate: the compare reading asks the probe, which walks the process table, at most once a minute", () => {
+test("probe-ask-rate: the engine asks the probe once a minute outside the hour job, from the self line alone", () => {
 	assert.ok(MARKS.probeAskEveryMs >= 60_000, String(MARKS.probeAskEveryMs));
+	assert.ok(MARKS.selfEveryMs >= 60_000, String(MARKS.selfEveryMs));
 	const daemon = readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8");
-	assert.match(daemon, /sampleNode\(\)\.catch\(\(\) => \{\}\), marks\.probeAskEveryMs \?\? MARKS\.probeAskEveryMs\)/);
+	assert.doesNotMatch(daemon, /helperTimer/);
+	assert.equal(daemon.match(/sampleNode\(\)/g).length, 2, "two calls: the self line (once a minute) and the hour job");
+	assert.match(daemon, /fresh: async \(\) => \{ await sampleNode\(\)/);
+	const probe = readFileSync(new URL("../mac/Sources/SwarmJanitorCore/Probe.swift", import.meta.url), "utf8");
+	const body = probe.slice(probe.indexOf("func programs(of"), probe.indexOf("func rssKb"));
+	assert.doesNotMatch(body, /processes\(\)/);
 });
 
 test("self-watch: the peak on a line is never under the rss the line reports", () => {
