@@ -7,6 +7,10 @@
  * how many of them were programs. Each item that came back, and each lost planted item, adds
  * `{ at, check: "removals", engine: "node", fault: true, rule, item }` with `item` folder, program or planted.
  *
+ * The check "update": after each update of the Rust engine, `{ at, check: "update", engine: "rust", commit, asked: false }`.
+ * When the new binary could not read a folder it read before, or a permission question appeared, the line has
+ * `asked: true, fault: true` (updateCheck below).
+ *
  * How a scheduled start differs from a use: a program that runs again with launchd (process 1) as its parent started
  * by its own schedule, and is no fault. One whose parent is a live process that is not launchd was started again by
  * its owner. A folder that is there again and newer than its removal is always a fault (relief.mjs, startedByOwner).
@@ -66,4 +70,22 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 			stops = 0;
 		},
 	};
+}
+
+/**
+ * The "update" check: after the Rust engine was built and restarted, `readFolders()` gives the folders the new binary
+ * could not read (a permission question on a new ad-hoc signed binary shows as a refused read). Adds one line with the
+ * commit and `asked`; a refused folder makes it `asked: true, fault: true`. Counts only, never a path. A reader that
+ * throws counts as a refusal.
+ */
+export function updateCheck({ dir, commit, readFolders, now = Date.now }) {
+	let refused = 0;
+	try {
+		refused = readFolders().length;
+	} catch {
+		refused = 1;
+	}
+	const asked = refused > 0;
+	appendResult(dir, { check: "update", engine: "rust", commit, asked, ...(asked ? { fault: true } : {}) }, { now });
+	return { asked };
 }

@@ -24,12 +24,13 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
+import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
@@ -239,6 +240,27 @@ function defaultCargo({ cwd, home = homedir() }) {
 	if (!cargo) throw Object.assign(new Error("cargo not found"), { code: "ENOCARGO" });
 	const { file, args } = rustBuildCommand(cargo);
 	execFileSync(file, args, { cwd, stdio: "ignore", timeout: 30 * 60_000, env: { ...process.env, PATH: `${dirname(cargo)}:/usr/bin:/bin` } });
+}
+/** The walk roots Node keeps in the first line of cache.json (`roots.list`); none when the file or key is missing. */
+function cachedRoots(dir) {
+	try {
+		const head = JSON.parse(readFileSync(join(dir, "cache.json"), "utf8").split("\n")[0]);
+		const list = head?.roots?.list ?? head?.head?.roots?.list;
+		return Array.isArray(list) ? list.filter((r) => typeof r === "string") : [];
+	} catch {
+		return [];
+	}
+}
+/** The folders of the cached roots that are there and cannot be read now (permission refused). */
+function refusedFolders(dir) {
+	return cachedRoots(dir).filter((r) => {
+		try {
+			readdirSync(r);
+			return false;
+		} catch (e) {
+			return e?.code === "EPERM" || e?.code === "EACCES";
+		}
+	});
 }
 const rustStatusFile = (dir) => join(dir, "rust.json");
 /** What the last Rust build did: { state: "built" | "failed" | "no-cargo", why, tree } or null. */
@@ -499,7 +521,7 @@ function defaultDry(root, commit) {
  * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
-export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir) }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
 	const state = { ...readJson(stateFile).value };
@@ -551,6 +573,13 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			try {
 				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${RUST_LABEL}`]);
 			} catch {}
+			// One line in results.jsonl for each update of the Rust engine: did the new binary still read the same folders?
+			let commit = installed ?? "unknown";
+			try {
+				if (existsSync(join(root, ".git"))) commit = git(["-C", root, "rev-parse", "HEAD"]).trim();
+			} catch {}
+			const { asked } = updateCheck({ dir, commit, readFolders, now: () => now });
+			if (asked) early.push("the new Rust engine could not read a folder it read before: a permission question may have appeared");
 		}
 		return { changes, problems: [...early, ...r.problems, ...(rust.problem ? [rust.problem] : [])] };
 	};
