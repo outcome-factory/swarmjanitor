@@ -870,3 +870,11 @@ test("probe-ask-rate: the compare reading asks the probe, which walks the proces
 	const daemon = readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8");
 	assert.match(daemon, /sampleNode\(\)\.catch\(\(\) => \{\}\), marks\.probeAskEveryMs \?\? MARKS\.probeAskEveryMs\)/);
 });
+
+test("self-watch: the peak on a line is never under the rss the line reports", () => {
+	const lines = [];
+	const watch = selfWatch({ now: () => 0, rssMb: () => 56, line: () => ({ rssMb: 57 }), log: (o) => lines.push(o.self), collect: null });
+	watch.tick();
+	assert.equal(lines.length, 1);
+	assert.ok(lines[0].peakMb >= lines[0].rssMb, JSON.stringify(lines[0]));
+});
