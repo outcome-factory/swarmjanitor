@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createSizer, loadSizes, sizePass, sizesFile } from "../src/sizer.mjs";
+import { sizeMany } from "../src/platform/darwin.mjs";
 import { statusRows } from "../src/status.mjs";
 
 const kept = { keep: "in use", question: 3 };
@@ -54,7 +55,7 @@ test("sizePass does nothing while hot, ignores a failed read, and forgets a fold
 	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
 	const sizes = new Map([["/x/gone", 5]]);
 	const calls = [];
-	const measure = async (p) => { calls.push(p); return 0; };
+	const measure = async (p) => { calls.push(p); return undefined; };
 	assert.equal(await sizePass({ dir, sizes, unsized: ["/x/a"], keep: (p) => p !== "/x/gone", hot: () => true, measure }), 0);
 	assert.deepEqual(calls, []);
 	assert.equal(sizes.size, 0);
@@ -162,4 +163,21 @@ test("the sizer starts no pass when every left-alone folder has a size", () => {
 	feed(statusRows({ store }), ["/x/a"]);
 	const sizer = createSizer({ dir: "/none", store, sizes: new Map([["/x/a", 1]]), now: () => 1000, marks: { startMs: -1000, gapMs: 1, budgetMs: 1 }, pass: () => assert.fail("no pass") });
 	assert.equal(sizer.tick(), null);
+});
+
+test("an empty folder is sized as 0 and never asked again; one du cannot read gets no size", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const execImpl = async () => {
+		throw Object.assign(new Error("du"), { stdout: "0\t/x/empty\n0\t/x/shut\n0\t/x/part\n4\t/x/full\n", stderr: "du: /x/shut: Permission denied\ndu: /x/part/in: Operation not permitted\ndu: /x/gone: No such file or directory\n" });
+	};
+	const unsized = ["/x/empty", "/x/shut", "/x/part", "/x/full", "/x/gone"];
+	const rows = await sizeMany(unsized, { execImpl });
+	assert.deepEqual(rows, [{ path: "/x/empty", bytes: 0 }, { path: "/x/full", bytes: 4096 }]);
+	const sizes = new Map();
+	assert.equal(await sizePass({ dir, sizes, unsized: ["/x/empty", "/x/shut"], keep: () => true, many: (paths, o) => sizeMany(paths, { ...o, execImpl }) }), 1);
+	assert.equal(sizes.get("/x/empty"), 0);
+	assert.equal(loadSizes(dir).has("/x/shut"), false);
+	const status = statusRows({ sizes });
+	feed(status, ["/x/empty", "/x/shut"]);
+	assert.deepEqual(status.unsized(), ["/x/shut"]);
 });
