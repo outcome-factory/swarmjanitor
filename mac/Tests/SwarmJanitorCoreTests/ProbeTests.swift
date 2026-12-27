@@ -24,6 +24,7 @@ import Testing
         #expect(me.ppid == getppid())
         #expect(me.uid == getuid())
         #expect(me.rssKb > 0)
+        #expect(me.footprintKb > 0)
         #expect(!me.command.isEmpty)
     }
 
