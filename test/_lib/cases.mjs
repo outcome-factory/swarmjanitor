@@ -56,7 +56,7 @@ export async function judgeCase(c) {
 		const key = (o) => new Map(Object.entries(o ?? {}).map(([k, v]) => [Number(k), v]));
 		// The quiet tracker the idle rules read, told how long nothing happened; a value that moved still starts the clock again.
 		const quiet = { sweep() {}, quiet: (_, at, value, moved = () => false) => (moved(value, value) ? 0 : (c.quietMinutes ?? 0) * MIN) };
-		const ctx = { tempRoots: ["/tmp"], scratchRoot: "/var/scratch/claude-501", ...c.heat, foreground: async () => new Set(c.foreground ?? []), cwdOf: async () => new Map(), alive: () => true, now, owners: async () => key(c.owners), launchdPids: async () => new Set(c.launchd ?? []), openFiles: async () => key(c.openFiles), quietServers: quiet, quietDevices: quiet, ...world };
+		const ctx = { tempRoots: ["/tmp"], scratchRoot: "/var/scratch/claude-501", ...c.heat, foreground: async () => new Set(c.foreground ?? []), cwdOf: async () => new Map(), alive: () => true, now, owners: async () => key(c.owners), launchdPids: async () => new Set(c.launchd ?? []), openFiles: async () => new Map([...key(c.openFiles)].map(([p, files]) => [p, { pid: p, command: "", files }])), quietServers: quiet, quietDevices: quiet, ...world };
 		// Memory that stayed critical (`criticalSeconds`), the Mac's memory (`totalMb`) and the folder each command runs in (`cwd`).
 		const memory = { criticalSince: c.criticalSeconds == null ? null : now - c.criticalSeconds * 1000, totalMb: c.totalMb };
 		const cwds = new Map(Object.entries(c.cwd ?? {}).map(([pid, state]) => [Number(pid), commandFolder(scratch, pid, state)]));
