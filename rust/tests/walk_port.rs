@@ -105,7 +105,7 @@ fn rust_finds_the_same_candidates_as_node_over_50000_folders() {
     assert!(r.refused.is_empty());
     // The folder cache sees every one of the 50,000 folders, and a repeat pass opens none of them.
     let (mut hot, mut rest) = (|| false, || {});
-    let mut w = Walker::new();
+    let mut w = Walker::with_cap(100_000);
     let first = w.pass(root.to_str().unwrap(), &mut calm(&mut hot, &mut rest));
     assert_eq!(first.folders, 50_000);
     assert_eq!(first.changed.len(), 50_000);
