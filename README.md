@@ -108,7 +108,7 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
 - **Guards, beside the loops:** one `top` reading a minute (it costs about 0.8 s of system CPU, so every 5 minutes while fseventsd is under 50 MB) gives fseventsd's memory; past 200 MB it is restarted
   through the Mac app's named helper; with no app, or the helper off, the guard tries the old one-command rule once
   (`sudo -n /usr/bin/killall fseventsd`), which works only where that rule is already there and never asks for a
-  password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
+  password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB, for at most 30 minutes in a row. Every hour the
   code folders are found again, in slices of 50 ms with a rest of 3 s after each, so the search's CPU spreads over
   about four minutes and no minute carries it all; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
@@ -431,7 +431,7 @@ The menu bar window of the Mac app has a Scorecard section. A picker sets the pe
 ## The API for the dashboard
 
 The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
-1.3.0, an example answer for each read and each action). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+1.4.0, an example answer for each read and each action). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
 open it; there is no network port. Reads (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
 `/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
 or by maker), `/v1/totals` (the help so far today), `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number the engine does not record yet is null, never zero), `/v1/plan` (what a run would do now: how many things, how much space, in plain
