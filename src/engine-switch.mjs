@@ -15,6 +15,8 @@ import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
 
 export const ENGINES = ["node", "rust"];
+/** Whether any Rust code path calls an act. Delete this and its check in setEngine when the Rust loop calls its acts. */
+export const RUST_ACTS_WIRED = false;
 export const LEASE_FILE = "act.lease";
 /** A lease older than this is stale, whatever process id it holds (the id may have been given to another process). */
 export const LEASE_STALE_MS = 5 * 60_000;
@@ -80,6 +82,7 @@ export async function withEngineLease(dir, engine, fn, { waitMs = LEASE_WAIT_MS,
  */
 export async function setEngine(dir, name, opts) {
 	if (!ENGINES.includes(name)) throw new Error(`engine takes ${ENGINES.join(" or ")}`);
+	if (name === "rust" && !(opts?.rustActsWired ?? RUST_ACTS_WIRED)) throw new Error("the Rust engine cannot clean yet (its loop calls no act), so the engine stays as it is");
 	const file = settingsFile(dir);
 	const done = await withEngineLease(dir, null, () => {
 		let parsed = {};

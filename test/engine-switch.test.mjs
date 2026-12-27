@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { realAct } from "../src/act.mjs";
 import { LEASE_FILE, LEASE_STALE_MS, readEngine, setEngine, withEngineLease } from "../src/engine-switch.mjs";
 
+const WIRED = { rustActsWired: true };
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const scratch = () => mkdtempSync(join(tmpdir(), "engine-switch-"));
 const write = (dir, obj) => writeFileSync(join(dir, "settings.json"), JSON.stringify(obj));
@@ -66,7 +67,7 @@ test("engine setting: the setting is read at the moment of the act, not at start
 	const sent = [];
 	const act = realAct({ report: { act: () => {} }, engineDir: dir, processes: async () => [{ pid: 9, startKey: "1", command: "x" }], kill: (p, s) => sent.push(`${s} ${p}`), alive: () => true });
 	assert.deepEqual(await act({ act: "pause", pid: 9, startKey: "1", command: "x", rule: "r" }), { paused: true });
-	await setEngine(dir, "rust");
+	await setEngine(dir, "rust", WIRED);
 	assert.deepEqual(await act({ act: "resume", pid: 9, startKey: "1", command: "x", rule: "r" }), {});
 	assert.deepEqual(sent, ["SIGSTOP 9"]);
 });
@@ -87,7 +88,7 @@ test("engine setting: two engines never act at once, also while the setting chan
 	// The rust side of the protocol is the same lease, taken by another holder: here the same process stands in for it.
 	const first = withEngineLease(dir, "node", body("node-1"));
 	const second = withEngineLease(dir, "node", body("node-2"));
-	const switching = setEngine(dir, "rust");
+	const switching = setEngine(dir, "rust", WIRED);
 	const third = withEngineLease(dir, "rust", body("rust-1"));
 	const results = await Promise.all([first, second, switching, third]);
 	assert.equal(worst, 1, "never two acts inside at once");
@@ -115,7 +116,7 @@ test("engine switch keeps the settings, the logs, the day in progress and the al
 	for (const [name, text] of Object.entries(kept)) writeFileSync(join(dir, name), text);
 	mkdirSync(join(dir, "logs"));
 	writeFileSync(join(dir, "logs", "a.log"), "x");
-	for (const to of ["rust", "node", "rust"]) await setEngine(dir, to);
+	for (const to of ["rust", "node", "rust"]) await setEngine(dir, to, WIRED);
 	assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")), { ...settings, engine: "rust" });
 	for (const [name, text] of Object.entries(kept)) assert.equal(readFileSync(join(dir, name), "utf8"), text, name);
 	assert.equal(readFileSync(join(dir, "logs", "a.log"), "utf8"), "x");
@@ -125,7 +126,7 @@ test("engine switch keeps the settings, the logs, the day in progress and the al
 test("engine switch: a settings file that is not JSON is never overwritten", async () => {
 	const dir = scratch();
 	writeFileSync(join(dir, "settings.json"), "{ not json");
-	await assert.rejects(setEngine(dir, "rust"), /not JSON/);
+	await assert.rejects(setEngine(dir, "rust", WIRED), /not JSON/);
 	assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), "{ not json");
 	await assert.rejects(setEngine(dir, "both"), /node or rust/);
 });
@@ -134,12 +135,21 @@ test("the engine command shows and sets the setting", () => {
 	const home = scratch();
 	const run = (...args) => spawnSync(process.execPath, [BIN, "engine", ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
 	assert.equal(run().stdout, "node\n");
-	assert.equal(run("rust").stdout, "rust\n");
-	assert.equal(run().stdout, "rust\n");
 	assert.equal(run("node").stdout, "node\n");
 	const bad = run("both");
 	assert.equal(bad.status, 64);
 	assert.match(bad.stderr, /node, rust or nothing/);
+});
+
+test("engine rust is refused with a reason while no Rust code path calls an act, and the setting stays", async () => {
+	const home = scratch();
+	const r = spawnSync(process.execPath, [BIN, "engine", "rust"], { encoding: "utf8", env: { ...process.env, HOME: home } });
+	assert.notEqual(r.status, 0);
+	assert.match(r.stderr, /Rust engine cannot clean yet/);
+	assert.equal(r.stdout, "");
+	const dir = scratch();
+	await assert.rejects(setEngine(dir, "rust"), /cannot clean yet/);
+	assert.equal(readEngine(dir), "node");
 });
 
 test("the Node and the Rust engine follow one protocol: the same lease file, the same stale age and the same setting", () => {
