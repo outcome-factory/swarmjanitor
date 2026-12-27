@@ -271,6 +271,9 @@ The process rules that ship, each ending what it matches (marks in brackets):
 | `gone-job-app` | a process whose program (or script) sits in a board run's worktree, once that run is over (`graceMinutes` 2) | one whose run is live, a folder no run names, and every one when no board is set |
 | `orphan-test-run` | a test process (a test file, `--test`, a test runner's worker) whose runner is gone (`graceMinutes` 2) | one whose runner runs |
 | `idle-simulator` | a booted device simulator no process outside its own tree named for `idleMinutes` (30) | one a session used |
+| `dead-test-runs` | a `node --test` run left by a Claude Code session that has ended, with its session's marks on every process above it | one whose session still runs |
+| `idle-tool-servers` | a tool server copy an agent session started, over `idleMinutes` (10) old, that never connected while another copy with the same command line did | the copy that connected |
+| `runaway-agent-command` | one command an agent's shell started that holds over `sharePercent` (40) of the Mac's memory while memory has been critical for `criticalSeconds` (20), and holds no unsaved work | every other command, and one with unsaved work |
 
 The protected list below wins over every rule. A process no rule matches is never ended: the fast line names the five
 largest (`unmatched`, a safe name and its memory), so new rules get written.
