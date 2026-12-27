@@ -71,3 +71,17 @@ test("heavy trial: the clock runs one every 10 minutes, rotates the missing cond
 	assert.deepEqual(lines.map((l) => l.heavyTrial.missing), [VARIANTS[0].missing, VARIANTS[1].missing]);
 	assert.deepEqual(Object.keys(lines[0].heavyTrial), ["ended", "keptAlive", "sec", "missing"]);
 });
+
+test("heavy trial: one trial costs the engine little CPU and reads the process table at most 3 times", async () => {
+	let reads = 0;
+	const cpu0 = process.cpuUsage();
+	for (const variant of VARIANTS) {
+		reads = 0;
+		const line = await runHeavyTrial({ view: view(), variant, readProcesses: async () => (reads++, readProcesses()) });
+		assert.equal(line.ended, true);
+		assert.ok(reads <= 3, `${variant.name}: process table read ${reads} times`);
+	}
+	const { user, system } = process.cpuUsage(cpu0);
+	// Three trials in well under a second of CPU: at one trial in 10 minutes that is far below 0.1 percent of one core.
+	assert.ok((user + system) / 1000 < 1000, `three trials used ${(user + system) / 1000} ms of CPU`);
+});
