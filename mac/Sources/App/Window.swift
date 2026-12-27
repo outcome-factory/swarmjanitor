@@ -11,7 +11,6 @@ final class Model: ObservableObject {
     @Published var snapshot: Dashboard.Snapshot?
     @Published var runMessage: String?
     @Published var period: Dashboard.Period = .day
-    @Published var card: ScorecardView.Reading?
     private let get: ApiTransport
     private let post: ApiPoster
 
@@ -21,8 +20,7 @@ final class Model: ObservableObject {
         let get = self.get
         Task.detached {
             let snapshot = Dashboard.readAll(get)
-            let card = ScorecardView.read(get)
-            await MainActor.run { self.snapshot = snapshot; self.card = card }
+            await MainActor.run { self.snapshot = snapshot }
         }
     }
 
@@ -107,7 +105,7 @@ struct DashboardView: View {
             Divider()
             SpaceSection(model: space)
             Divider()
-            ScorecardSection(card: model.card, period: model.period)
+            ScorecardSection(card: model.snapshot.map(ScorecardView.reading(of:)), period: model.period)
             Divider()
             Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
