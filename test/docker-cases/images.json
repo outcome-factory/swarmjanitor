@@ -1,0 +1,287 @@
+[
+	{
+		"name": "unused, from a registry that still has it, unused for a day, space low: goes",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"remove": true
+		}
+	},
+	{
+		"name": "unused for exactly 24 hours goes",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799913600000
+		},
+		"expect": {
+			"remove": true
+		}
+	},
+	{
+		"name": "space not low: kept",
+		"now": 1800000000000,
+		"lowSpace": false,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "space-not-low"
+		}
+	},
+	{
+		"name": "a running container uses it: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": true,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "in-use"
+		}
+	},
+	{
+		"name": "a stopped container uses it: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": true,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "in-use"
+		},
+		"note": "used counts stopped containers"
+	},
+	{
+		"name": "built here, no registry digest: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "no-digest"
+		}
+	},
+	{
+		"name": "another image is built on it: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": true,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "base-of-another"
+		}
+	},
+	{
+		"name": "its layers cannot be read, so a child cannot be ruled out: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": false,
+			"registry": "same",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "layers-unknown"
+		}
+	},
+	{
+		"name": "first seen unused just now: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": null
+		},
+		"expect": {
+			"keep": "not-seen-unused"
+		}
+	},
+	{
+		"name": "unused for 23 hours: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799917200000
+		},
+		"expect": {
+			"keep": "too-new"
+		}
+	},
+	{
+		"name": "the registry does not answer: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "unanswered",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "registry-unanswered"
+		}
+	},
+	{
+		"name": "the registry asks for a sign-in: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "signin",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "registry-signin"
+		}
+	},
+	{
+		"name": "the registry no longer has the digest: kept",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "gone",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "registry-gone"
+		}
+	},
+	{
+		"name": "in use wins over a gone digest",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": true,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "gone",
+			"unusedSince": 1799910000000
+		},
+		"expect": {
+			"keep": "in-use"
+		}
+	},
+	{
+		"name": "a shorter idle mark of 1 hour lets a 2 hour image go",
+		"now": 1800000000000,
+		"lowSpace": true,
+		"image": {
+			"id": "sha256:aaaa",
+			"used": false,
+			"digests": [
+				"app@sha256:bbbb"
+			],
+			"hasChild": false,
+			"layersKnown": true,
+			"registry": "same",
+			"unusedSince": 1799992800000
+		},
+		"expect": {
+			"remove": true
+		},
+		"unusedMs": 3600000
+	}
+]
