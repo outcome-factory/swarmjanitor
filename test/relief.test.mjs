@@ -309,3 +309,27 @@ test("a hold stays in paused.json while no SIGCONT could be sent, and a later re
 	assert.deepEqual(signals, [[60, "SIGSTOP"], [60, "SIGCONT"]]);
 	assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")), []);
 });
+
+test("a resume that is still running is returned, never started again, so one pause gets one resume act", async () => {
+	let release;
+	const gate = new Promise((r) => (release = r));
+	const acts = [];
+	const relief = createRelief({
+		now: () => 1_000_000,
+		act: async (item) => {
+			acts.push(item.act);
+			if (item.act === "pause") return { paused: true };
+			await gate; // the act queue is busy
+			return { resumed: true };
+		},
+	});
+	await relief.run([proc(50, "/opt/agent", 10, { act: "pause" })], { pressed: () => false });
+	const calls = [];
+	for (let i = 0; i < 5; i++) calls.push(relief.resume(() => false));
+	release();
+	await Promise.all(calls);
+	assert.equal(acts.filter((a) => a === "resume").length, 1);
+	assert.equal(calls[0], calls[4]);
+	// Once done, a later resume runs again.
+	assert.notEqual(relief.resume(() => false), calls[0]);
+});
