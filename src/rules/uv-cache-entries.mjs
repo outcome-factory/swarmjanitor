@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 const execFileP = promisify(execFile);
 const UV_ARCHIVE = "archive-v0";
@@ -47,6 +48,7 @@ const stillThere = ({ path }) => (lstatSync(path, { throwIfNoEntry: false }) ? n
 
 export default {
 	...ruleFacts("uv-cache-entries"),
+	kind: KINDS.caches,
 	checks: [stillThere, ...JUDGE_CHECKS.uvEntry],
 	// uv always runs from the home folder: a run a session started sits in that session's folder, which can be removed.
 	// `processes` is the walk's process list (the slow loop gives it): the lock's holder is a uv, so only the uv

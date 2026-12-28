@@ -211,7 +211,6 @@ const execFileP = promisify(execFile);
 // Fixed program paths, as the platform's own readers use (src/platform/darwin.mjs): a scheduled job's PATH has no /usr/sbin.
 const darwin = process.platform === "darwin";
 export const PS = darwin ? "/bin/ps" : "ps";
-const LAUNCHCTL = darwin ? "/bin/launchctl" : "launchctl";
 
 /** How long each reader waits for its program: the fast loop's one-second watch never waits on one longer. */
 export const READ_TIMEOUT_MS = 20_000;
@@ -233,10 +232,10 @@ export async function readOwners(procs, pids = null, run = runText) {
 	}
 }
 
-/** The pids launchd runs as jobs; null when unknown (then nothing counts as adopted). */
-export async function readLaunchdPids(run = runText) {
+/** The pids launchd runs as jobs, from the platform's `launchctl list`; null when unknown (then nothing counts as adopted). */
+export async function readLaunchdPids(list = platform.launchctlList) {
 	try {
-		return await readJobPids(() => run(LAUNCHCTL, ["list"]));
+		return await readJobPids(list);
 	} catch {
 		return null;
 	}

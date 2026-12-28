@@ -6,9 +6,11 @@
 
 import { scratchCandidates } from "../worktrees-find.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 export default {
 	...ruleFacts("session-scratch"),
+	kind: KINDS.leftovers,
 	find: (ctx, marks) => scratchCandidates(ctx, { idleDays: marks.idleDays }),
 	idle: () => null,
 };
