@@ -514,3 +514,21 @@ test("act-batch-removal: a folder that holds a checkout is deleted right after i
 	assert.deepEqual(kept, [{}]);
 	assert.ok(existsSync(join(repo2, "a", "new.txt")));
 });
+
+test("act-many-shared: a folder of hard-linked files removed through many gives the measured rise, not the listed size", async () => {
+	const { mkdtempSync, linkSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const root = mkdtempSync(join(tmpdir(), "many-shared-"));
+	const dir = join(root, "linked");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(root, "orig"), "x");
+	linkSync(join(root, "orig"), join(dir, "copy"));
+	const acts = [];
+	const free = [100, 100 + 3];
+	const act = realAct({ report: { acts: (r) => acts.push(...r), act: (r) => acts.push(r) }, removeMany: async (paths) => (paths.forEach((p) => rmSync(p, { recursive: true })), []), remove: async (p) => rmSync(p, { recursive: true }), size: async () => 50, freeBytes: () => free.shift(), settleMs: 0 });
+	const out = await act.many([{ path: dir, rule: "r", verdict: { remove: "w" }, item: { path: dir, check: async () => ({}) }, judged: folderPrint(dir) }]);
+	assert.equal(acts[0].freedBytes, 3);
+	assert.equal(acts[0].listedBytes, 50);
+	assert.equal(out[0].bytes, 3);
+	rmSync(root, { recursive: true, force: true });
+});
