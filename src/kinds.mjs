@@ -9,5 +9,6 @@ export const KINDS = {
 	caches: ["caches", "Caches and downloads that can be built again"],
 	temp: ["temp", "Temporary files"],
 	tests: ["tests", "Folders of finished test runs"],
+	docker: ["docker", "Docker images that can be pulled again"],
 };
 export const OTHER_KIND = ["other", "Other folders"];

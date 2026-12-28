@@ -196,3 +196,10 @@ test("docker-images: the registry question sends the name and digest only, follo
 	assert.ok(seen.every((s) => !("Cookie" in s.headers) && !s.url.includes("@")), "no cookie, no user in an address");
 	assert.equal(await checkRegistry(`app@${HEX("a")}`, { fetchImpl: async (u) => (u.startsWith("https://auth") ? { status: 401, headers: new Map() } : { status: 401, headers }) }), "signin");
 });
+
+test("docker-images: the planted pair clears the finished image and keeps the live one, through the real pass", async () => {
+	const { checkDocker } = await import("./_lib/planted-docker.mjs");
+	const r = await checkDocker();
+	assert.equal(r.finishedActed, true, JSON.stringify(r.record));
+	assert.equal(r.keepStays, true);
+});

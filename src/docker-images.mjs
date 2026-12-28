@@ -190,6 +190,7 @@ export async function dockerImagesPass({ dir, now = Date.now(), lowSpace, stillL
 		freeBytes: () => platform.diskSpace().freeBytes,
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		clock: Date.now,
+		touch: () => {},
 		...deps,
 	};
 	const out = { hosts: 0, seen: 0, removed: 0, kept: {}, freedBytes: 0, stopped: null };
@@ -259,6 +260,7 @@ export async function dockerImagesPass({ dir, now = Date.now(), lowSpace, stillL
 				break;
 			}
 			before ??= d.freeBytes();
+			d.touch();
 			const rm = await cli(["image", "rm", i.id]);
 			const record = { act: "remove", subject: "docker image", target: i.name, rule: DOCKER_RULE, why: "no container uses it and its registry still has it", done: rm.code === 0, ...(rm.code === 0 ? {} : { refused: "docker did not remove it" }) };
 			if (rm.code === 0) {
