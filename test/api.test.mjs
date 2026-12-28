@@ -15,6 +15,7 @@ import { createApi } from "../src/api.mjs";
 import { createStandin, examplesOf } from "../src/api-standin.mjs";
 import { ENGINE_NODE_FLAGS } from "../src/engine.mjs";
 import { reportFile } from "../src/report.mjs";
+import { createRegistry, plainKind } from "../src/rules.mjs";
 import { writeStatus } from "../src/status.mjs";
 import { check, get, runContract, spec } from "./_lib/openapi.mjs";
 
@@ -199,6 +200,7 @@ function plantedAgents() {
 		row("headless", "done", "session-scratch", { kept: 1 }),
 		row(null, null, "dev-caches", { clearable: 4 }, 0, 4000),
 		row(null, null, "odd-rule", { clearable: 1 }),
+		row(null, null, "closed-ticket-folders", { clearable: 1 }),
 	]);
 	const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 	const line = (minutesAgo, goes) => JSON.stringify({ at: at(minutesAgo), loop: "slow", rules: { worktrees: { candidates: 9, goes } } });
@@ -211,11 +213,13 @@ function plantedAgents() {
 
 test("api-plan: what a run would do now is the count, the space and the plain kinds of what the last walk let go, with the time of that walk", async () => {
 	const dir = plantedAgents();
-	const api = createApi({ dir, state: live });
+	const registry = createRegistry({});
+	await registry.load();
+	const api = createApi({ dir, state: live, kindOf: (rule) => plainKind(registry.current(), rule) });
 	const a = api.answer("/v1/plan").body;
-	assert.equal(a.things, 8);
+	assert.equal(a.things, 9);
 	assert.equal(a.bytes, 5000);
-	assert.deepEqual(a.kinds.map((k) => [k.kind, k.things, k.bytes]), [["caches", 4, 4000], ["leftovers", 2, 300], ["other", 1, 0], ["worktrees", 1, 700]]);
+	assert.deepEqual(a.kinds.map((k) => [k.kind, k.things, k.bytes]), [["caches", 4, 4000], ["leftovers", 3, 300], ["other", 1, 0], ["worktrees", 1, 700]]);
 	assert.ok(a.kinds.every((k) => k.label.length > 0));
 	assert.equal(a.madeAt, JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).at);
 	// It answers from the file: asking again changes nothing, and no walk starts.

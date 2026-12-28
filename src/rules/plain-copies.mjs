@@ -6,9 +6,11 @@
 
 import { plainCopies, scanRepos } from "../worktrees-find.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 export default {
 	...ruleFacts("plain-copies"),
+	kind: KINDS.worktrees,
 	// repoRoots: folders joined with ":" ("" is the known repositories' parent folders, "none" no search).
 	async find(ctx, marks) {
 		const scan = await scanRepos(ctx, marks);
