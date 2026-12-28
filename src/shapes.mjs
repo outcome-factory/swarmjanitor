@@ -61,7 +61,7 @@ export async function tcpOf(pid, { execImpl } = {}) {
  * The session a command belongs to, as a key: its scratch folder (`<scratchRoot>/<project>/<session>`), its shell
  * snapshot name, or its working-folder file. Null when the command names none.
  */
-export function sessionKey(command, scratchRoot) {
+function sessionKey(command, scratchRoot) {
 	if (typeof command !== "string") return null;
 	if (scratchRoot) {
 		const at = command.indexOf(`${scratchRoot}/`);
