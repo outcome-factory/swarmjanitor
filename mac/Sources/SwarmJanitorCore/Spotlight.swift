@@ -177,3 +177,17 @@ public struct SpotlightStatus: Equatable, Sendable {
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 }
+
+extension Spotlight {
+    /// Keeps the time of the last fseventsd restart; a second one inside `window` seconds is refused.
+    public struct RestartLimit {
+        public static let window: TimeInterval = 600
+        private var last: Date?
+        public init() {}
+        public mutating func allow(at now: Date) -> Bool {
+            if let last, now.timeIntervalSince(last) < Self.window { return false }
+            last = now
+            return true
+        }
+    }
+}
