@@ -12,10 +12,10 @@
  * cache of 90,000 verdicts is never one string in memory, written or read.
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
-import { writeFileAtomic } from "./atomic.mjs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { writeAtomic } from "./state-file.mjs";
 
 const FORMAT = 4;
 // The format before the verdicts were held by folder: read once, then written as FORMAT.
@@ -271,21 +271,17 @@ function listFile(file) {
 		write(values) {
 			try {
 				mkdirSync(dirname(file), { recursive: true });
-				writeFileAtomic(
-					file,
-					(out) => {
-						let piece = [];
-						for (const v of values) {
-							piece.push(JSON.stringify(v));
-							if (piece.length === LIST_PIECE) {
-								out(`${piece.join("\n")}\n`);
-								piece = [];
-							}
+				writeAtomic(file, (fd) => {
+					let piece = [];
+					for (const v of values) {
+						piece.push(JSON.stringify(v));
+						if (piece.length === LIST_PIECE) {
+							writeSync(fd, `${piece.join("\n")}\n`);
+							piece = [];
 						}
-						if (piece.length) out(`${piece.join("\n")}\n`);
-					},
-					{ mode: 0o600 },
-				);
+					}
+					if (piece.length) writeSync(fd, `${piece.join("\n")}\n`);
+				}, { mode: 0o600 });
 			} catch {
 				// the list is made again
 			}
@@ -320,30 +316,26 @@ export function openCache(dir) {
 			// next whole walk, which keeps only the verdicts of the candidates it saw: no path is looked up here.
 			try {
 				mkdirSync(dir, { recursive: true });
-				writeFileAtomic(
-					file,
-					(out) => {
-						// A walk that runs holds the verdicts it has seen apart (`walking`, src/slow.mjs): both are written.
-						const { verdicts, walking = {}, ...rest } = data;
-						out(JSON.stringify(rest));
-						// One line per CHUNK verdicts: `{ [parent folder]: { [name]: verdict } }`.
-						let part = bare();
-						let n = 0;
-						const flush = () => {
-							if (n) out(`\n${JSON.stringify(part)}`);
-							part = bare();
-							n = 0;
-						};
-						for (const all of [verdicts, walking])
-							for (const [names, key, parent] of eachVerdict(all)) {
-								const [dir, name] = parent === undefined ? split(key) : [parent, key];
-								(part[dir] ??= bare())[name] = names[key];
-								if (++n === CHUNK) flush();
-							}
-						flush();
-					},
-					{ mode: 0o600 },
-				);
+				writeAtomic(file, (fd) => {
+					// A walk that runs holds the verdicts it has seen apart (`walking`, src/slow.mjs): both are written.
+					const { verdicts, walking = {}, ...rest } = data;
+					writeSync(fd, JSON.stringify(rest));
+					// One line per CHUNK verdicts: `{ [parent folder]: { [name]: verdict } }`.
+					let part = bare();
+					let n = 0;
+					const flush = () => {
+						if (n) writeSync(fd, `\n${JSON.stringify(part)}`);
+						part = bare();
+						n = 0;
+					};
+					for (const all of [verdicts, walking])
+						for (const [names, key, parent] of eachVerdict(all)) {
+							const [dir, name] = parent === undefined ? split(key) : [parent, key];
+							(part[dir] ??= bare())[name] = names[key];
+							if (++n === CHUNK) flush();
+						}
+					flush();
+				}, { mode: 0o600 });
 			} catch {
 				// the next run looks again
 			}

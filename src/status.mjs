@@ -25,9 +25,9 @@
  * "backstop", "never", "kept", "reasons": [text], "why": { state: [index or null] } }] }`
  */
 
-import { closeSync, lstatSync, openSync, readSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { writeFileAtomic } from "./atomic.mjs";
+import { writeAtomic, writeJson } from "./state-file.mjs";
 import { UNKNOWN, makerOf } from "./makers.mjs";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
@@ -104,16 +104,16 @@ export function loadStore(dir) {
 /** Writes the store whole, like the status: one line per folder, in small batches, so no big string or object is held. */
 export function saveStore(dir, store) {
 	const file = foldersFile(dir);
-	writeFileAtomic(file, (write) => {
+	writeAtomic(file, (fd) => {
 		let batch = "";
 		for (const [path, e] of store) {
 			batch += `${JSON.stringify([path, e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0, e.why ?? null])}\n`;
 			if (batch.length > 65536) {
-				write(batch);
+				writeSync(fd, batch);
 				batch = "";
 			}
 		}
-		if (batch) write(batch);
+		if (batch) writeSync(fd, batch);
 	});
 }
 
@@ -205,5 +205,5 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 /** Writes the status whole: the app never reads half a file. */
 export function writeStatus(dir, rows, now = new Date()) {
 	const file = statusFile(dir);
-	writeFileAtomic(file, `${JSON.stringify({ at: now.toISOString(), rows })}\n`);
+	writeJson(file, { at: now.toISOString(), rows });
 }

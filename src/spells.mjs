@@ -21,9 +21,9 @@
  */
 
 import { readFileSync, rmSync } from "node:fs";
-import { writeFileAtomic } from "./atomic.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeJson } from "./state-file.mjs";
 
 export const SPELL = { pauseAfterMs: 2 * 60_000, endWithinMs: 5 * 60_000, carryMs: 10 * 60_000 };
 
@@ -160,7 +160,7 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 			if (!cur || !dir) return;
 			// It was hot up to the stop.
 			const { apps, quiet, ...keep } = { ...cur, lastHot: now() };
-			writeFileAtomic(spellFile(dir), JSON.stringify(keep));
+			writeJson(spellFile(dir), keep);
 		},
 	};
 }

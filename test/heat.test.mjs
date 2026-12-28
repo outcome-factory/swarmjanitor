@@ -79,7 +79,7 @@ test("restart-releases-protected: a slowed process the rule now protects is back
 
 test("listener-pids: the pids with a listening port or a bound local socket, never a connected end", async () => {
 	const out = { "-iTCP": "p100\np101\n", "-U": "p200\nn/tmp/s.sock\np201\nn->0xabc\np202\nn\n" };
-	const execImpl = (bin, args, opts, cb) => cb(null, args.includes("-iTCP") ? out["-iTCP"] : out["-U"]);
+	const execImpl = async (bin, args) => ({ stdout: args.includes("-iTCP") ? out["-iTCP"] : out["-U"] });
 	assert.deepEqual([...(await listenerPids({ execImpl }))].sort(), [100, 101, 200]);
-	assert.deepEqual([...(await listenerPids({ execImpl: (b, a, o, cb) => cb(Object.assign(new Error("x"), { code: 2 }), "") }))], []);
+	assert.deepEqual([...(await listenerPids({ execImpl: async () => { throw Object.assign(new Error("x"), { code: 2 }); } }))], []);
 });

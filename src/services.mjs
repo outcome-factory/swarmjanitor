@@ -23,11 +23,11 @@
  */
 
 import { execFile } from "node:child_process";
-import { writeFileAtomic } from "./atomic.mjs";
 import { judgeService } from "./judge.mjs";
 import { parseJobs } from "./launchd.mjs";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { readJson, writeJson } from "./state-file.mjs";
 import { withEngineLease } from "./engine-switch.mjs";
 import { errorClass } from "./metrics.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
@@ -114,15 +114,11 @@ export const serviceList = ({ contactsOff = false, keep = [] } = {}) => SERVICES
 export const recordFile = (dir) => join(dir, "services-acted.json");
 
 export function readRecord(dir) {
-	try {
-		return JSON.parse(readFileSync(recordFile(dir), "utf8"));
-	} catch {
-		return null;
-	}
+	return readJson(recordFile(dir));
 }
 
 function writeRecord(dir, record) {
-	writeFileAtomic(recordFile(dir), `${JSON.stringify(record)}\n`);
+	writeJson(recordFile(dir), record);
 }
 
 /** `ps -o pid=,%cpu=`: pid to its CPU in percent of one core. */

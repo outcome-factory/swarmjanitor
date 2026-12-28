@@ -6,9 +6,9 @@
  * a line that is not JSON is skipped.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { moveFile, writeFileAtomic } from "./atomic.mjs";
+import { writeText } from "./state-file.mjs";
 
 export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1` } = {}) {
 	const lines = (path) => {
@@ -35,7 +35,7 @@ export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1
 				mkdirSync(dirname(file), { recursive: true });
 				if (rollBytes) {
 					try {
-						if (statSync(file).size >= rollBytes) moveFile(file, oldFile);
+						if (statSync(file).size >= rollBytes) renameSync(file, oldFile);
 					} catch {}
 				}
 				appendFileSync(file, objects.map((o) => `${JSON.stringify(o)}\n`).join(""));
@@ -52,7 +52,7 @@ export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1
 				const all = lines(file);
 				const keep = all.filter((l) => parse(l).some((r) => Date.parse(r?.at) >= now - keepMs));
 				if (keep.length === all.length) return keep.length;
-				writeFileAtomic(file, keep.length ? `${keep.join("\n")}\n` : "");
+				writeText(file, keep.length ? `${keep.join("\n")}\n` : "");
 				return keep.length;
 			} catch {
 				return 0;

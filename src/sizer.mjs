@@ -6,10 +6,10 @@
  * on a busy Mac a walk is cut by a restart or held by hot memory for hours, and the sizing would wait as long.
  */
 
-import { readFileSync } from "node:fs";
-import { writeFileAtomic } from "./atomic.mjs";
+import { readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { platform } from "./platform/index.mjs";
+import { writeAtomic } from "./state-file.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 
 /**
@@ -37,7 +37,7 @@ export function loadSizes(dir) {
 
 function saveSizes(dir, sizes) {
 	const file = sizesFile(dir);
-	writeFileAtomic(file, (write) => {
+	writeAtomic(file, (fd) => {
 		// Written a part at a time: one object and one string of every size cost several MB for 40,000 folders.
 		let batch = "{";
 		let first = true;
@@ -45,11 +45,11 @@ function saveSizes(dir, sizes) {
 			batch += `${first ? "" : ","}${JSON.stringify(path)}:${bytes}`;
 			first = false;
 			if (batch.length > 65536) {
-				write(batch);
+				writeSync(fd, batch);
 				batch = "";
 			}
 		}
-		write(`${batch}}\n`);
+		writeSync(fd, `${batch}}\n`);
 	});
 }
 

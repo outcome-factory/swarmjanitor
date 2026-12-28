@@ -13,9 +13,9 @@
  * EPERM) is only named for a day after, kept in `denied.json`, so a restart does not try either again.
  */
 
-import { lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { writeFileAtomic } from "./atomic.mjs";
+import { readJson, writeJson } from "./state-file.mjs";
 import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 
@@ -88,16 +88,12 @@ const actOf = (item) => (isFolder(item) ? (item.verdict?.act ?? "remove") : item
 const bySize = (a, b) => sizeOf(b) - sizeOf(a);
 
 function readList(file) {
-	try {
-		const list = JSON.parse(readFileSync(file, "utf8"));
-		return Array.isArray(list) ? list : [];
-	} catch {
-		return [];
-	}
+	const list = readJson(file);
+	return Array.isArray(list) ? list : [];
 }
 
 function writeList(file, list) {
-	writeFileAtomic(file, JSON.stringify(list));
+	writeJson(file, list);
 }
 
 /**

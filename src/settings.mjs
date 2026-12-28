@@ -11,9 +11,9 @@
  */
 
 import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { writeFileAtomic } from "./atomic.mjs";
 import { isAbsolute, join } from "node:path";
 import { isAlive } from "./proc.mjs";
+import { writeJson } from "./state-file.mjs";
 
 /** The user's settings file, in the settings folder. */
 export const settingsFile = (dir) => join(dir, "settings.json");
@@ -150,7 +150,7 @@ export async function writeSettings(dir, edit, opts) {
 		}
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("settings.json is not a JSON object: it is left as it is");
 		if (edit(parsed) === false) return { changed: false };
-		writeFileAtomic(file, `${JSON.stringify(parsed, null, "\t")}\n`);
+		writeJson(file, parsed, { indent: "\t" });
 		return { changed: true };
 	}, opts);
 	if (done.refused) throw new Error(done.why);
