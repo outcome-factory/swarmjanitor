@@ -272,7 +272,7 @@ public enum Dashboard {
     "periods":[{"period":"hour","cleared":4,"steppedIn":1,"coveredFrom":"2026-12-24T09:00:00.000Z","coveredHours":1},
     {"period":"6h","cleared":9,"steppedIn":2,"coveredFrom":"2026-12-24T04:00:00.000Z","coveredHours":6},
     {"period":"day","cleared":31,"steppedIn":6,"coveredFrom":"2026-12-23T10:00:00.000Z","coveredHours":24},
-    {"period":"week","cleared":212,"steppedIn":40,"coveredFrom":"2026-12-23T10:00:00.000Z","coveredHours":24},
+    {"period":"week","cleared":31,"steppedIn":6,"coveredFrom":"2026-12-23T10:00:00.000Z","coveredHours":24},
     {"period":"month","cleared":212,"steppedIn":40,"coveredFrom":"2026-12-23T10:00:00.000Z","coveredHours":24}]}
     """.utf8)
 

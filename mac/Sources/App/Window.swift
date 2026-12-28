@@ -64,10 +64,10 @@ struct SpaceGraph: View {
                              height: top > 0 ? max(22, 56 * CGFloat((bar.bytes ?? 0) / top)) : 8)
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                     Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let history = bar.history { Text(history).font(.system(size: 11, weight: .semibold)).multilineTextAlignment(.center).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true) }
                 }
                 .frame(width: barColumnWidth)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(bar.period.title), \(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes))" + (bar.history.map { ", " + $0 } ?? ""))
             }
         }
         .frame(maxWidth: .infinity, minHeight: 124, alignment: .bottom)
@@ -86,7 +86,7 @@ struct ShortBar: View {
         let tint: Color = chosen ? .accentColor : .secondary
         ZStack {
             if short {
-                Hatch().foregroundStyle(tint.opacity(0.55)).clipShape(Capsule())
+                Hatch().foregroundStyle(tint.opacity(0.85)).clipShape(Capsule())
                 Capsule().strokeBorder(tint, lineWidth: 1)
             } else {
                 Capsule().fill(chosen ? Color.accentColor : Color.secondary.opacity(0.4))
@@ -127,7 +127,7 @@ struct DashboardView: View {
             } else if let snapshot = model.snapshot {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Right now").font(.subheadline).foregroundStyle(.secondary)
-                    ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text($0).font(.callout) }
+                    ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text(["KB","MB","GB","TB","bytes"].reduce($0) { $0.replacingOccurrences(of: " \($1)", with: "\u{00A0}\($1)") }.replacingOccurrences(of: ", ", with: ",\u{00A0}")).font(.callout) }
                 }
                 HStack {
                     Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)
