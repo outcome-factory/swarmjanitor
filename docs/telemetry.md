@@ -99,6 +99,7 @@ Once a day. Every value is a count, a yes or no, or a version.
 |---|---|
 | `version` | the swarmjanitor version |
 | `new_install` | whether this install made its id within the day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
+| `diag_schema` | `1`: the version of the fault report's shape (the `$exception` event below) |
 | `days` | the days the counts cover |
 | `runs` | fast and slow loop runs |
 | `hot_spells_ended` | times the verdict went from hot to cool |
@@ -107,7 +108,7 @@ Once a day. Every value is a count, a yes or no, or a version.
 
 #### `$exception`
 
-At most once a hour for each error class. PostHog's error tracking keeps one issue for each class.
+The fault event. At most once a hour for each error class. PostHog's error tracking keeps one issue for each class. It holds a cause class and a code place (`<place>:<kind>`), never a message, path or name; its shape is `diag_schema` 1.
 
 | Property | Value |
 |---|---|
