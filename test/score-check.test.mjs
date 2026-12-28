@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CASES, scoreCheck } from "../ops/score-check.mjs";
+import { FIELD } from "../src/score-check.mjs";
 import { readFileSync } from "node:fs";
 import { readResults } from "../src/results.mjs";
 import { scoreHour } from "../src/score-check.mjs";
@@ -67,14 +68,14 @@ test("score check: all 11 numbers agree between the app and the script, and each
 	assert.deepEqual(Object.keys(saved[0]).sort(), ["at", "case", "check", "ok"]);
 });
 
-test("score check: an empty number is false in the line and null in the app, never zero", () => {
+test("score check: a number the log cannot give is false in the line and null in the app; processor recovered is 0", () => {
 	const dir = folder({ status: false, cpu: false });
 	const r = scoreCheck({ dir, now: NOW });
 	const bad = r.lines.filter((l) => !l.ok).map((l) => l.case).sort();
-	assert.deepEqual(bad, ["left-alone", "missed", "processor-recovered"]);
+	assert.deepEqual(bad, ["left-alone", "missed"]);
 	assert.equal(r.app.missed, null);
 	assert.equal(r.app.unclassifiedGb, null);
-	assert.equal(r.app.cpuFreed, null);
+	assert.equal(r.app.cpuFreed, 0);
 });
 
 test("score check: an hours value that is no scorecard window is refused", () => {
@@ -99,8 +100,39 @@ test("score hour: writes 11 score lines for 24 hours, skips under an hour, write
 test("score hour: an empty number is ok:false in its line, never hidden", () => {
 	const dir = folder({ status: false, cpu: false });
 	const lines = scoreHour({ dir, now: NOW });
-	assert.deepEqual(lines.filter((l) => !l.ok).map((l) => l.case).sort(), ["left-alone", "missed", "processor-recovered"]);
+	assert.deepEqual(lines.filter((l) => !l.ok).map((l) => l.case).sort(), ["left-alone", "missed"]);
 	const saved = readResults(dir).filter((l) => l.check === "score");
 	assert.equal(saved.length, 11);
-	assert.equal(saved.filter((l) => l.ok === false).length, 3);
+	assert.equal(saved.filter((l) => l.ok === false).length, 2);
+});
+
+test("score check: a planted log with a kept end, a respawned end and two ends of one program gives equal numbers", () => {
+	const dir = mkdtempSync(join(tmpdir(), "score-plant-"));
+	const lines = [
+		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
+		// stayed gone
+		act(5, { act: "end", rule: "idle-tool-servers", subject: "process", target: "21 (kept-one)", freedMb: 300, freedCpuPct: 10 }),
+		// respawned within 10 minutes: freed nothing (the respawn line names the full command)
+		act(4, { act: "end", rule: "idle-tool-servers", subject: "process", target: "22 (node back.js)", freedMb: 200, freedCpuPct: 5 }),
+		{ at: iso(NOW - 4 * HOUR + 5 * 60_000), relief: "respawning", name: "node /app/back.js --x" },
+		// two ends of one program: the last one stayed gone
+		act(3, { act: "end", rule: "idle-tool-servers", subject: "process", target: "23 (twice)", freedMb: 40, freedCpuPct: 1 }),
+		act(1, { act: "end", rule: "idle-tool-servers", subject: "process", target: "23 (twice)", freedMb: 50, freedCpuPct: 2 }),
+		// a folder that came back
+		act(2, { act: "remove", rule: "temp", target: "/t/x", freedBytes: 1e9 }),
+		act(1.5, { act: "remove", rule: "temp", target: "/t/x", freedBytes: 2e9 }),
+		{ at: iso(NOW - 3 * HOUR), self: { rssMb: 40, peakMb: 55, cpuPct: 0.5 } },
+		{ at: iso(NOW - 2 * HOUR), memorySpell: { start: iso(NOW - 2 * HOUR - 300_000), end: iso(NOW - 2 * HOUR) } },
+	];
+	writeFileSync(join(dir, "engine.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const r = scoreCheck({ dir, now: NOW });
+	const open = ["left-alone", "missed"];
+	for (const c of CASES.filter((x) => !open.includes(x))) assert.ok(Math.abs(r.app[FIELD[c]] - r.script[c]) < 1e-9, `${c}: app ${r.app[FIELD[c]]} script ${r.script[c]}`);
+	// right: kept-one, twice (its last end), the second /t/x. wrong: the respawned one and the first /t/x.
+	assert.equal(r.script.right, 3);
+	assert.equal(r.script.wrong, 2);
+	assert.equal(r.script["programs-stopped"], 3);
+	assert.equal(r.script["memory-cleared"], 350);
+	assert.equal(r.script["processor-recovered"], 12);
+	assert.equal(r.script["disk-freed"], 2e9);
 });
