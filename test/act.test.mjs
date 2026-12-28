@@ -532,3 +532,25 @@ test("act-many-shared: a folder of hard-linked files removed through many gives 
 	assert.equal(out[0].bytes, 3);
 	rmSync(root, { recursive: true, force: true });
 });
+
+test("act: the act record of a removed folder names its git source, in the single and the batch path", async () => {
+	const root = scratch("source");
+	const make = (name) => {
+		const dir = join(root, name);
+		mkdirSync(join(dir, ".git"), { recursive: true });
+		writeFileSync(join(dir, ".git", "config"), '[remote "origin"]\n\turl = https://git.example.invalid/team/app.git\n');
+		return dir;
+	};
+	const [one, two] = [make("one"), make("two")];
+	const rm = async (p) => rmSync(p, { recursive: true });
+	const item = (p) => ({ path: p, check: async () => null });
+	const lines = [];
+	const rec = await logAct({ act: "remove", item: item(one), judged: folderPrint(one), rule: "old", why: "w" }, { report: { act: (r) => lines.push(r) }, remove: rm, size: async () => 1, settleMs: 0 });
+	assert.equal(existsSync(one), false);
+	assert.equal(rec.maker.source, "git.example.invalid/team/app");
+	const batch = [];
+	const act = realAct({ report: { act() {}, acts: (rs) => batch.push(...rs) }, removeMany: async (paths) => (paths.forEach((p) => rmSync(p, { recursive: true })), []), remove: rm, size: async () => 1 });
+	await act.many([{ path: two, rule: "old", verdict: { remove: "old" }, item: item(two), judged: folderPrint(two) }]);
+	assert.equal(existsSync(two), false);
+	assert.equal(batch[0].maker.source, "git.example.invalid/team/app");
+});
