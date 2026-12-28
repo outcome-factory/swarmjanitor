@@ -1231,7 +1231,11 @@ const NO_RULE = {
 		rebuildable: false,
 		act: "remove",
 		idle: () => null,
-		checks: [Object.assign(Object.defineProperty(({ path }) => (isAppName(basename(path)) ? "an app's own name" : null), "name", { value: "no-rule-folder app name" }), { early: true })],
+		checks: [
+			Object.assign(Object.defineProperty(({ path }) => (isAppName(basename(path)) ? "an app's own name" : null), "name", { value: "no-rule-folder app name" }), { early: true }),
+			// A clone in a code folder is the owner's own checkout: no rule knows it, and idle time never proves it spare.
+			Object.assign(Object.defineProperty(({ path }) => (existsSync(join(path, ".git")) ? "it is a git checkout, not a spare folder" : null), "name", { value: "no-rule-folder checkout" }), { early: true }),
+		],
 	},
 	"no-rule-process": { name: "no-rule-process", about: "a process no rule matches", subject: "process", owner: "parent", rebuildable: false, act: "name", idle: () => null },
 };
