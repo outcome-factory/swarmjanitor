@@ -5,10 +5,10 @@ export const FILE_URL = "https://api.github.com/repositories/1486719858/contents
 
 const good = (v) => Number.isInteger(v) && v >= 0;
 
-/** A count as a short number: 987, 1.2k, 45.7k, 1.3M, 2.5B. */
+/** A count as a short number: 987, 1.2k, 45.7k, 1.3m. */
 export function short(n) {
 	if (n < 1000) return String(n);
-	for (const [step, mark] of [[1e9, "B"], [1e6, "M"], [1e3, "k"]]) {
+	for (const [step, mark] of [[1e6, "m"], [1e3, "k"]]) {
 		if (n >= step) {
 			const v = n / step;
 			return `${v >= 100 ? Math.round(v) : Math.round(v * 10) / 10}${mark}`;

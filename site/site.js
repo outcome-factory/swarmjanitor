@@ -3,8 +3,6 @@
   var D = window.SJ; if (!D) return;
   var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   var $ = function (id) { return document.getElementById(id); };
-  var fmt = function (n) { return n.toFixed(1); };
-  var MINUS = '−';
   var esc = function (t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   function seen(el, fn, threshold) {
     if (!('IntersectionObserver' in window)) { fn(true); return; }
@@ -25,26 +23,19 @@
   });
 
   /* 2. The Mac: the menu bar window in glass. Click the icon, Run now, the periods. Example numbers. */
-  var SPACE = { '6h': ['6 hours', 6.2, 14], 'd': ['Day', 18.4, 52], 'w': ['Week', 97.3, 310], 'm': ['Month', 214.8, 960] };
-  var st = { range: 'd', busy: false, done: false };
+  var st = { busy: false, done: false };
   var panel = $('panel'), mbi = $('mbi');
-  function row(a, b) { return '<div class="run"><span class="nm">' + a + '</span><span class="gb">' + b + '</span></div>'; }
   function render() {
-    var S = SPACE[st.range], top = SPACE.m[1];
     panel.innerHTML =
       '<div class="phead"><div><span class="free">Your Mac is cool</span></div><span class="pill">Cool</span></div>' +
-      '<div class="blk inset"><div class="khead">Right now</div>' + (st.done ? 'Run now would delete 0 things' : 'Run now would delete 14 things, freeing 5.1 GB') + '</div>' +
+      '<div class="blk inset"><div class="khead">Right now</div>' + (st.done ? 'Run now would delete nothing' : 'Run now would delete what finished sessions left') + '</div>' +
       '<button class="pbtn" data-act="clean"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Running…' : 'Run now') + '</button>' +
-      '<div class="blk inset">' + row('Agents running', 3) + row('Stopped, not cleared', st.done ? 0 : 1) + row('Can be deleted now', st.done ? 0 : 14) + '</div>' +
-      '<div class="blk inset"><div class="khead"><span>Space saved</span><span class="tabs2">' + Object.keys(SPACE).map(function (k) { return '<span data-range="' + k + '"' + (k === st.range ? ' class="on"' : '') + '>' + SPACE[k][0] + '</span>'; }).join('') + '</span></div>' +
-      '<div class="bars">' + Object.keys(SPACE).map(function (k) { return '<span><i' + (k === st.range ? ' class="on"' : '') + ' style="height:' + Math.max(3, 36 * SPACE[k][1] / top).toFixed(0) + 'px"></i>' + SPACE[k][1] + ' GB</span>'; }).join('') + '</div>' +
-      row('Times it stepped in', S[2]) + '</div>' +
       '<div class="pfoot"><span>Open the dashboard</span><span>Quit</span></div>';
   }
   var notch = $('notch'), nPose = $('nPose'), nWhat = $('nWhat'), nGb = $('nGb'), popT = [];
   function pop(what, gb, end) {
     popT.forEach(clearTimeout); popT = [];
-    nWhat.textContent = what; nGb.textContent = gb; nPose.src = 'art/munch.webp';
+    nWhat.textContent = what; nGb.textContent = gb || ''; nPose.src = 'art/munch.webp';
     notch.classList.add('pop');
     popT.push(setTimeout(function () { nPose.src = 'art/' + (end || 'happy') + '.webp'; }, 1200));
     popT.push(setTimeout(function () { notch.classList.remove('pop'); }, 3400));
@@ -53,21 +44,21 @@
   function clean() {
     if (st.busy) return;
     lastTouch = Date.now();
-    if (st.done) { pop('Nothing finished yet', '0 GB', 'look'); return; }
+    if (st.done) { pop('Nothing finished yet', '', 'look'); return; }
     st.busy = true; render();
-    setTimeout(function () { st.busy = false; st.done = true; render(); pop('14 things', MINUS + '5.1 GB'); }, 1600);
+    setTimeout(function () { st.busy = false; st.done = true; render(); pop('Cleared', 'done'); }, 1600);
   }
   function setOpen(open) { panel.classList.toggle('shut', !open); mbi.classList.toggle('open', open); mbi.setAttribute('aria-expanded', String(open)); }
   mbi.addEventListener('click', function () { lastTouch = Date.now(); setOpen(panel.classList.contains('shut')); });
   panel.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-act],[data-range]'); if (!t) return;
+    var t = e.target.closest('[data-act]'); if (!t) return;
     lastTouch = Date.now();
-    if (t.dataset.range) { st.range = t.dataset.range; render(); } else clean();
+    clean();
   });
   render();
   // A session ends now and then: the notch shows what was cleared, then folds away.
-  setTimeout(function () { pop('1 finished worktree', MINUS + '0.6 GB'); }, 1400);
-  setInterval(function () { if (Date.now() - lastTouch > 9000 && !document.hidden) pop('1 finished worktree', MINUS + '0.6 GB'); }, 11000);
+  setTimeout(function () { pop('1 finished worktree', 'cleared'); }, 1400);
+  setInterval(function () { if (Date.now() - lastTouch > 9000 && !document.hidden) pop('1 finished worktree', 'cleared'); }, 11000);
 
   /* 3. The terminal: three real commands, in turn. */
   var tui = $('tui');
@@ -101,47 +92,33 @@
   });
   [].forEach.call(document.querySelectorAll('.shelf li'), function (li) { li.insertAdjacentHTML('afterbegin', '<svg aria-hidden="true"><use href="#i-lock"/></svg>'); });
 
-  // Beat 2: one bar for the 152 GB, split by kind, labels on the segments.
-  var big = D.ledger.map(function (r) {
-    var i = document.createElement('i'); i.style.background = r.color; i.title = r.what + ', ' + fmt(r.gb) + ' GB';
-    i.innerHTML = '<b>' + fmt(r.gb) + '</b><span>' + esc(r.what) + '</span>';
-    if (r.gb / D.freed < .09) i.querySelector('span').style.display = 'none';
-    if (r.gb / D.freed < .045) i.querySelector('b').style.display = 'none';
-    $('stack').appendChild(i); return { el: i, r: r };
-  });
-  D.ledger.forEach(function (r) { var li = document.createElement('li'); li.style.setProperty('--c', r.color); li.innerHTML = '<span>' + esc(r.what) + '</span><b>' + fmt(r.gb) + ' GB</b>'; $('legend').appendChild(li); });
-  function grow(on) { big.forEach(function (x, k) { x.el.style.transitionDelay = (on ? k * .12 : 0) + 's'; x.el.style.flexBasis = on ? (x.r.gb / D.freed * 100) + '%' : '0%'; }); }
-  if (reduce) grow(true); else seen($('stack'), function (on) { if (on) grow(true); });
-
   // Beat 3: the disk fills and the session stops; then trash-panda clears it, kind by kind.
-  var junk3 = $('junk3'), free3 = $('free3'), back3 = $('back3'), pose3 = $('b3pose'), rac3 = pose3.parentNode, ok3 = $('b3ok'), ag3 = $('agents3'), mb3 = $('b3mbi'), mb3T = $('b3mbiT'), cap3 = free3.parentNode.parentNode;
-  var segs3 = D.ledger.map(function (r) { var i = document.createElement('i'); i.style.background = r.color; junk3.appendChild(i); return { el: i, r: r, gone: false }; });
+  var junk3 = $('junk3'), pose3 = $('b3pose'), rac3 = pose3.parentNode, ok3 = $('b3ok'), ag3 = $('agents3'), mb3 = $('b3mbi'), mb3T = $('b3mbiT');
+  var segs3 = D.kinds.map(function (r) { var i = document.createElement('i'); i.style.background = r.color; junk3.appendChild(i); return { el: i, r: r, gone: false }; });
   var T3 = [];
-  function sizeJunk() { var W = junk3.parentNode.clientWidth; segs3.forEach(function (x) { if (!x.gone) x.el.style.width = (x.r.gb / D.total * W) + 'px'; }); }
+  function sizeJunk() { var W = junk3.parentNode.clientWidth; segs3.forEach(function (x) { if (!x.gone) x.el.style.width = (W * 0.7 / segs3.length) + 'px'; }); }
   function agents(run) { ag3.classList.toggle('stopped', !run); [].forEach.call(ag3.querySelectorAll('em'), function (e) { e.textContent = run ? 'running' : 'stopped'; }); }
   function face(p) { pose3.src = 'art/' + p + '.webp'; rac3.classList.remove('squash'); void rac3.offsetWidth; rac3.classList.add('squash'); }
   function full3() {
     segs3.forEach(function (x) { x.gone = false; x.el.style.transition = 'none'; });
     sizeJunk();
-    free3.textContent = fmt(D.low) + ' GB'; back3.textContent = ''; cap3.classList.remove('ok'); junk3.parentNode.classList.remove('ok');
+    junk3.parentNode.classList.remove('ok');
     ok3.classList.remove('on'); agents(false); face('worry');
     mb3.className = 'mbi crit'; mb3T.textContent = '';
   }
   function end3() {
     segs3.forEach(function (x) { x.gone = true; x.el.style.transition = 'none'; x.el.style.width = '0'; });
-    free3.textContent = fmt(D.start) + ' GB'; back3.textContent = MINUS + fmt(D.freed) + ' GB of junk'; cap3.classList.add('ok'); junk3.parentNode.classList.add('ok');
+    junk3.parentNode.classList.add('ok');
     ok3.classList.add('on'); agents(true); face('happy'); mb3.className = 'mbi'; mb3T.textContent = '';
   }
   function play3() {
     T3.forEach(clearTimeout); T3 = [];
     full3();
-    var sum = 0;
     T3.push(setTimeout(function () { ok3.classList.add('on'); face('munch'); mb3.className = 'mbi'; }, 1800));
     segs3.forEach(function (x, k) {
       T3.push(setTimeout(function () {
-        sum += x.r.gb; x.gone = true;
+        x.gone = true;
         x.el.style.transition = 'width .6s cubic-bezier(.2,.8,.2,1)'; x.el.style.width = '0';
-        free3.textContent = fmt(D.low + sum) + ' GB'; back3.textContent = MINUS + fmt(sum) + ' GB'; mb3T.textContent = MINUS + fmt(sum) + ' GB';
         if (k % 2) face('munch');
       }, 2300 + k * 620));
     });

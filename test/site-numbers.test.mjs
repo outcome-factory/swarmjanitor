@@ -2,14 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { short, readNumbers, NOT_ENOUGH } from "../site/numbers.mjs";
 
-test("short numbers use k and M", () => {
+test("short numbers use k and m", () => {
 	assert.equal(short(0), "0");
 	assert.equal(short(987), "987");
 	assert.equal(short(1200), "1.2k");
 	assert.equal(short(45700), "45.7k");
-	assert.equal(short(1300000), "1.3M");
+	assert.equal(short(1300000), "1.3m");
 	assert.equal(short(12000), "12k");
-	assert.equal(short(2500000000), "2.5B");
+	assert.equal(short(2500000000), "2500m");
 });
 
 test("a missing file or a no-data file gives no numbers, never 0", () => {
@@ -24,7 +24,7 @@ test("a file with data shows its totals and leaves unread numbers as not enough 
 	assert.equal(n.installs, "1.2k");
 	assert.equal(n.active, "300");
 	assert.equal(n.runs, "45.7k");
-	assert.equal(n.agents, "1.3M");
+	assert.equal(n.agents, "1.3m");
 	assert.equal(n.gb, "0");
 	assert.equal(n.spells, NOT_ENOUGH);
 	assert.equal(n.fleet, NOT_ENOUGH);

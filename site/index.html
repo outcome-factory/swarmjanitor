@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html data-look="a" data-state="empty" lang="en">
+<html data-state="empty" lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -60,7 +60,7 @@
           <div class="mac" id="mac">
             <div class="menubar"><b></b><span>Finder</span><span>File</span><span>Edit</span><span>View</span>
               <div class="right"><button class="mbi open" id="mbi" aria-expanded="true" aria-controls="panel" title="Swarm Janitor"><svg><use href="#glyph"/></svg><span id="mbiT"></span></button><span>Wed 3:50 PM</span></div></div>
-            <div class="notch" id="notch"><div class="in"><img id="nPose" src="art/munch.webp" alt=""><span class="what" id="nWhat">1 finished worktree</span><span class="gb" id="nGb">−0.6 GB</span></div></div>
+            <div class="notch" id="notch"><div class="in"><img id="nPose" src="art/munch.webp" alt=""><span class="what" id="nWhat">1 finished worktree</span><span class="gb" id="nGb">cleared</span></div></div>
             <div class="panel surf" id="panel"></div>
           </div>
         </div></div>
@@ -77,12 +77,12 @@
     </div>
   </section>
 
-  <!-- numbers mock-up -->
+  <!-- numbers -->
   <section class="beat short" id="numbers">
     <div class="na">
       <div class="na-head">
-        <div class="rac na-rac"><img id="naPose" src="art/happy.webp" alt=""></div>
-        <h2 class="na-lead"><span class="ok" data-count="48.6">48.6k GB</span> <span class="na-tail">carried off.</span></h2>
+        <div class="rac na-rac"><img id="naPose" src="art/hide.webp" alt=""></div>
+        <h2 class="na-lead"><span class="ok" data-n="gb"></span> <span class="na-tail">carried off.</span></h2>
         <h2 class="na-none">What the raccoon carried off.</h2>
       </div>
       <div class="na-bar"><div class="disk ok" id="naBar" role="img" aria-label="The leftovers, by kind, cleared"></div><span class="na-free" aria-hidden="true">free again</span><span class="na-note">not enough data yet</span></div>
@@ -90,48 +90,22 @@
         <div class="trig">
           <div class="viz"><div class="mini"><span class="mbi"><svg><use href="#glyph"/></svg></span><span>3:41 PM</span></div>
             <ul class="na-chips"><li>Headless run</li><li>Desktop app</li><li>Subagent</li></ul></div>
-          <b data-count="1.3">1.3m</b><span>agents run</span>
+          <b data-n="agents"></b><span>agents run</span>
         </div>
         <div class="trig">
           <div class="viz"><div class="glassrow"><span><b>CPU</b></span><span class="na-temp"><span class="was">hot</span><span class="now">cool</span></span></div>
             <div class="gauge na-gauge"><i></i><s></s><em>hot · 80%</em></div></div>
-          <b data-count="8.4">8.4k</b><span>hot spells ended</span>
+          <b data-n="spells"></b><span>hot spells ended</span>
         </div>
       </div>
       <ul class="facts na-facts">
-        <li><b>212k</b>runs</li><li>biggest fleet<b>64</b>agents</li>
-        <li class="na-reach"><b>640</b>installs</li><li><b>410</b>active this week</li><li><b>590</b>users</li>
+        <li>runs <b data-n="runs"></b></li><li>biggest fleet <b data-n="fleet" data-unit=" agents"></b></li>
+        <li class="na-reach">installs <b data-n="installs"></b></li><li>active this week <b data-n="active"></b></li><li>users <b data-n="users"></b></li>
       </ul>
-      <p class="na-small">Totals from people who chose to share.</p>
-    </div>
-
-    <div class="nb">
-      <div class="head"><div class="rac-pop" data-pose="look"></div><h2>What the whole swarm got back.</h2></div>
-      <div class="mac nb-mac">
-        <div class="menubar"><b></b><span>Finder</span><div class="right"><span class="mbi open"><svg><use href="#glyph"/></svg></span><span>Wed 3:50 PM</span></div></div>
-        <div class="notch" id="nbNotch" aria-hidden="true"><div class="in"><img src="art/munch.webp" alt=""><span class="gb">48.6k GB</span></div></div>
-        <div class="panel surf nb-panel">
-          <div class="phead"><div><span class="free" id="nbFree">48.6k GB</span> <span class="lbl">saved</span></div></div>
-          <div class="nb-has">
-            <div class="blk inset">
-              <div class="run lead2"><span class="nm">Agents run</span><span class="gb">1.3m</span></div>
-              <div class="run"><span class="nm">Runs</span><span class="gb">212k</span></div>
-              <div class="run"><span class="nm">Biggest fleet</span><span class="gb">64 agents</span></div>
-            </div>
-            <div class="blk inset"><div class="run lead2"><span class="nm">Hot spells ended</span><span class="gb">8.4k</span></div></div>
-            <div class="blk inset"><div class="khead">Reach</div>
-              <div class="run"><span class="nm">Installs</span><span class="gb">640</span></div>
-              <div class="run"><span class="nm">Active this week</span><span class="gb">410</span></div>
-              <div class="run"><span class="nm">Users</span><span class="gb">590</span></div>
-            </div>
-          </div>
-          <div class="blk inset nb-none"><img src="art/look.webp" alt=""><span>not enough data yet</span></div>
-          <div class="pfoot"><span>Totals from people who chose to share.</span></div>
-        </div>
-      </div>
+      <p class="na-small">Totals from people who chose to share. A number that is not read yet says so; it is never 0.</p>
     </div>
   </section>
-  <!-- /numbers mock-up -->
+  <!-- /numbers -->
 
   <!-- Beat 1 -->
   <section class="beat" id="b1">
@@ -146,15 +120,6 @@
     </div>
   </section>
 
-  <!-- Beat 2 -->
-  <section class="beat" id="b2">
-    <div class="head"><div class="rac-pop" data-pose="look"></div><h2>What one Mac piles up.</h2><p>One week of agents, by kind.</p></div>
-    <div class="kinds">
-      <div class="stack" id="stack" role="img" aria-label="152 GB of agent leftovers, by kind"></div>
-      <ol class="legend" id="legend"></ol>
-    </div>
-  </section>
-
   <!-- Beat 3: the disk fills, then trash-panda clears it -->
   <section class="beat" id="b3">
     <div class="head"><h2><span class="bad">The disk fills. The session stops.</span><br><span class="ok later" id="b3ok">Swarm Janitor clears it.</span></h2></div>
@@ -162,8 +127,7 @@
       <div class="rac big"><img id="b3pose" src="art/worry.webp" alt="The raccoon"></div>
       <div class="fullside">
         <div class="mbstrip"><span class="mbi crit" id="b3mbi"><svg><use href="#glyph"/></svg><span id="b3mbiT"></span></span><span>3:41 PM</span></div>
-        <div class="disk" id="disk3" role="img" aria-label="The disk, 494 GB"><i class="other"></i><span class="junk" id="junk3"></span></div>
-        <div class="dcap"><span><b id="free3">30.0 GB</b> free of 494 GB</span><span class="back" id="back3"></span></div>
+        <div class="disk" id="disk3" role="img" aria-label="The disk, full of agent leftovers"><i class="other"></i><span class="junk" id="junk3"></span></div>
         <ul class="agents stopped" id="agents3"><li>Headless run<em>stopped</em></li><li>Desktop app<em>stopped</em></li><li>Subagent<em>stopped</em></li></ul>
       </div>
     </div>
@@ -179,11 +143,11 @@
         <b>Low disk</b><span>Under 20% free, it cleans.</span>
       </div>
       <div class="trig">
-        <div class="viz"><div class="glassrow"><span><b>Next walk</b><small>15 min after the last ended</small></span><span class="in52">in 12 min</span></div></div>
+        <div class="viz"><div class="glassrow"><span><b>Next walk</b><small>15 min after the last ended</small></span></div></div>
         <b>Every 15 minutes</b><span>A quiet walk after the last one.</span>
       </div>
       <div class="trig">
-        <div class="viz"><div class="notchmini"><img src="art/happy.webp" alt=""><span>−0.6 GB</span></div></div>
+        <div class="viz"><div class="notchmini"><img src="art/happy.webp" alt=""><span>cleared</span></div></div>
         <b>Each session end</b><span>Clears what the finished session left.</span>
       </div>
     </div>
@@ -218,7 +182,7 @@
       <div class="pvtext"><div class="rac-pop" data-pose="hide"></div><h2>See what it would do first.</h2><p><code>swarmjanitor preview</code> lists. It does nothing.</p></div>
       <div class="pvcard">
         <ul class="ghost" id="ghost"></ul>
-        <div class="stamp"><b>0 GB</b><span>deleted</span></div>
+        <div class="stamp"><b>Nothing</b><span>deleted</span></div>
       </div>
     </div>
   </section>
@@ -241,7 +205,6 @@
         <li><img src="logos/git.svg" alt="">Git worktrees</li>
         <li><img src="logos/npm.svg" alt="">node_modules</li>
         <li><img src="logos/swift.svg" alt="">Swift builds</li>
-        <li><img src="logos/python.svg" alt="">Python caches</li>
         <li><img src="logos/googlechrome.svg" alt="">Chrome</li>
         <li><img src="logos/uv.svg" alt="">uv</li>
         <li><i aria-hidden="true">▶</i>Playwright</li>
@@ -272,6 +235,6 @@
 <script src="data.js"></script>
 <script src="site.js"></script>
 <script src="family/family.js"></script>
-<script src="numbers/numbers.js"></script>
+<script type="module" src="numbers/numbers.js"></script>
 </body>
 </html>
