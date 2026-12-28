@@ -26,6 +26,7 @@ const COMMANDS = [
 	{ name: "retire", usage: "retire", description: "remove the old tools, keeping their logs" },
 	{ name: "update", usage: "update [--auto]", description: "update the installed copy" },
 	{ name: "engine", usage: "engine [node|rust]", description: "show or set which engine cleans (the `engine` setting)" },
+	{ name: "space-check", usage: "space-check", description: "check each space view against a separate measure" },
 	{ name: "resume", usage: "resume", description: "lift the stop a lost canary put on removals" },
 	{ name: "help", usage: "help", description: "print this list" },
 ];
@@ -197,6 +198,10 @@ if (no) {
 			process.exitCode = 1;
 		}
 	}
+} else if (command === "space-check") {
+	const { spaceCheck } = await import("../src/space-check.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	for (const r of spaceCheck({ dir: platform.settingsDir() })) process.stdout.write(`${r.case}: ${r.ok ? "ok" : "not ok"}, ${r.unknownPct} percent unknown\n`);
 } else if (command === "resume") {
 	const { isHalted, resume } = await import("../src/canary.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
