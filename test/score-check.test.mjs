@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CASES, scoreCheck } from "../ops/score-check.mjs";
+import { readFileSync } from "node:fs";
 import { readResults } from "../src/results.mjs";
+import { scoreHour } from "../src/score-check.mjs";
 
 const NOW = Date.UTC(2026, 11, 24, 12, 0, 0);
 const HOUR = 3_600_000;
@@ -80,4 +82,25 @@ test("score check: an hours value that is no scorecard window is refused", () =>
 	const r1 = scoreCheck({ dir, now: NOW });
 	assert.ok(r1.lines.every((l) => l.ok));
 	assert.throws(() => scoreCheck({ dir, hours: 5, now: NOW }), /--hours/);
+});
+
+test("score hour: writes 11 score lines for 24 hours, skips under an hour, writes a fresh set after, and the engine's hour job calls it", () => {
+	const dir = folder();
+	const first = scoreHour({ dir, now: NOW });
+	assert.equal(first.length, 11);
+	assert.equal(readResults(dir).filter((l) => l.check === "score").length, 11);
+	assert.equal(scoreHour({ dir, now: NOW + 59 * 60_000 }), null);
+	assert.equal(readResults(dir).filter((l) => l.check === "score").length, 11);
+	assert.equal(scoreHour({ dir, now: NOW + HOUR })?.length, 11);
+	assert.equal(readResults(dir).filter((l) => l.check === "score").length, 22);
+	assert.match(readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8"), /scoreHour\(\{ dir \}\)/);
+});
+
+test("score hour: an empty number is ok:false in its line, never hidden", () => {
+	const dir = folder({ status: false, cpu: false });
+	const lines = scoreHour({ dir, now: NOW });
+	assert.deepEqual(lines.filter((l) => !l.ok).map((l) => l.case).sort(), ["left-alone", "missed", "processor-recovered"]);
+	const saved = readResults(dir).filter((l) => l.check === "score");
+	assert.equal(saved.length, 11);
+	assert.equal(saved.filter((l) => l.ok === false).length, 3);
 });
