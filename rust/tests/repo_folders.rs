@@ -176,7 +176,7 @@ fn a_rebuildable_folder_needs_git_to_say_ignored_untracked_and_clean() {
     fs::write(format!("{}/package.json", w.wt), "{}").unwrap();
     fs::write(format!("{}/package-lock.json", w.wt), "{}").unwrap();
     let scan = scan_repos(&w.registry, Some(vec![]), &w.home);
-    let all = rebuildable_folders(&scan, &["node_modules", ".build"]);
+    let all = rebuildable_folders(&scan, &["node_modules", ".build"], &[]);
     assert_eq!(all.len(), 1);
     assert!(all[0].owned);
     let mut busy_free = look();

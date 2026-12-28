@@ -25,6 +25,7 @@ pub mod clifiles;
 pub mod consts;
 pub mod copyrules;
 pub mod deadruns;
+pub mod deepfolders;
 pub mod engineswitch;
 pub mod events;
 pub mod find;
