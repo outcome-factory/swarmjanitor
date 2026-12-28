@@ -157,7 +157,7 @@ pub const PASS_MS: u128 = 1500;
 fn append(dir: &Path, lines: &str) {
     let out = dir.join(OUT);
     if fs::metadata(&out).is_ok_and(|m| m.len() >= ROLL_BYTES) {
-        let _ = fs::rename(&out, dir.join(OUT_OLD));
+        crate::replace::roll(&out, &dir.join(OUT_OLD));
     }
     if let Ok(mut f) = OpenOptions::new().append(true).create(true).open(&out) {
         let _ = f.write_all(lines.as_bytes());
