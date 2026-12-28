@@ -14,7 +14,7 @@ import { jobLoaded, labelPlistPath, readJob, settingsDir, startJob } from "./pla
 import { readSetting } from "./settings.mjs";
 
 export const FINDS_FINISHED_LABEL = "dev.swarmjanitor.finds-finished";
-export const logFileOf = (dir) => join(dir, "finds-finished.log");
+const logFileOf = (dir) => join(dir, "finds-finished.log");
 const script = (root) => join(root, "ops", "finds-finished.mjs");
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
