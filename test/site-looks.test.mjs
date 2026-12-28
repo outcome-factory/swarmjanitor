@@ -24,3 +24,15 @@ test("the preview serves the index and refuses a path outside the site", async (
 	assert.equal((await fetch(`${base}/nope.html`)).status, 404);
 	server.close();
 });
+
+test("the grouped ledger look shortens numbers and keeps the sample and empty states", () => {
+	const html = read("look-ledger-v2.html");
+	assert.match(html, /Sample numbers[^<]*not real/);
+	assert.match(html, /not enough data yet/);
+	assert.match(html, /people who chose to share/);
+	for (const g of ["Reach", "Activity", "Scale"]) assert.match(html, new RegExp(`<h2[^>]*>${g}<`));
+	assert.match(html, />1\.2k</);
+	assert.match(html, />45\.7k</);
+	assert.match(html, />1\.3M</);
+	assert.doesNotMatch(html, /\d,\d{3}/);
+});
