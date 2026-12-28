@@ -288,3 +288,25 @@ test("a missing helper does not keep the record", async () => {
 	assert.equal(out.helper, "not installed");
 	assert.equal(existsSync(recordFile(r.dir)), false);
 });
+
+test("with engine rust the guard signals and disables nothing, and logs the refusal", async () => {
+	const r = rig();
+	writeFileSync(join(r.dir, "settings.json"), JSON.stringify({ engine: "rust" }));
+	await r.feed(40, WARM);
+	assert.deepEqual(r.mac.calls, [], "no launchctl, ps, taskpolicy or signal ran");
+	assert.equal(existsSync(recordFile(r.dir)), false);
+	assert.equal(r.guard.acted(), false);
+	assert.match(r.lines.find((l) => l.off)?.off.refused ?? "", /rust/);
+});
+
+test("with engine node the guard acts while it holds the engine lease", async () => {
+	const r = rig();
+	writeFileSync(join(r.dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	let held = null;
+	const run = r.mac.deps.run;
+	r.mac.deps.run = async (argv) => ((held ??= existsSync(join(r.dir, "act.lease"))), run(argv));
+	await r.feed(31, WARM);
+	assert.equal(held, true, "the lease file existed during the switch");
+	assert.ok(r.mac.calls.includes("kill SIGSTOP 102"));
+	assert.equal(existsSync(join(r.dir, "act.lease")), false, "the lease is released");
+});
