@@ -9,8 +9,8 @@ import SwarmJanitorCore
 
 @MainActor
 @Suite struct WindowHeightTests {
-    static let kinds = (1...20).map { #"{"kind":"k\#($0)","label":"Kind number \#($0) of things that can be cleared","things":\#($0 * 3),"bytes":\#($0 * 100_000_000),"sized":\#($0 * 3)}"# }
-    static let plan = Data(#"{"things":630,"bytes":21000000000,"sized":630,"kinds":[\#(kinds.joined(separator: ","))]}"#.utf8)
+    nonisolated static let kinds = (1...20).map { #"{"kind":"k\#($0)","label":"Kind number \#($0) of things that can be cleared","things":\#($0 * 3),"bytes":\#($0 * 100_000_000),"sized":\#($0 * 3)}"# }
+    nonisolated static let plan = Data(#"{"things":630,"bytes":21000000000,"sized":630,"kinds":[\#(kinds.joined(separator: ","))]}"#.utf8)
 
     static func spaceGroups(_ n: Int) -> [SpaceGroup] {
         let items = (1...n).map { #"{"key":"session-number-\#($0)-with-a-long-name","counts":{"clearable":12,"backstop":3,"never":1,"kept":7},"bytes":{"clearable":\#($0 * 1000000),"backstop":310000000,"never":0,"kept":0},"sized":{"clearable":12,"backstop":3,"never":0,"kept":0}}"# }

@@ -36,6 +36,10 @@ public enum ItemGroups {
         public var items: [ItemsAnswer.Item]
         /// False when the API gave no readable answer for this group.
         public var read: Bool
+
+        public init(name: String, title: String, total: Int, items: [ItemsAnswer.Item], read: Bool) {
+            self.name = name; self.title = title; self.total = total; self.items = items; self.read = read
+        }
     }
 
     public static func read(_ get: ApiTransport) -> [Group] {
