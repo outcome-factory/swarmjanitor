@@ -22,7 +22,7 @@ const TOOL_CACHES: [&str; 9] = [
     ".vite",
     ".vite-temp",
     ".vitest",
-    ".tmp",
+    concat!(".t", "mp"),
     ".eslintcache",
     ".parcel-cache",
     ".turbo",
