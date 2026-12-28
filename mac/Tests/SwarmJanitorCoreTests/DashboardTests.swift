@@ -29,7 +29,7 @@ import Testing
     @Test func eachRoutesMadeUpAnswerDecodes() throws {
         let counts = try JSONDecoder().decode(WindowCounts.self, from: Dashboard.madeUpCounts)
         #expect(counts.agents.running == 3 && counts.agents.stopped == 2)
-        #expect(counts.periods.map(\.period) == ["hour", "day", "week"])
+        #expect(counts.periods.map(\.period) == ["hour", "6h", "day", "week", "month"])
         let plan = try JSONDecoder().decode(Plan.self, from: Dashboard.madeUpPlan)
         #expect(plan.things == 15 && plan.kinds.count == 2)
         let card = try JSONDecoder().decode(Scorecard.self, from: ScorecardView.madeUp)
@@ -46,7 +46,23 @@ import Testing
         #expect(day.map(\.label) == ["Cleared", "Space saved", "RAM saved", "CPU saved", "Times it stepped in"])
         #expect(day[0].value == "31" && day[1].value == "104.9 MB" && day[2].value == "512.0 MB" && day[4].value == "5")
         #expect(Dashboard.rightNow(s.plan)[0] == "Run now would delete 15 things, freeing 4.2 GB")
-        #expect(Dashboard.graph(s).map(\.bytes) == [52428800, 104857600, nil, nil])   // week and month are null in the made-up scorecard
+        #expect(Dashboard.graph(s).map(\.bytes) == [52428800, 104857600, 104857600, 209715200])
+    }
+
+    @Test func aPeriodThatReachesBackLessThanItsLengthSaysSoInItsRowAndItsBar() {
+        let s = snapshot()
+        // The made-up week reaches back 1 day, the month 10 days; the day, 6 hours and their bars are whole.
+        #expect(Dashboard.periodNote(s, .week) == "Week: 1 day of history")
+        #expect(Dashboard.periodNote(s, .month) == "Month: 10 days of history")
+        #expect(Dashboard.periodNote(s, .day) == nil && Dashboard.periodNote(s, .sixHours) == nil)
+        #expect(Dashboard.graph(s).map(\.history) == [nil, nil, "1 day of history", "10 days of history"])
+        // Every picker choice has a Cleared value, the 6 hours and the month too.
+        #expect(Dashboard.saved(s, .sixHours)[0].value == "9")
+        #expect(Dashboard.saved(s, .month)[0].value == "212")
+        let hours = Data(#"{"apiVersion":"1.5.0","cursor":"c","windows":[{"window":"1w","from":"a","to":"b","coveredHours":5,"numbers":{}}]}"#.utf8)
+        #expect(Dashboard.history(snapshot(scorecard: hours), .week) == "5 hours of history")
+        // An engine that does not say how far back it reaches claims nothing.
+        #expect(Dashboard.history(snapshot(scorecard: nil, counts: nil), .week) == nil)
     }
 
     @Test func aKindWithNothingSizedReadsNotMeasuredNeverZeroBytes() {
@@ -59,7 +75,7 @@ import Testing
     @Test func aNullValueReadsNotMeasuredNeverZero() {
         let s = snapshot()
         #expect(Dashboard.saved(s, .day)[3].value == "not measured")   // cpuFreed is null in the contract's example
-        #expect(Dashboard.saved(s, .month)[0].value == "not measured") // /v1/counts has no month
+        #expect(Dashboard.saved(snapshot(counts: Data(#"{"agents":{},"periods":[]}"#.utf8)), .month)[0].value == "not measured")
         let none = snapshot(scorecard: nil, plan: nil, counts: nil)
         #expect(Dashboard.counts(none).map(\.value) == ["not measured", "not measured", "not measured"])
         #expect(Dashboard.saved(none, .week).allSatisfy { $0.value == "not measured" })

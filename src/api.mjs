@@ -18,10 +18,11 @@ import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
 import { readHistory } from "./history.mjs";
 import { HOUR_MS } from "./hourly.mjs";
 import { reportFile } from "./report.mjs";
+import { readTotals } from "./totals.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
-const API_VERSION = "1.4.0";
+const API_VERSION = "1.5.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const MINUTE_MS = 60_000;
@@ -62,8 +63,11 @@ const PLAIN_KINDS = {
 	"orphan-test-run": ["tests", "Folders of finished test runs"],
 };
 const plainKind = (rule) => PLAIN_KINDS[rule] ?? ["other", "Other folders"];
-/** The periods of `counts`, newest window each: the last hour, the last 24 hours and the last 7 days. */
-const PERIODS = [["hour", HOUR_MS], ["day", 24 * HOUR_MS], ["week", 7 * 24 * HOUR_MS]];
+/** The periods of `counts`, newest window each: the last hour and the four of the window's picker (6 hours, day, week, month). */
+const PERIODS = [["hour", HOUR_MS], ["6h", 6 * HOUR_MS], ["day", 24 * HOUR_MS], ["week", 7 * 24 * HOUR_MS], ["month", 30 * 24 * HOUR_MS]];
+// How many days of the kept hourly history (src/totals.mjs) a read opens: the longest period is 30 days.
+const HISTORY_DAYS = 31;
+const hourFloor = (ms) => Math.floor(ms / HOUR_MS) * HOUR_MS;
 const RUN_ANSWERS = {
 	started: { status: 202, started: true, waits: false, message: "A pass started now." },
 	waits: { status: 202, started: false, waits: true, message: "The Mac is too hot for a pass: it waits and starts when the Mac is cool." },
@@ -147,6 +151,32 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 		}
 		return logLines;
 	};
+
+	/**
+	 * What covers the period [from, to]: the engine log from `logFrom` (the start of its first hour, or `from`), the kept hourly
+	 * history for the hours before that (`hist`: what those hours did), and how far back the data reaches (`coveredFrom`,
+	 * `coveredHours`): the earlier of the log's first line and the first hour the history holds, never before `from`.
+	 */
+	const coverage = (lines, kept, from, to) => {
+		let logFirst = null;
+		for (const l of lines) {
+			const t = Date.parse(l.at);
+			if (Number.isFinite(t) && (logFirst === null || t < logFirst)) logFirst = t;
+		}
+		const logFrom = logFirst === null ? to : Math.max(from, hourFloor(logFirst));
+		const hist = { any: false, count: 0, bytes: 0, mb: 0 };
+		for (const h of kept) {
+			if (h.start < from || h.start >= logFrom) continue;
+			hist.any = true;
+			hist.count += h.count;
+			hist.bytes += h.bytes;
+			hist.mb += h.mb;
+		}
+		const firsts = [logFirst, kept[0]?.start ?? null].filter((x) => x !== null);
+		const reach = firsts.length ? Math.min(to, Math.max(from, Math.min(...firsts))) : null;
+		return { logFrom, hist, coveredFrom: reach === null ? null : new Date(reach).toISOString(), coveredHours: reach === null ? 0 : Math.min(Math.round((to - from) / HOUR_MS), Math.round((to - reach) / HOUR_MS)) };
+	};
+	const keptHours = (to) => readTotals(dir, { days: HISTORY_DAYS, now: to }).hours.map((h) => ({ start: Date.parse(`${h.hour}:00:00Z`), count: h.count, bytes: h.bytes, mb: h.mb }));
 
 	const reads = {
 		state() {
@@ -248,11 +278,18 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 				else if (s.waiting > 0) agents.stopped++;
 			}
 			const to = now();
-			const periods = PERIODS.map(([period, ms]) => ({ period, cleared: 0, steppedIn: 0, from: to - ms }));
+			const lines = engineLog();
+			const kept = keptHours(to);
+			// The hours before the log's first hour come from the kept history: each act in it is one step in and, as the history
+			// does not tell a pause from a removal, one thing cleared.
+			const periods = PERIODS.map(([period, ms]) => {
+				const c = coverage(lines, kept, to - ms, to);
+				return { period, cleared: c.hist.count, steppedIn: c.hist.count, from: c.logFrom, coveredFrom: c.coveredFrom, coveredHours: c.coveredHours };
+			});
 			// Real acts only (the engine log's done acts, as the scorecard reads them): a removal is a thing cleared, an ended
 			// process counts once however often the log says it ended, and every act is one step in.
 			const ended = new Set();
-			for (const line of engineLog()) {
+			for (const line of lines) {
 				const a = line.act;
 				if (!a?.done) continue;
 				const at = Date.parse(line.at);
@@ -275,13 +312,28 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			// Every number comes from afterNumbers, the one the proof command `report --since` prints, so the two agree.
 			const to = Math.floor(now() / MINUTE_MS) * MINUTE_MS;
 			const lines = engineLog();
+			const kept = keptHours(to);
 			const windows = WINDOWS.map(([window, ms]) => {
 				const range = { from: to - ms, to };
+				const c = coverage(lines, kept, range.from, to);
 				const n = afterNumbers(lines, range);
+				// The acts of the log's own hours; the hours before them are the kept history's.
+				const own = c.logFrom > range.from ? afterNumbers(lines, { from: c.logFrom, to }) : n;
 				const hot = n.covered ? [...spellPoints(lines, "memory", range), ...spellPoints(lines, "cpu", range)].sort((a, b) => a.at - b.at).map(({ at, ...p }) => p) : null;
 				const numbers = { ...NOT_MEASURED, ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
-				if (n.covered) Object.assign(numbers, { diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, cpuFreed: n.freedCpuPct, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
-				return { window, from: new Date(range.from).toISOString(), to: new Date(to).toISOString(), numbers, hot };
+				if (n.covered) Object.assign(numbers, { ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, hotTimes: n.memory.count + n.cpu.count });
+				// Space, memory and steps: the log's hours plus the history's. Its CPU and ended processes come from the log alone.
+				if (own.covered || c.hist.any) {
+					const log = own.covered ? own : null;
+					Object.assign(numbers, {
+						diskFreedBytes: (log?.freedBytes ?? 0) + c.hist.bytes,
+						memoryFreedMb: (log?.freedMb ?? 0) + c.hist.mb,
+						cpuFreed: log?.freedCpuPct ?? null,
+						processesStopped: log?.ended ?? null,
+						stepIns: (log ? log.ended + log.paused + log.removed.total : 0) + c.hist.count,
+					});
+				}
+				return { window, from: new Date(range.from).toISOString(), to: new Date(to).toISOString(), coveredFrom: c.coveredFrom, coveredHours: c.coveredHours, numbers, hot };
 			});
 			return { data: { windows } };
 		},

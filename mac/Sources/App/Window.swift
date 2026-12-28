@@ -66,6 +66,7 @@ struct SpaceGraph: View {
                         .opacity(bar.bytes == nil ? 0.25 : 1)
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                     Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    if let history = bar.history { Text(history).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.orange) }
                 }
                 .frame(width: barColumnWidth)
                 .accessibilityElement(children: .combine)
@@ -103,6 +104,7 @@ struct DashboardView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 SpaceGraph(bars: Dashboard.graph(snapshot), chosen: model.period)
+                if let note = Dashboard.periodNote(snapshot, model.period) { Text(note).font(.caption).foregroundStyle(.orange) }
                 ForEach(Dashboard.saved(snapshot, model.period), id: \.label) { RowView(row: $0) }
             }
             Divider()

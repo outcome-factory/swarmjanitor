@@ -42,6 +42,8 @@ public struct WindowCounts: Decodable, Equatable, Sendable {
         public var period: String
         public var cleared: Int?
         public var steppedIn: Int?
+        /// How far back this period's data reaches (the contract's `coveredHours`); nil from an engine that does not say.
+        public var coveredHours: Int?
     }
     public var agents: Agents
     public var periods: [Period]
@@ -118,7 +120,42 @@ public enum Dashboard {
             case .month: return "Month"
             }
         }
-        var countsKey: String? { self == .day ? "day" : self == .week ? "week" : nil }
+        /// The matching period of /v1/counts.
+        var countsKey: String {
+            switch self {
+            case .sixHours: return "6h"
+            case .day: return "day"
+            case .week: return "week"
+            case .month: return "month"
+            }
+        }
+        /// The hours the period names.
+        public var hours: Int {
+            switch self {
+            case .sixHours: return 6
+            case .day: return 24
+            case .week: return 168
+            case .month: return 720
+            }
+        }
+    }
+
+    /// How much history stands behind a period, or nil when it reaches back its whole length (or the engine does not say):
+    /// "1 day of history", "5 hours of history". A period shown as whole when it is not would be a lie.
+    public static func history(_ s: Snapshot, _ period: Period) -> String? {
+        let reached = s.scorecard?.windows.first { $0.window == period.rawValue }?.coveredHours
+            ?? s.counts?.periods.first { $0.period == period.countsKey }?.coveredHours
+        guard let hours = reached, hours < period.hours else { return nil }
+        if hours >= 24 {
+            let days = Int((Double(hours) / 24).rounded())
+            return "\(days) \(days == 1 ? "day" : "days") of history"
+        }
+        return "\(hours) \(hours == 1 ? "hour" : "hours") of history"
+    }
+
+    /// The line beside the period in the window: "Week: 1 day of history", or nil when the period is whole.
+    public static func periodNote(_ s: Snapshot, _ period: Period) -> String? {
+        history(s, period).map { "\(period.title): \($0)" }
     }
 
     /// Everything the window shows, from the four reads. A part that did not answer is nil.
@@ -186,7 +223,7 @@ public enum Dashboard {
     /// The numbers of the chosen period: cleared, space, RAM and CPU saved, times it stepped in.
     public static func saved(_ s: Snapshot, _ period: Period) -> [Row] {
         let numbers = s.scorecard?.windows.first { $0.window == period.rawValue }?.numbers
-        let counted = period.countsKey.flatMap { key in s.counts?.periods.first { $0.period == key } }
+        let counted = s.counts?.periods.first { $0.period == period.countsKey }
         return [Row(label: "Cleared", value: count(counted?.cleared)),
                 Row(label: "Space saved", value: bytes(numbers?.diskFreedBytes)),
                 Row(label: "RAM saved", value: megabytes(numbers?.memoryFreedMb)),
@@ -197,11 +234,13 @@ public enum Dashboard {
     public struct Bar: Equatable, Sendable {
         public var period: Period
         public var bytes: Double?
+        /// "1 day of history" when the period reaches back less than its length: the bar is marked with it, never shown as a whole period.
+        public var history: String?
     }
 
     /// The graph of space saved: one bar for each period; a period with no number has no bar height and reads "not measured".
     public static func graph(_ s: Snapshot) -> [Bar] {
-        Period.allCases.map { p in Bar(period: p, bytes: s.scorecard?.windows.first { $0.window == p.rawValue }?.numbers.diskFreedBytes) }
+        Period.allCases.map { p in Bar(period: p, bytes: s.scorecard?.windows.first { $0.window == p.rawValue }?.numbers.diskFreedBytes, history: history(s, p)) }
     }
 
     // MARK: Run now
@@ -226,9 +265,13 @@ public enum Dashboard {
     }
 
     public static let madeUpCounts = Data("""
-    {"apiVersion":"1.3.0","changed":true,"at":"2026-12-24T10:00:00.000Z","cursor":"1798100000000-7",
+    {"apiVersion":"1.5.0","changed":true,"at":"2026-12-24T10:00:00.000Z","cursor":"1798100000000-7",
     "agents":{"running":3,"stopped":2,"walkedAt":"2026-12-24T09:50:00.000Z"},
-    "periods":[{"period":"hour","cleared":4,"steppedIn":1},{"period":"day","cleared":31,"steppedIn":6},{"period":"week","cleared":212,"steppedIn":40}]}
+    "periods":[{"period":"hour","cleared":4,"steppedIn":1,"coveredFrom":"2026-12-24T09:00:00.000Z","coveredHours":1},
+    {"period":"6h","cleared":9,"steppedIn":2,"coveredFrom":"2026-12-24T04:00:00.000Z","coveredHours":6},
+    {"period":"day","cleared":31,"steppedIn":6,"coveredFrom":"2026-12-23T10:00:00.000Z","coveredHours":24},
+    {"period":"week","cleared":212,"steppedIn":40,"coveredFrom":"2026-12-23T10:00:00.000Z","coveredHours":24},
+    {"period":"month","cleared":212,"steppedIn":40,"coveredFrom":"2026-12-23T10:00:00.000Z","coveredHours":24}]}
     """.utf8)
 
     public static let madeUpPlan = Data("""

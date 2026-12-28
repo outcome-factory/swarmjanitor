@@ -28,6 +28,8 @@ public struct Scorecard: Decodable, Equatable, Sendable {
         public var window: String
         public var from: String
         public var to: String
+        /// How far back the window's data reaches, in hours (at most the window's length); nil from an engine that does not say.
+        public var coveredHours: Int?
         public var numbers: Numbers
         /// nil when the engine's log does not reach the window.
         public var hot: [Spell]?
@@ -140,9 +142,9 @@ public enum ScorecardView {
     /// The same answer the contract gives for /v1/scorecard, made up for tests and for a run with no engine.
     public static let madeUp = Data("""
     {"apiVersion":"1.2.0","changed":true,"at":"2026-12-24T10:00:00.000Z","cursor":"1798100000000-6","windows":[
-    {"window":"6h","from":"2026-12-24T04:00:00.000Z","to":"2026-12-24T10:00:00.000Z","numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":52428800,"memoryFreedMb":512,"cpuFreed":null,"ownMemoryMb":55,"ownCpuPct":0.6,"processesStopped":2,"stepIns":5,"hotTimes":1},"hot":[{"kind":"memory","start":"2026-12-24T08:55:00.000Z","end":"2026-12-24T09:00:00.000Z","seconds":300}]},
-    {"window":"1d","from":"2026-12-23T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":104857600,"memoryFreedMb":512,"cpuFreed":null,"ownMemoryMb":55,"ownCpuPct":0.6,"processesStopped":2,"stepIns":5,"hotTimes":1},"hot":[{"kind":"memory","start":"2026-12-24T08:55:00.000Z","end":"2026-12-24T09:00:00.000Z","seconds":300}]},
-    {"window":"1w","from":"2026-12-17T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":null,"memoryFreedMb":null,"cpuFreed":null,"ownMemoryMb":null,"ownCpuPct":null,"processesStopped":null,"stepIns":null,"hotTimes":null},"hot":null},
-    {"window":"1mo","from":"2026-11-24T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":null,"memoryFreedMb":null,"cpuFreed":null,"ownMemoryMb":null,"ownCpuPct":null,"processesStopped":null,"stepIns":null,"hotTimes":null},"hot":null}]}
+    {"window":"6h","from":"2026-12-24T04:00:00.000Z","to":"2026-12-24T10:00:00.000Z","coveredHours":6,"numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":52428800,"memoryFreedMb":512,"cpuFreed":null,"ownMemoryMb":55,"ownCpuPct":0.6,"processesStopped":2,"stepIns":5,"hotTimes":1},"hot":[{"kind":"memory","start":"2026-12-24T08:55:00.000Z","end":"2026-12-24T09:00:00.000Z","seconds":300}]},
+    {"window":"1d","from":"2026-12-23T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","coveredHours":24,"numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":104857600,"memoryFreedMb":512,"cpuFreed":null,"ownMemoryMb":55,"ownCpuPct":0.6,"processesStopped":2,"stepIns":5,"hotTimes":1},"hot":[{"kind":"memory","start":"2026-12-24T08:55:00.000Z","end":"2026-12-24T09:00:00.000Z","seconds":300}]},
+    {"window":"1w","from":"2026-12-17T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","coveredHours":24,"numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":104857600,"memoryFreedMb":512,"cpuFreed":null,"ownMemoryMb":55,"ownCpuPct":0.6,"processesStopped":2,"stepIns":5,"hotTimes":1},"hot":[]},
+    {"window":"1mo","from":"2026-11-24T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","coveredHours":240,"numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":209715200,"memoryFreedMb":512,"cpuFreed":null,"ownMemoryMb":55,"ownCpuPct":0.6,"processesStopped":2,"stepIns":5,"hotTimes":1},"hot":[]}]}
     """.utf8)
 }

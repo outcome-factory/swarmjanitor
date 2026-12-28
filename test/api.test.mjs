@@ -231,13 +231,15 @@ test("api-counts: agents that run, agents that stopped and are not cleared yet, 
 	const a = api.answer("/v1/counts").body;
 	// "runs" has a folder kept for its live owner; "stopped" and "stopped-waiting" have something left to go; "done" has nothing waiting.
 	assert.deepEqual([a.agents.running, a.agents.stopped], [1, 2]);
-	assert.deepEqual(a.periods, [
+	assert.deepEqual(a.periods.map(({ period, cleared, steppedIn }) => ({ period, cleared, steppedIn })), [
 		{ period: "hour", cleared: 2, steppedIn: 3 },
+		{ period: "6h", cleared: 3, steppedIn: 4 },
 		{ period: "day", cleared: 3, steppedIn: 4 },
 		{ period: "week", cleared: 4, steppedIn: 5 },
+		{ period: "month", cleared: 5, steppedIn: 6 },
 	]);
 	const none = createApi({ dir: folder(), state: live }).answer("/v1/counts").body;
-	assert.deepEqual([none.agents.running, none.agents.stopped, none.periods.map((p) => p.cleared)], [0, 0, [0, 0, 0]]);
+	assert.deepEqual([none.agents.running, none.agents.stopped, none.periods.map((p) => p.cleared)], [0, 0, [0, 0, 0, 0, 0]]);
 });
 
 test("api-run: the action starts one pass and says so; a second start says a pass runs; a hot Mac says it waits; a read is refused", async () => {
