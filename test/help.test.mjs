@@ -9,6 +9,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { check } from "./_lib/openapi.mjs";
 import { createApi } from "../src/api.mjs";
 import { diskFullAt, EXPLAIN, HELP_CASES } from "../src/help.mjs";
 import { readResults } from "../src/results.mjs";
@@ -106,4 +107,18 @@ test("no text in the app claims more agents or more tokens", () => {
 		const text = readFileSync(here(f), "utf8");
 		assert.doesNotMatch(text, /\b(more|extra|additional)\s+(agents|tokens)\b|\b(agents|tokens)\s+(more|saved|won|gained)\b/i, f);
 	}
+});
+
+test("the window reads /v1/help from the contract, shows each number with its explanation, and its made-up answer keeps the contract", () => {
+	const doc = JSON.parse(readFileSync(here("docs/api/openapi.json"), "utf8"));
+	assert.ok(doc.paths["/v1/help"].get);
+	const swift = readFileSync(here("mac/Sources/SwarmJanitorCore/Help.swift"), "utf8");
+	assert.ok(swift.includes('"/v1/help"'));
+	const made = JSON.parse(/Data\("""\n([\s\S]*?)\n\s*"""\.utf8\)/.exec(swift)[1]);
+	assert.deepEqual(check(doc.components.schemas.Help, made, doc), []);
+	const view = readFileSync(here("mac/Sources/App/Window.swift"), "utf8");
+	assert.match(view, /HelpSection\(help: model\.snapshot\?\.help/);
+	assert.match(view, /DisclosureGroup/);
+	assert.match(swift, /Disk would have been full/);
+	assert.match(swift, /\.hot\?\.seconds/);
 });

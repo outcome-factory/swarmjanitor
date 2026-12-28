@@ -437,6 +437,12 @@ The engine log is cut at 5 MB and holds about seven hours, so a window cannot re
 
 At the end of each hour the kept totals of that hour are added up again from the log and compared. One line `{ "at", "check": "history-hour", "case": "<hour in UTC>", "ok" }` goes to `results.jsonl` (the writer in `src/results.mjs`). The first run writes a line for each full hour the log holds, including hours with no act; the hour the log starts in is partial and gets no line. `history.jsonl` is separate: it holds only how many items each rule looked at.
 
+### How much it helped
+
+`GET /v1/help` and the "How much it helped" panel of the window give the numbers an owner can repeat, each opening the words that say how it is worked out (`src/help.mjs`, read from the engine log like `report --since`): space won and per day; when the disk would have been full without it (the free space at each reading less all that was cleared since the start of the period; it assumes the leftovers would have stayed, and the line is followed to zero when it has not reached it, marked "about"); memory won; how long the Mac was hot (memory and CPU spells joined); and the share each company and source made of the space won. A number the log does not hold shows as not measured, never 0. The panel makes no claim about agents or tokens: the logs cannot show them, because the number of agents changes for many other reasons, and that needs a trial with Swarm Janitor on and off.
+
+`node scripts/help-check.mjs` works the same five numbers out again from the raw log with sums of its own, compares them with what the panel gets, and adds one line for each to `results.jsonl` (append only, through `src/results.mjs`): `{ "at", "check": "help", "case": "space|disk-full-date|memory|hot-time|maker-share", "ok" }`. A number that is empty is false.
+
 ## The scorecard in the app
 
 The menu bar window of the Mac app has a Scorecard section. A picker sets the period (last 6 hours, day, week or month). Rows show what was right, wrong and missed, the disk, memory and CPU freed, the engine's own memory and CPU, and the times it stepped in. A graph below them draws each hot spell, memory and CPU apart. A number the engine does not record yet reads "Not measured yet", and with the engine off the section says so. The app reads it from `/v1/scorecard`.
