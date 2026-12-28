@@ -3,8 +3,8 @@
 //! hand steps (an app of the owner's that quit) and what the spell's passes tried.
 //!
 //! A spell open when the engine stops is not over: `carry_json` gives the text Node keeps in `spell.json`, and
-//! `carry_in` takes it back at the next start. The preview writes and removes no file (`tests/no_harm.rs`), so the
-//! caller that stores the text is a later step; the carry logic itself is the same as Node's, including the cut line.
+//! `carry_in` takes it back at the next start. `run.rs` drives this machine and `spellfile.rs` stores the text; the
+//! carry logic is the same as Node's, including the cut line. A carried spell not yet read is kept as it was.
 
 use crate::json::{parse, Json};
 use crate::log::{iso, Obj};
@@ -315,7 +315,12 @@ impl MemorySpells {
     /// The text of an open spell for the next engine (`spell.json` of Node), or `None` when no spell is open.
     /// It was hot up to `now`.
     pub fn carry_json(&self, now: i64) -> Option<String> {
-        let c = self.cur.as_ref()?;
+        // A spell carried in and not yet read is kept as it was; an open one was hot up to `now`.
+        let (c, last_hot) = match (&self.cur, &self.carried) {
+            (Some(c), _) => (c, now),
+            (None, Some(c)) => (c, c.last_hot),
+            (None, None) => return None,
+        };
         let t = &c.tried;
         let mut kept = Obj::new();
         for (k, n) in &t.kept {
@@ -338,7 +343,7 @@ impl MemorySpells {
                 .opt_num("freedMb", Some(c.freed_mb))
                 .strs("handSteps", &c.hand_steps)
                 .raw("tried", &tried)
-                .int("lastHot", now)
+                .int("lastHot", last_hot)
                 .build(),
         )
     }
@@ -523,5 +528,16 @@ mod tests {
         let mut e = MemorySpells::new("/h");
         e.carry_in("{\"start\":1}");
         assert_eq!(e.update(5, Some(Pressure::Normal)), None);
+    }
+
+    #[test]
+    fn a_carried_spell_no_reading_reached_is_kept_as_it_was() {
+        let mut s = MemorySpells::new("/h");
+        s.carry_in("{\"start\":5,\"peak\":\"warn\",\"lastHot\":7}");
+        let text = s.carry_json(99_999).unwrap();
+        assert!(
+            text.contains("\"lastHot\":7") && text.contains("\"start\":5"),
+            "{text}"
+        );
     }
 }
