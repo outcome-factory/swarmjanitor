@@ -10,6 +10,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 import { listDir } from "../walk.mjs";
 import { boardOwner } from "../owners/board.mjs";
 
@@ -53,6 +54,7 @@ function boardFolders(boards, ask) {
 
 export default {
 	...ruleFacts("finished-board-runs"),
+	kind: KINDS.leftovers,
 	find(ctx) {
 		const boards = ctx.boards ?? [];
 		if (!boards.length) return [];

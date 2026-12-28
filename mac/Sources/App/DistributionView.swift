@@ -137,7 +137,7 @@ struct DistributionView: View {
             ForEach(Array(Distribution.biggest(model.cleared, model.measure).enumerated()), id: \.offset) { _, b in
                 VStack(alignment: .leading) {
                     Text("\(b.line.what ?? Distribution.unknown): \(model.format(Distribution.value(b.line, model.measure)))")
-                    Text("\(b.when.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? Distribution.unknown) — \(b.line.reason ?? "no reason given")").font(.caption).foregroundStyle(.secondary)
+                    Text("\(b.when.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? Distribution.unknown) — \(b.line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
         }
@@ -146,7 +146,7 @@ struct DistributionView: View {
     private var reasons: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(model.left.prefix(20).enumerated()), id: \.offset) { _, line in
-                Text("\(line.what ?? Distribution.unknown) — \(line.reason ?? "no reason given")").font(.caption).foregroundStyle(.secondary)
+                Text("\(line.what ?? Distribution.unknown) — \(line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
             }
         }
     }

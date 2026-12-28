@@ -87,12 +87,12 @@ struct DashboardView: View {
                 Text("The numbers appear when Swarm Janitor answers.").font(.callout).foregroundStyle(.secondary)
             } else if let snapshot = model.snapshot {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Right now").font(.caption).foregroundStyle(.secondary)
+                    Text("Right now").font(.subheadline).foregroundStyle(.secondary)
                     ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text($0).font(.callout) }
                 }
                 HStack {
                     Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)
-                    if let message = model.runMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
+                    if let message = model.runMessage { Text(message).font(.subheadline).foregroundStyle(.secondary) }
                 }
                 Divider()
                 ForEach(Dashboard.counts(snapshot), id: \.label) { RowView(row: $0) }
