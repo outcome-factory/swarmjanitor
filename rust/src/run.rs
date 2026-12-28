@@ -27,6 +27,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Whether `settings.json` beside the cache file names the Rust engine now. The `--own-cache` flag only vetoes on top.
+fn setting_names_rust(cache_file: Option<&std::path::Path>) -> bool {
+    cache_file
+        .and_then(|f| f.parent())
+        .is_some_and(|d| crate::engineswitch::read_engine(d) == crate::engineswitch::Engine::Rust)
+}
+
 /// The disk walk as a job of the loop. `hot` says memory is hot and `rest` waits one rest; the caller gives both, so a
 /// test runs with no clock and the engine gives the Mac's pressure level.
 pub struct WalkJob<'a> {
@@ -465,7 +472,7 @@ fn walk_once<W: Write>(
     tagged.sort_unstable();
     tagged.dedup_by(|b, a| a.0 == b.0);
     let (cands, rule_tags): (Vec<String>, Vec<u8>) = tagged.into_iter().unzip();
-    let owns = job.owns_cache;
+    let owns = job.owns_cache && setting_names_rust(job.cache_file.as_deref());
     let cache = if owns {
         job.cache_file.as_deref().and_then(read_cache)
     } else {
@@ -724,7 +731,8 @@ fn walk_once<W: Write>(
                 head.push(("keeps".to_string(), keeps.to_json()));
             }
             let cache = crate::cachefile::Cache { head, verdicts };
-            written = write_cache(file, &cache).is_ok();
+            // The setting is read again at the write: a switch to Node during the walk leaves the file to Node.
+            written = setting_names_rust(Some(file)) && write_cache(file, &cache).is_ok();
             None
         }
         Some(file) if any_found => rewrite_keeping_with(
@@ -1913,6 +1921,7 @@ mod tests {
         std::fs::create_dir_all(root.join("r1/.git/worktrees/w1")).unwrap();
         std::fs::create_dir_all(root.join("w1")).unwrap();
         let r = root.to_str().unwrap().to_string();
+        std::fs::write(root.join("settings.json"), "{\"engine\":\"rust\"}").unwrap();
         std::fs::write(
             root.join("r1/.git/worktrees/w1/gitdir"),
             format!("{r}/w1/.git\n"),
