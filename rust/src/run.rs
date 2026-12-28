@@ -417,11 +417,17 @@ fn walk_once<W: Write>(
     job: &mut WalkJob,
     report: &mut Report,
     kept_at: &mut HashMap<String, i64>,
+    choice: &mut Choice,
 ) {
     let cpu0 = crate::cpu_ms();
+    // The walk's rest also runs the choice pass when its clock says so, so a long first walk never holds the facts.
+    let mut rest_c = || {
+        (job.rest)();
+        choice.tick();
+    };
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
-        let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+        let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
         let pass = walker.pass_root(root, &mut pacer, &mut |_| {});
         folders += pass.folders;
         opened += pass.opened;
@@ -604,10 +610,10 @@ fn walk_once<W: Write>(
         }
         for (named, mut chunk) in named_by_line {
             let candidates = named.iter().map(|i| candidate(cands[*i].clone()));
-            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
             let part = slow_pass_with(candidates, &mut chunk, now, &mut pacer, look.as_ref());
             tally.take(
-                (&mut job.judge, &mut *job.hot, &mut *job.rest),
+                (&mut job.judge, &mut *job.hot, &mut rest_c),
                 part,
                 &mut slow,
                 &mut recorded,
@@ -620,7 +626,7 @@ fn walk_once<W: Write>(
         let rest: Vec<usize> = (0..cands.len()).filter(|i| !answered[*i]).collect();
         for slice in rest.chunks(CHUNK) {
             let candidates = slice.iter().map(|i| candidate(cands[*i].clone()));
-            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
             let part = slow_pass_with(
                 candidates,
                 &mut Verdicts::default(),
@@ -629,7 +635,7 @@ fn walk_once<W: Write>(
                 look.as_ref(),
             );
             tally.take(
-                (&mut job.judge, &mut *job.hot, &mut *job.rest),
+                (&mut job.judge, &mut *job.hot, &mut rest_c),
                 part,
                 &mut slow,
                 &mut recorded,
@@ -644,7 +650,7 @@ fn walk_once<W: Write>(
         reused = tally.reused;
         *kept_at = std::mem::take(&mut tally.kept_at);
     } else {
-        let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+        let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
         slow = slow_pass_with(
             (0..cands.len()).map(|i| candidate(cands[i].clone())),
             &mut verdicts,
@@ -657,7 +663,7 @@ fn walk_once<W: Write>(
         if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
             j.begin();
             for path in &slow.asked {
-                let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+                let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
                 pacer.before_folder();
                 judged += 1;
                 let before = owns.then(|| folder_print(path)).flatten();
@@ -892,22 +898,42 @@ pub fn run_jobs<W: Write>(
     )
 }
 
-/// The saved facts of the Node engine's choices, judged again when the clock says so; the verdicts are written down
-/// and nothing is done.
-fn choice_turn<W: Write>(log: &mut Log<W>, dir: Option<&Path>, clock: &mut crate::choice::Clock) {
-    let Some(dir) = dir else { return };
-    if !clock.due(now_ms()) {
-        return;
+/// The saved facts of the Node engine's choices: where they are, their clock and what was judged since the last log
+/// line. The pass runs from the loop and from the walk's rest; the verdicts are written down and nothing is done.
+struct Choice {
+    dir: Option<PathBuf>,
+    clock: crate::choice::Clock,
+    judged: usize,
+    cpu_ms: f64,
+    /// The wall clock in milliseconds; a test gives its own.
+    now: fn() -> i64,
+}
+
+impl Choice {
+    fn tick(&mut self) {
+        let Some(dir) = self.dir.as_deref() else {
+            return;
+        };
+        if !self.clock.due((self.now)()) {
+            return;
+        }
+        let cpu0 = crate::cpu_ms();
+        self.judged += crate::choice::pass(dir);
+        self.cpu_ms += crate::cpu_ms() - cpu0;
     }
-    let cpu0 = crate::cpu_ms();
-    let judged = crate::choice::pass(dir);
-    if judged > 0 {
+}
+
+fn choice_turn<W: Write>(log: &mut Log<W>, choice: &mut Choice) {
+    choice.tick();
+    if choice.judged > 0 {
         log.write(&[
             ("engine", Value::Str("rust")),
             ("event", Value::Str("choices")),
-            ("judged", Value::Int(judged as i64)),
-            ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+            ("judged", Value::Int(choice.judged as i64)),
+            ("cpuMs", Value::Int(choice.cpu_ms as i64)),
         ]);
+        choice.judged = 0;
+        choice.cpu_ms = 0.0;
     }
 }
 
@@ -949,11 +975,16 @@ fn run_inner<W: Write>(
     let mut report = Report::default();
     let mut kept_at: HashMap<String, i64> = HashMap::new();
     let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
-    let choice_dir = report_file.and_then(Path::parent);
-    let mut choice_clock = crate::choice::Clock::default();
+    let mut choice = Choice {
+        dir: report_file.and_then(Path::parent).map(Path::to_path_buf),
+        clock: crate::choice::Clock::default(),
+        judged: 0,
+        cpu_ms: 0.0,
+        now: now_ms,
+    };
     while turns.is_none_or(|n| done < n) {
         // The saved choice facts are judged on their own clock, before the walk, so a long first walk does not hold them.
-        choice_turn(log, choice_dir, &mut choice_clock);
+        choice_turn(log, &mut choice);
         if let Some(w) = watching.as_mut() {
             let t = w.source.now_ms();
             let reading = Reading {
@@ -979,7 +1010,7 @@ fn run_inner<W: Write>(
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j, &mut report, &mut kept_at);
+                walk_once(log, &mut walker, j, &mut report, &mut kept_at, &mut choice);
             } else {
                 events_once(log, &mut walker, j);
             }
@@ -1048,7 +1079,7 @@ fn run_inner<W: Write>(
                 log.write_object(&line);
             }
         }
-        choice_turn(log, choice_dir, &mut choice_clock);
+        choice_turn(log, &mut choice);
         std::thread::sleep(wait);
         done += 1;
         report.turns = done;
@@ -1354,6 +1385,76 @@ mod tests {
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert!(text.contains("\"event\":\"choices\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_walk_that_crosses_the_clock_twice_judges_the_facts_added_during_it() {
+        use std::cell::Cell;
+        thread_local!(static T: Cell<i64> = const { Cell::new(0) });
+        let dir = std::env::temp_dir().join(format!("sj-run-choice2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root/a")).unwrap();
+        std::fs::write(dir.join(crate::choice::FACTS), "").unwrap();
+        let facts = dir.join(crate::choice::FACTS);
+        let (added, calls) = (Cell::new(0), Cell::new(0));
+        let mut hot = || {
+            calls.set(calls.get() + 1);
+            calls.get() % 2 == 1
+        };
+        let mut rest = || {
+            // One minute and a bit passes, and Node saves one more fact.
+            T.with(|t| t.set(t.get() + 61_000));
+            added.set(added.get() + 1);
+            let line = format!(
+                "{{\"id\":\"{:04}\",\"kind\":\"folder\",\"name\":\"b\",\"read\":true,\"owner\":\"over\",\"stop\":0}}\n",
+                added.get()
+            );
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&facts)
+                .unwrap();
+            std::io::Write::write_all(&mut f, line.as_bytes()).unwrap();
+        };
+        let mut level = || None;
+        let mut job = WalkJob {
+            roots: vec![dir.join("root").to_string_lossy().into_owned()],
+            scratch_root: None,
+            top_names: None,
+            every_turns: 1,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            judge: None,
+            transcripts: None,
+            ask: None,
+            look_rules: None,
+        };
+        let mut choice = Choice {
+            dir: Some(dir.clone()),
+            clock: crate::choice::Clock::default(),
+            judged: 0,
+            cpu_ms: 0.0,
+            now: || T.with(Cell::get),
+        };
+        let mut log = Log::new(Vec::new());
+        let mut walker = Walker::new();
+        let mut report = Report::default();
+        walk_once(
+            &mut log,
+            &mut walker,
+            &mut job,
+            &mut report,
+            &mut HashMap::new(),
+            &mut choice,
+        );
+        assert!(added.get() >= 2, "the walk rested {} times", added.get());
+        let out = std::fs::read_to_string(dir.join(crate::choice::OUT)).unwrap();
+        assert_eq!(out.lines().count(), added.get(), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
