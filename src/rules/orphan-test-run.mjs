@@ -6,6 +6,7 @@
 
 import { isScriptHost, roots } from "../shapes.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 // A test by its shape: the --test flag, a test or spec file, a `test` command word, or a test runner's worker file.
 // One name character before `.test.` or `_test.` is enough: a `[^\s/]+` there is tried again at every place of a long
@@ -20,6 +21,7 @@ export function testShaped(command) {
 
 export default {
 	...ruleFacts("orphan-test-run"),
+	kind: KINDS.tests,
 	find({ processes }) {
 		return roots(processes.filter((p) => testShaped(p.command)));
 	},
