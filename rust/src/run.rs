@@ -967,6 +967,8 @@ fn run_inner<W: Write>(
         ("preview", Value::Bool(true)),
     ]);
     let mut done = 0;
+    // Whether a full pass has ended since this start (the first one is marked in `results.jsonl`).
+    let mut passed = false;
     let mut walker = match job
         .as_ref()
         .and_then(|j| j.cache_file.as_deref())
@@ -1018,7 +1020,22 @@ fn run_inner<W: Write>(
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
+                let cpu0 = crate::cpu_ms();
                 walk_once(log, &mut walker, j, &mut report, &mut kept_at, &mut choice);
+                // One line in `results.jsonl` for each full pass, beside the report file.
+                if let Some(dir) = report_file.and_then(Path::parent) {
+                    crate::fullpass::append(
+                        dir,
+                        now_ms(),
+                        &crate::fullpass::Pass {
+                            peak_bytes: crate::report::Reading::take().peak,
+                            cpu_ms: crate::cpu_ms() - cpu0,
+                            first: !passed,
+                            fault: false,
+                        },
+                    );
+                }
+                passed = true;
             } else {
                 events_once(log, &mut walker, j);
             }
@@ -1393,6 +1410,49 @@ mod tests {
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert!(text.contains("\"event\":\"choices\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_full_walk_adds_one_full_pass_line_and_only_the_first_is_marked() {
+        let dir = std::env::temp_dir().join(format!("sj-run-fullpass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root/a")).unwrap();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let job = WalkJob {
+            roots: vec![dir.join("root").to_string_lossy().into_owned()],
+            scratch_root: None,
+            top_names: None,
+            every_turns: 1,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            judge: None,
+            transcripts: None,
+            ask: None,
+            look_rules: None,
+        };
+        let mut log = Log::new(Vec::new());
+        let report = dir.join("rust-report.json");
+        run_jobs(
+            &mut log,
+            Some(2),
+            Duration::ZERO,
+            Some(job),
+            None,
+            None,
+            Some(&report),
+            None,
+        );
+        let text = std::fs::read_to_string(dir.join(crate::fullpass::FILE)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"check\":\"full-pass\",\"engine\":\"rust\""));
+        assert!(lines[0].contains("\"first\":true") && lines[1].contains("\"first\":false"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
