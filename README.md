@@ -137,7 +137,7 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"heavy":false,"tried":{...}}}`, gives the highest level, `heavy` (true when one command of an agent held over 40 percent of the memory in any pass of the spell), the memory of the
   processes ended in it, what its passes tried (`tried`: process lists read, most candidates, acts, folders removed) and, when `freedMb` is 0, `why` no act was possible, and each hand step the engine can see: an app of the owner's that quit during the spell
   (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
-  is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
+  is kept in `~/.swarmjanitor/spell.json` (the Rust engine: `rust-spell.json`) and goes on in the next engine; when that one starts cool, the line ends at
   the stop and says `"cut":"engine stopped"`.
 - **Memory heat ends within 5 minutes:** when a spell starts, the process list is read at once and every 5 seconds, and the
   rebuildable cache folders (rules marked rebuildable) are removed at once, largest first, in a short walk beside it. While a spell lasts, idle tool server copies go even under an open session,

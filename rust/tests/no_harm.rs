@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The one source file that may write, rename and remove: it keeps `spell.json` (docs/rust.md).
+/// The one source file that may write, rename and remove: it keeps `rust-spell.json` (docs/rust.md).
 const SPELL_SOURCE: &str = "spellfile.rs";
 /// The one other file that writes a state file: every file the engine keeps is replaced through it, by a temporary
 /// file and a rename (`src/replace.rs`).
@@ -224,10 +224,10 @@ fn the_spell_file_module_names_one_path_and_no_other_harm() {
         assert!(!text.contains(w), "{SPELL_SOURCE} names {w}");
     }
     // The path is the one constant, joined to the settings folder: no other file name is written anywhere.
-    assert!(text.contains("pub const SPELL_FILE: &str = \"spell.json\";"));
+    assert!(text.contains("pub const SPELL_FILE: &str = \"rust-spell.json\";"));
     assert_eq!(
         text.matches(".json").count(),
-        text.matches("spell.json").count()
+        text.matches("rust-spell.json").count()
     );
     // No other file of the crate may call it but the loop.
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -393,7 +393,7 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
     use swarmjanitor::run::{run_spells, SpellJob};
     let dir = std::env::temp_dir().join(format!("sj-rs-spell-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    // A hot run stops inside the spell: spell.json is kept in the Node engine's shape.
+    // A hot run stops inside the spell: rust-spell.json is kept in the Node engine's shape.
     let mut hot = || Some(4);
     let mut log = Log::new(Vec::new());
     let job = SpellJob {
@@ -401,7 +401,7 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
         level: &mut hot,
     };
     run_spells(&mut log, Some(2), Duration::ZERO, None, Some(job));
-    let kept = fs::read_to_string(dir.join("spell.json")).unwrap();
+    let kept = fs::read_to_string(dir.join("rust-spell.json")).unwrap();
     assert!(
         kept.contains("\"peak\":\"critical\"") && kept.contains("\"lastHot\":"),
         "{kept}"
@@ -419,6 +419,7 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
         text.contains("\"memorySpell\":{") && text.contains("\"cut\":\"engine stopped\""),
         "{text}"
     );
+    assert!(!dir.join("rust-spell.json").exists());
     // The full machine's line: the hand steps and what the spell tried, as the Node engine writes them.
     assert!(
         text.contains("\"handSteps\":[]") && text.contains("\"tried\":{"),
