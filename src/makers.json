@@ -8,6 +8,7 @@
 		"session-scratch": "session scratch",
 		"private-tmp-folders": "session scratch",
 		"temp-entries": "session scratch",
+		"temp-clones": "session scratch",
 		"gone-session-leftover": "session scratch",
 		"claude-vm-images": "work folder",
 		"listed-run-folders": "work folder",
