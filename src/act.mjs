@@ -16,9 +16,10 @@
  * many folder removals as one act, one rm for each 200 folders and their act lines written together.
  */
 
-import { lstatSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
 import { makerOf } from "./makers.mjs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -92,11 +93,33 @@ export function folderPrint(path) {
  * the folder (the verdict's `bytes`), else what `size(path)` lists, asked only for a folder about to go; with neither
  * it is undefined.
  */
-export async function removeFolder(item, judged, { remove = platform.removeTree, size = null } = {}) {
+export async function removeFolder(item, judged, { remove = platform.removeTree, size = null, prune = pruneWorktrees } = {}) {
 	const ready = await mayRemove(item, judged, { size });
 	if (!ready.go) return ready.result;
+	const repo = linkedRepoOf(item.path);
 	await remove(item.path);
+	if (repo) await prune(repo);
 	return ready.result;
+}
+
+/**
+ * The git folder of the repository that a linked worktree at `path` belongs to (its `.git` file names
+ * `<repo>/.git/worktrees/<name>`), or null when `path` is no linked worktree.
+ */
+function linkedRepoOf(path) {
+	try {
+		if (!lstatSync(join(path, ".git")).isFile()) return null;
+		const dir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(join(path, ".git"), "utf8"))?.[1];
+		const parent = dir && dirname(dir);
+		return parent && basename(parent) === "worktrees" ? dirname(parent) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** `git worktree prune` in `gitDir`: drops the list entries whose folder is gone. It deletes no folder; a failure is ignored. */
+function pruneWorktrees(gitDir) {
+	return new Promise((done) => execFile("git", ["-C", gitDir, "worktree", "prune"], { timeout: 30_000 }, () => done()));
 }
 
 /** True when the folder is on another disk than its parent, or either cannot be read: it is not removed then. */
@@ -174,9 +197,10 @@ function holdsCheckout(path, budget = { left: 20000 }) {
  * more just before. One `removeMany` could not delete is deleted alone by `remove`. Gives one result for each, in
  * order: removeFolder's, or `{ error }` when its delete failed.
  */
-async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null, touch = () => {} } = {}) {
+async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null, prune = pruneWorktrees, touch = () => {} } = {}) {
 	const ready = [];
 	const alone = new Set();
+	const pruneAfter = new Set();
 	for (const [i, { item, judged }] of entries.entries()) {
 		ready.push(await mayRemove(item, judged, { size }));
 		touch();
@@ -184,8 +208,10 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 		// for work to be saved in it that the top folder's print does not show.
 		if (ready[i].go && holdsCheckout(item.path)) {
 			alone.add(i);
+			const repo = linkedRepoOf(item.path);
 			try {
 				await remove(item.path);
+				if (repo) pruneAfter.add(repo);
 			} catch (error) {
 				ready[i] = { go: false, error };
 			}
@@ -197,6 +223,8 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 		if (folderPrint(entries[i].item.path) === r.before) going.push(entries[i].item.path);
 		else ready[i] = { go: false, result: { removed: false, ...(existsNow(entries[i].item.path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
 	});
+	// Each linked worktree's repository, read before its folder goes: pruned once, after the batch.
+	const repos = new Map(going.map((p) => [p, linkedRepoOf(p)]));
 	const left = new Set(going.length ? await removeMany(going) : []);
 	touch();
 	const out = [];
@@ -215,8 +243,10 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 				touch();
 			}
 		}
+		if (r.go && repos.get(entries[i].item.path)) pruneAfter.add(repos.get(entries[i].item.path));
 		out.push(r.result);
 	}
+	for (const repo of pruneAfter) await prune(repo);
 	return out;
 }
 
