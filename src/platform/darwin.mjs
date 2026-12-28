@@ -116,7 +116,11 @@ export async function rmTree(path, { execImpl = execFileP } = {}) {
 		await execImpl(RM_BIN, [...RM_FLAGS, "--", path]);
 	} catch (e) {
 		const said = String(e?.stderr ?? "").split("\n")[0];
-		throw Object.assign(new Error(said || String(e?.message ?? e)), { code: CODE_OF.get(said.slice(said.lastIndexOf(": ") + 2).toLowerCase()) ?? e?.code });
+		const code = CODE_OF.get(said.slice(said.lastIndexOf(": ") + 2).toLowerCase()) ?? e?.code;
+		const err = Object.assign(new Error(said || String(e?.message ?? e)), { code });
+		// rm ended with an exit number (or a signal) and words no system error matches: class it `Exited`, not a bare `Error`.
+		if (typeof code !== "string") err.name = "Exited";
+		throw err;
 	}
 }
 
