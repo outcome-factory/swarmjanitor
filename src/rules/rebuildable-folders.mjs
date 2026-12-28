@@ -11,11 +11,13 @@
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { fromLook, rebuildableFolders } from "../rebuildables.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 const idleBranchIsTheOtherRules = (it) => (it.found.idle && it.name === "node_modules" ? "idle: idle-node-modules decides it" : null);
 
 export default {
 	...ruleFacts("rebuildable-folders"),
+	kind: KINDS.caches,
 	find: (ctx, marks) => rebuildableFolders(ctx, marks),
 	checks: [fromLook, ...JUDGE_CHECKS.rebuildable, idleBranchIsTheOtherRules],
 	// The judge's own checks decided what a rebuildable folder needs; nothing is left for idle to ask.

@@ -87,12 +87,12 @@ struct DashboardView: View {
                 Text("The numbers appear when Swarm Janitor answers.").font(.callout).foregroundStyle(.secondary)
             } else if let snapshot = model.snapshot {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Right now").font(.caption).foregroundStyle(.secondary)
+                    Text("Right now").font(.subheadline).foregroundStyle(.secondary)
                     ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text($0).font(.callout) }
                 }
                 HStack {
                     Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)
-                    if let message = model.runMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
+                    if let message = model.runMessage { Text(message).font(.subheadline).foregroundStyle(.secondary) }
                 }
                 Divider()
                 ForEach(Dashboard.counts(snapshot), id: \.label) { RowView(row: $0) }
@@ -112,6 +112,8 @@ struct DashboardView: View {
             Divider()
             ScorecardSection(card: model.snapshot.map(ScorecardView.reading(of:)), period: model.period)
             Divider()
+            HelpSection(help: model.snapshot?.help, period: model.period)
+            Divider()
             Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
         }
@@ -119,6 +121,34 @@ struct DashboardView: View {
         .frame(width: 320, alignment: .leading)
         .accessibilityElement(children: .contain)
         .onAppear { model.refresh(); groups.refresh(); space.refresh() }
+    }
+}
+
+/// How much Swarm Janitor helped: the numbers to repeat, each opening the words that say how it is worked out.
+struct HelpSection: View {
+    let help: Help?
+    let period: Dashboard.Period
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("How much it helped").font(.headline)
+            if let help, let w = HelpView.window(help, for: period) {
+                ForEach(HelpView.rows(w, explain: help.explain)) { row in
+                    DisclosureGroup {
+                        Text(row.how).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(row.label).font(.callout)
+                            Spacer()
+                            Text(row.value).font(.callout).foregroundStyle(row.value == HelpView.notMeasured ? .secondary : .primary).multilineTextAlignment(.trailing)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                }
+            } else {
+                Text("Reading how much it helped…").font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

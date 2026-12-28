@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { fromLook, listed, notPlainFolder, realListed, visited } from "../rebuildables.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 const HASH = /^[0-9a-f]{8,}$/i;
 
@@ -23,6 +24,7 @@ const hasNodeModules = (dir) => {
 
 export default {
 	...ruleFacts("module-caches"),
+	kind: KINDS.caches,
 	async find(ctx, { moduleCacheDirs }) {
 		const dirs = realListed(listed(moduleCacheDirs));
 		if (!dirs.length) return [];

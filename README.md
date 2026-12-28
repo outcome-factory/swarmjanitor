@@ -350,7 +350,8 @@ engine removes something it should not, or stops, set it back to `node`: no buil
 - The switch writes one key of `settings.json` and keeps every other key, the logs, the day in progress and the alert
   hour. A `settings.json` that is not a JSON object is never overwritten.
 - The Rust acts (`rust/src/act.rs`) are the five acts above with the same checks. The Rust engine's loop does not call
-  them yet; until it does, the Rust engine only reads and logs.
+  them yet; until it does, the Rust engine only reads and logs, and `swarmjanitor engine rust` is refused with a reason
+  so that cleaning never stops.
 - A Mac with no Rust and no Node can run the release binary `swarmjanitor-rs`: it links only system libraries, and the
   `mac` job of CI runs it with neither on the path.
 
@@ -436,6 +437,12 @@ CI runs both on macOS, Swift first.
 The engine log is cut at 5 MB and holds about seven hours, so a window cannot read it each time. `src/totals.mjs` keeps a small history beside it: `totals/<day>.json.gz` in `~/.swarmjanitor`, one file for each UTC day. For each hour and each combination of app, company, type, source, agent, session and rule it keeps what the acts did: `count` (acts that took), `bytes` (space won), `mb` (memory won) and `kept` (acts that did not take, the item was kept). It keeps the five largest single items of each hour by space and by memory too. Acts are added as they happen. At the first start the hours the log still holds are filled from it. A year stays a few MB (the test sets 20 MB as the limit), and a read of 30 days (`readTotals`) takes a few tens of milliseconds. Files older than 400 days go.
 
 At the end of each hour the kept totals of that hour are added up again from the log and compared. One line `{ "at", "check": "history-hour", "case": "<hour in UTC>", "ok" }` goes to `results.jsonl` (the writer in `src/results.mjs`). The first run writes a line for each full hour the log holds, including hours with no act; the hour the log starts in is partial and gets no line. `history.jsonl` is separate: it holds only how many items each rule looked at.
+
+### How much it helped
+
+`GET /v1/help` and the "How much it helped" panel of the window give the numbers an owner can repeat, each opening the words that say how it is worked out (`src/help.mjs`, read from the engine log like `report --since`): space won and per day; when the disk would have been full without it (the free space at each reading less all that was cleared since the start of the period; it assumes the leftovers would have stayed, and the line is followed to zero when it has not reached it, marked "about"); memory won; how long the Mac was hot (memory and CPU spells joined); and the share each company and source made of the space won. A number the log does not hold shows as not measured, never 0. The panel makes no claim about agents or tokens: the logs cannot show them, because the number of agents changes for many other reasons, and that needs a trial with Swarm Janitor on and off.
+
+`node scripts/help-check.mjs` works the same five numbers out again from the raw log with sums of its own, compares them with what the panel gets, and adds one line for each to `results.jsonl` (append only, through `src/results.mjs`): `{ "at", "check": "help", "case": "space|disk-full-date|memory|hot-time|maker-share", "ok" }`. A number that is empty is false.
 
 ## The scorecard in the app
 

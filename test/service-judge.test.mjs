@@ -27,11 +27,12 @@ function mac(judge) {
 	const run = async (argv) => {
 		calls.push(argv.join(" "));
 		if (argv[0] === "/bin/ps") return { code: 0, out: argv[4].split(",").map((p) => `${p} 50`).join("\n") };
-		if (argv[1] === "list") return { code: 0, out: `PID\tStatus\tLabel\n101\t0\tcom.apple.Siri.agent\n102\t0\tcom.apple.photoanalysisd\n` };
 		return { code: 0, out: "" };
 	};
+	const list = async () => `PID\tStatus\tLabel\n101\t0\tcom.apple.Siri.agent\n102\t0\tcom.apple.photoanalysisd\n`;
+	const launchctl = (args) => void calls.push(`/bin/launchctl ${args.join(" ")}`);
 	const kill = (pid, sig) => (calls.push(`kill ${sig} ${pid}`), true);
-	return { calls, deps: { uid: 501, run, kill, app: null, judge } };
+	return { calls, deps: { uid: 501, run, list, launchctl, kill, app: null, judge } };
 }
 const LIST = [{ label: "com.apple.Siri.agent", how: "off" }, { label: "com.apple.photoanalysisd", how: "pause" }];
 const signals = (c) => c.filter((x) => x.startsWith("kill ") || x.includes(" disable "));
@@ -52,14 +53,14 @@ test("service judge: a label is in the record before disable runs, and stays whe
 	const dir = mkdtempSync(join(tmpdir(), "svc-rec-"));
 	const m = mac(async () => ({ remove: true }));
 	let seen = null;
-	const run = async (argv) => {
-		if (argv[1] === "disable") {
+	const launchctl = (args) => {
+		if (args[0] === "disable") {
 			seen = JSON.parse(readFileSync(recordFile(dir), "utf8")).off.map((x) => x.label);
-			return { code: 1, out: "" };
+			throw new Error("launchctl disable: refused");
 		}
-		return m.deps.run(argv);
+		m.deps.launchctl(args);
 	};
-	await switchOff(dir, [LIST[0]], { ...m.deps, run });
+	await switchOff(dir, [LIST[0]], { ...m.deps, launchctl });
 	assert.deepEqual(seen, ["com.apple.Siri.agent"]);
 	assert.deepEqual(JSON.parse(readFileSync(recordFile(dir), "utf8")).off.map((x) => x.label), ["com.apple.Siri.agent"]);
 });
