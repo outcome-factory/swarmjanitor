@@ -109,7 +109,7 @@ test("the window shows the API's clearable, backstop and never groups, each item
 test("no text in the app is smaller than 11 pt", () => {
 	for (const [file, text] of front) {
 		if (!file.startsWith("Sources/App/")) continue;
-		assert.ok(!/\.caption2\b/.test(text), `${file} uses caption2`);
+		for (const style of ["caption", "caption2", "footnote"]) assert.ok(!new RegExp(`\\.font\\(\\.${style}\\b`).test(text), `${file} uses the ${style} text style, which is 10 pt`);
 		for (const m of text.matchAll(/\.system\(\s*size:\s*(\d+(?:\.\d+)?)/g)) assert.ok(Number(m[1]) >= 11, `${file} has a font of size ${m[1]}`);
 	}
 });

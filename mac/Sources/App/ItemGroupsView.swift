@@ -28,7 +28,7 @@ struct ItemGroupsView: View {
             ForEach(model.groups, id: \.name) { group in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ItemGroups.heading(group)).font(.subheadline.bold())
-                    ForEach(ItemGroups.lines(group), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                    ForEach(ItemGroups.lines(group), id: \.self) { Text($0).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
                 }
                 .accessibilityElement(children: .combine)
             }
