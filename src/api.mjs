@@ -76,6 +76,7 @@ const PLAIN_KINDS = {
 	"chrome-copies": ["caches", "Caches and downloads that can be built again"],
 	"claude-vm-images": ["caches", "Caches and downloads that can be built again"],
 	"temp-entries": ["temp", "Temporary files"],
+	"temp-clones": ["temp", "Temporary files"],
 	"private-tmp-folders": ["temp", "Temporary files"],
 	"no-rule-folder": ["temp", "Temporary files"],
 	"test-folders": ["tests", "Folders of finished test runs"],

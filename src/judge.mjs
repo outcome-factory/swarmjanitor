@@ -25,7 +25,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
 import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
-import { commitsMissingFromRemote, git } from "./probes.mjs";
+import { commitsMissingFromRemote, git, isHostRemote } from "./probes.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
 import { RELIEF, holdsBytes } from "./relief.mjs";
@@ -452,6 +452,7 @@ async function gitAllows(it) {
 	return now.locked ? "locked" : now.prunable ? "registration only" : null;
 }
 const copyNotInUse = ({ path, look }) => inUse(path, look);
+const cloneNotInUse = copyNotInUse;
 const notDefaultBranch = ({ rec, repo }) => (!rec.detached && repo.protectedBranches.has(rec.branch) ? "default branch" : null);
 
 function isLinked({ path }) {
@@ -1320,6 +1321,78 @@ function ruleChecks(kind) {
 	];
 }
 
+// ── temporary clones ────────────────────────────────────────────────────────
+
+const HOUR_MS = 60 * 60 * 1000;
+/** The default quiet hours of a clone: nothing in it or its git folder changed for this long. */
+export const CLONE_QUIET_HOURS = 3;
+/** A folder of the factory's own: a clone kept there is the factory's, never a spare. */
+const FACTORY_FOLDER = ".outcome-factory";
+const GIT_LOCK = /\.lock$/;
+
+/** A real directory of this user with a `.git` folder of its own: a clone, never a linked worktree (its `.git` is a file). */
+function cloneIsPlain({ path, uid }) {
+	try {
+		const st = lstatSync(path);
+		if (st.isSymbolicLink() || !st.isDirectory()) return "not a plain directory";
+		if (typeof uid === "number" && st.uid !== uid) return "owned by another user";
+		return lstatSync(join(path, ".git")).isDirectory() ? null : "not a git clone";
+	} catch {
+		return "not a git clone";
+	}
+}
+
+/** The clone must sit inside one of the scratch or temp folders the finder named, and never in the factory's own folder. */
+function cloneInPlace({ path, cloneRoots }) {
+	if (path.split(sep).includes(FACTORY_FOLDER)) return "a clone the factory keeps in its own repository folder";
+	return Array.isArray(cloneRoots) && cloneRoots.some((r) => path !== r && within(path, r)) ? null : "it is not inside a scratch or temp folder";
+}
+
+/** Neither the clone's files nor its git folder changed within the quiet hours; the keep lifts when that change is as old. */
+function cloneQuiet(it) {
+	const quiet = (it.quietHours ?? CLONE_QUIET_HOURS) * HOUR_MS;
+	const at = changeAfter(it.path, it.now - quiet);
+	if (at === null) return null;
+	if (Number.isFinite(at)) it.memo.liftsAt = it.memo.liftsAtLow = at + quiet;
+	return "something in it or in its git folder changed within the quiet hours, or that could not be checked";
+}
+cloneQuiet.question = 7;
+
+/**
+ * Why a clone's work is not saved on a host, by plain git read from the clone alone: no changed, untracked or stashed
+ * file, no ignored file that is not a known cache, a remote on a host, every commit of every branch, tag and the
+ * detached HEAD on a branch of such a remote, no linked worktree, no borrowed or lent objects, no half-done operation
+ * and no lock. A remote that is a folder on this disk saves nothing. Null when all hold; a check that fails keeps.
+ */
+async function cloneSaved(it) {
+	const { path } = it;
+	const run = guardedGit(it.execImpl ?? execFileP);
+	const gitDir = join(path, ".git");
+	if (headGone(path)) return NO_HEAD;
+	if (namesNoRemote(gitDir)) return "it has no remote on a host";
+	const keys = (await git(["-C", path, "config", "--list", "--show-scope", "--name-only"], run)).split("\n");
+	if (keys.some((line) => {
+		const [scope, key = ""] = line.split("\t");
+		return (scope === "local" || scope === "worktree") && UNSAFE_KEY.test(key);
+	})) return "git settings that run a command or point elsewhere";
+	const [top, admin, common] = (await git(["-C", path, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], run)).split("\n");
+	if (realpathSync(top) !== realpathSync(path) || realpathSync(admin) !== realpathSync(resolve(path, common))) return UNCHECKED;
+	if (HALF_DONE.some((n) => existsSync(join(gitDir, n)))) return "a git operation is half done";
+	if (readdirSync(gitDir).some((n) => GIT_LOCK.test(n))) return "a git lock is there";
+	if (existsSync(join(gitDir, "objects", "info", "alternates"))) return "it borrows git objects from another clone";
+	if (it.lent) return "another clone borrows its git objects";
+	if (parseWorktreePorcelain(await git(["-C", path, "worktree", "list", "--porcelain"], run)).slice(1).some((t) => !t.prunable)) return "a linked worktree belongs to it";
+	const files = filesThatKeep(await readStatus(path, run));
+	if (files) return files === DIRTY_REASON ? "a changed or untracked file" : "an ignored file that is not a known cache";
+	if (await git(["-C", path, "for-each-ref", "--count=1", "refs/stash"], run)) return "a stashed file";
+	const urls = await git(["-C", path, "config", "--local", "--get-regexp", "^remote\\..*\\.url$"], run).catch(() => "");
+	if (!urls.split("\n").some((l) => isHostRemote(l.slice(l.indexOf(" ") + 1).trim()))) return "it has no remote on a host";
+	if ((await commitsMissingFromRemote(path, run, { revs: ["--all", "HEAD"], anyOnly: true, hostOnly: true })) !== 0) return "a commit on a branch, tag or detached HEAD is on no branch of a host remote, or git could not say";
+	return null;
+}
+
+const cloneGoes = () => ({ remove: "it is a clone whose every commit a host remote's branches hold, nothing in it is unsaved or in use, and it was quiet for the quiet hours" });
+
 // ── which checks each kind needs ────────────────────────────────────────────
 
 /** A service (an Apple launchd job) or a system process the guards would end, pause or restart: it must be named. */
@@ -1354,6 +1427,7 @@ const KINDS = {
 	worktree: [sessionsReadable, isLinked, gitAllows, sessionOver, notDefaultBranch, copyNotInUse, nothingOnlyHere, cachedKeep, unownedIdle, cleanCopy, worktreeGoes],
 	scratch: [plainDir, sessionsReadable, sessionOver, scratchWalk, notInUse, checkoutsSaved, scratchGoes],
 	temp: [notAnAppName, entryAge, looseAndFree, checkoutsSaved, stillLooseAfterGit],
+	clone: [cloneIsPlain, cloneInPlace, cloneQuiet, cloneNotInUse, cloneSaved, cloneGoes],
 	plainCopy: [plainDir, noGitLink, sessionsReadable, sessionOver, copyNotInUse, plainIdle, noNestedOrLinkOut, matchesPushedCommit, plainCopyGoes],
 };
 

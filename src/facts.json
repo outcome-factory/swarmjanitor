@@ -300,6 +300,18 @@
 				"idleDays": 7
 			}
 		},
+		"temp-clones": {
+			"about": "a git clone in the scratch, shared temp or user temp folder whose every commit a host remote's branches hold, quiet for the quiet hours",
+			"subject": "folder",
+			"owner": "none",
+			"judge": "clone",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"quietHours": 3
+			}
+		},
 		"temp-entries": {
 			"about": "an old entry in the user's macOS temp folder that nothing uses and no unpushed git work sits in",
 			"subject": "folder",
