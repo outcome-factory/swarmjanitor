@@ -241,3 +241,35 @@ test("docs: docs/rust.md holds rules, never a dated result", () => {
 	const bad = lines.filter((l) => /^Measured on/.test(l) || (/^#{1,6} /.test(l) && /\(\d{4}-\d{2}-\d{2}\)|\b\d{4}-\d{2}-\d{2}\b/.test(l)));
 	assert.deepEqual(bad, [], "results go on the ticket, not in docs/rust.md");
 });
+
+test("daily: usage_daily carries each listed number once a day, and nothing else", async () => {
+	const { m, advance, events } = rig();
+	m.see({ loop: "fast", reason: "x", processes: 120, ms: 4, command: PRIVATE });
+	m.see({ loop: "fast", reason: "x", processes: 80, ms: 4 });
+	m.see({ loop: "slow", reason: "x", ms: 4 });
+	m.see({ verdict: "hot", was: "cool", memory: "warn", cpuPct: 1 });
+	m.see({ verdict: "cool", was: "hot", memory: "normal", cpuPct: 1 });
+	m.see({ act: { done: true, maker: "x" } });
+	advance(24 * 60 * 60_000);
+	m.tick();
+	advance(60_000);
+	m.tick();
+	await m.sent();
+	const daily = events().filter((e) => e.event === "usage_daily");
+	assert.equal(daily.length, 1);
+	assertAllowed(daily[0]);
+	assert.deepEqual(Object.keys(daily[0].properties).sort(), [...Object.keys(EVENTS.usage_daily), ...Object.keys(COMMON)].sort(), "a number is missing or unlisted");
+	assert.deepEqual({ ...daily[0].properties }, { ...COMMON, version: "0.0.0", new_install: true, days: 1, runs: 3, hot_spells_ended: 1, agents_run: 1, fleet_size_max: 120 });
+	assert.deepEqual(clean("usage_daily", { runs: 1, path: PRIVATE, new_install: "yes" }), { runs: 1 });
+});
+
+test("daily: off sends no usage_daily", async () => {
+	let called = 0;
+	let t = 0;
+	const m = createMetrics({ dir: mkdtempSync(join(tmpdir(), "doff-")), version: "0.0.0", fetchImpl: async () => called++, now: () => t });
+	m.see({ loop: "fast", ms: 1, processes: 3 });
+	t += 48 * 60 * 60_000;
+	m.tick();
+	await m.flush();
+	assert.equal(called, 0);
+});
