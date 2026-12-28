@@ -542,6 +542,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// memory, a lost look, the watch (hung) or a pause is not whole, so the proof never counts it. It is written once.
 			const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
 			let peakMb = rssMb();
+			const cpu0 = process.cpuUsage();
 			const peakTimer = setInterval(() => (peakMb = Math.max(peakMb, rssMb())), 1000);
 			peakTimer.unref();
 			let cutBy = null;
@@ -549,9 +550,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				clearInterval(peakTimer);
 				if (openPass !== finish) return;
 				openPass = null;
+				const used = process.cpuUsage(cpu0);
 				const afterUpdate = cache.data.passCommit !== commit;
 				cache.data.passCommit = commit;
-				appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate, whole: rest === null, rest });
+				appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), cpuMs: Math.round((used.user + used.system) / 1000), afterUpdate, whole: rest === null, rest });
 			};
 			openPass = finish;
 			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass: (sofar) => ((cutBy = sofar.rest === "memory hot" ? "memory hot" : null), onPass(sofar)), paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
