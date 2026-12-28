@@ -1,6 +1,6 @@
 //! The one way the engine replaces a state file: write a new file beside it, then rename it over the old one, so a
 //! reader sees the old file or the whole new one and never half a file. Every state file the engine keeps goes through
-//! `replace`; no other code names a temporary file or a rename over one. The temporary file is removed whenever the
+//! `replace`; no other code names a temporary file or a rename. `roll` moves a log that grew too big to its old name. The temporary file is removed whenever the
 //! write or the rename fails, and the old file is then as it was.
 
 use std::fs::{self, File, OpenOptions};
@@ -54,6 +54,12 @@ fn replace_with_mode<T>(
     done
 }
 
+/// Moves the log `path` to `old`, replacing any file there, so the next append starts a new log. A failed move leaves
+/// the log where it was.
+pub fn roll(path: &Path, old: &Path) {
+    let _ = fs::rename(path, old);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +104,18 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(fs::read_to_string(&f).unwrap(), "old");
         assert_eq!(names(&d), ["state.json"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_rolled_log_takes_the_old_name_and_drops_the_older_one() {
+        let d = scratch("roll");
+        let (log, old) = (d.join("a.jsonl"), d.join("a.old"));
+        fs::write(&log, "new").unwrap();
+        fs::write(&old, "older").unwrap();
+        roll(&log, &old);
+        assert_eq!(fs::read_to_string(&old).unwrap(), "new");
+        assert_eq!(names(&d), ["a.old"]);
         fs::remove_dir_all(&d).unwrap();
     }
 
