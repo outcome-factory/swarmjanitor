@@ -21,6 +21,7 @@ pub mod canary;
 pub mod choice;
 pub mod cli;
 pub mod clifiles;
+pub mod clones;
 pub mod consts;
 pub mod copyrules;
 pub mod deadruns;

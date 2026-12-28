@@ -198,6 +198,8 @@ The first line of the cache file is megabytes of the Node engine's own records o
 
 `copyrules.rs` ports the own checks of the `session-scratch` rule (the `scratch` kind of `src/judge.mjs`): plain folder, readable session records, owner asked with the folder name as session id, one walk (a finished session lets it go at once, any other must be unchanged since the idle backstop), nothing uses it, file flags. A git checkout or bare repository inside the folder keeps it: its unsaved-work check is not ported to this rule. The `worktrees` and `plain-copies` kinds are ported in `foldrules.rs` and `plaincopy.rs`; the plain-copy judge starts git only through `gitcli.rs` (see above). A `Remove` is still only an answer; the preview never acts.
 
+`clones.rs` ports the `temp-clones` rule: it finds each git clone (a folder with a `.git` folder) inside the scratch root, `/private/tmp` and the user's temp folder, at any depth up to 6 and 20000 folders per root, and never looks inside a clone. The judge applies the checks in the Node order (plain folder, place, quiet for 3 hours, in use, then the saved-work checks). The saved-work checks start git only through `gitcli.rs` (`clone_keep`), with the same keep reasons as `src/judge.mjs`; a git that cannot answer keeps the clone. `tests/clone_cases.rs` runs the shared cases of `test/cases/folders-clones.json` against real clones.
+
 ### Files the Rust engine may write
 
 - Only its own lock and state files (`rust-spell.json`, `cache.json`, the transcript history list, `walk-big.list`), each written by one source file that `rust/tests/no_harm.rs` allows:

@@ -522,7 +522,7 @@ const PLANTED_PROCESS: [&str; 14] = [
     "idle-tool-servers",
     "runaway-agent-command",
 ];
-const PLANTED_FOLDER: [&str; 17] = [
+const PLANTED_FOLDER: [&str; 18] = [
     "dev-caches",
     "idle-node-modules",
     "rebuildable-folders",
@@ -540,6 +540,7 @@ const PLANTED_FOLDER: [&str; 17] = [
     "test-folders",
     "closed-ticket-folders",
     "playwright-browsers",
+    "temp-clones",
 ];
 /// Ported rules with no pair yet. The list only shrinks: a name that has a pair is refused here.
 const NOT_YET_PLANTED: [&str; 0] = [];
