@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -270,43 +271,58 @@ fn unhex(s: &str) -> Option<[u8; 20]> {
     Some(out)
 }
 
-fn be32(b: &[u8]) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?))
+/// A pack's version 2 index, read in small pieces from its file: a repository's index is megabytes (24 bytes an object),
+/// and a loop turn that holds one whole raises its peak by that much for the sake of one lookup.
+struct Idx {
+    file: File,
 }
 
-/// One object of a pack file, found by its id in the pack's index.
-fn pack_offset(idx: &[u8], sha: &[u8; 20]) -> Option<u64> {
-    if idx.get(..8)? != [0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 2] {
-        return None;
+impl Idx {
+    fn open(path: &Path) -> Option<Idx> {
+        let file = File::open(path).ok()?;
+        let mut head = [0u8; 8];
+        file.read_exact_at(&mut head, 0).ok()?;
+        (head == [0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 2]).then_some(Idx { file })
     }
-    let fan = |i: usize| be32(idx.get(8 + 4 * i..)?).map(|v| v as usize);
-    let n = fan(255)?;
-    let lo0 = if sha[0] == 0 {
-        0
-    } else {
-        fan(sha[0] as usize - 1)?
-    };
-    let (mut lo, mut hi) = (lo0, fan(sha[0] as usize)?);
-    let names = 8 + 1024;
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let got = idx.get(names + 20 * mid..names + 20 * mid + 20)?;
-        match got.cmp(&sha[..]) {
-            std::cmp::Ordering::Equal => {
-                let offs = names + 24 * n;
-                let o = be32(idx.get(offs + 4 * mid..)?)?;
-                if o & 0x8000_0000 == 0 {
-                    return Some(u64::from(o));
+
+    fn be32_at(&self, at: u64) -> Option<u32> {
+        let mut b = [0u8; 4];
+        self.file.read_exact_at(&mut b, at).ok()?;
+        Some(u32::from_be_bytes(b))
+    }
+
+    /// The place of the object `sha` in its pack.
+    fn offset(&self, sha: &[u8; 20]) -> Option<u64> {
+        let fan = |i: u64| self.be32_at(8 + 4 * i).map(u64::from);
+        let n = fan(255)?;
+        let lo0 = if sha[0] == 0 {
+            0
+        } else {
+            fan(u64::from(sha[0]) - 1)?
+        };
+        let (mut lo, mut hi) = (lo0, fan(u64::from(sha[0]))?);
+        let names = 8 + 1024;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let mut got = [0u8; 20];
+            self.file.read_exact_at(&mut got, names + 20 * mid).ok()?;
+            match got.cmp(sha) {
+                std::cmp::Ordering::Equal => {
+                    let offs = names + 24 * n;
+                    let o = self.be32_at(offs + 4 * mid)?;
+                    if o & 0x8000_0000 == 0 {
+                        return Some(u64::from(o));
+                    }
+                    let big = offs + 4 * n + 8 * u64::from(o & 0x7fff_ffff);
+                    let hi32 = u64::from(self.be32_at(big)?);
+                    return Some(hi32 << 32 | u64::from(self.be32_at(big + 4)?));
                 }
-                let big = offs + 4 * n + 8 * (o & 0x7fff_ffff) as usize;
-                let hi32 = u64::from(be32(idx.get(big..)?)?);
-                return Some(hi32 << 32 | u64::from(be32(idx.get(big + 4..)?)?));
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
             }
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
         }
+        None
     }
-    None
 }
 
 fn delta_apply(base: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
@@ -367,7 +383,7 @@ fn delta_apply(base: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The kind and the bytes of the object at `off` of a pack file.
-fn pack_object(pack: &Path, idxs: &[Vec<u8>], off: u64, depth: u32) -> Option<(u8, Vec<u8>)> {
+fn pack_object(pack: &Path, idxs: &[Idx], off: u64, depth: u32) -> Option<(u8, Vec<u8>)> {
     if depth > MAX_DEPTH {
         return None;
     }
@@ -410,15 +426,10 @@ fn pack_object(pack: &Path, idxs: &[Vec<u8>], off: u64, depth: u32) -> Option<(u
 }
 
 /// An object of the same pack by its id (a reference delta's base).
-fn object_in_pack(
-    pack: &Path,
-    idxs: &[Vec<u8>],
-    sha: &[u8; 20],
-    depth: u32,
-) -> Option<(u8, Vec<u8>)> {
+fn object_in_pack(pack: &Path, idxs: &[Idx], sha: &[u8; 20], depth: u32) -> Option<(u8, Vec<u8>)> {
     // The pack being read is the first index's pack in the common case; every index is tried.
     for idx in idxs {
-        if let Some(o) = pack_offset(idx, sha) {
+        if let Some(o) = idx.offset(sha) {
             return pack_object(pack, idxs, o, depth);
         }
     }
@@ -447,8 +458,10 @@ fn read_object(git: &Path, sha: &[u8; 20]) -> Option<(u8, Vec<u8>)> {
         if path.extension().and_then(|e| e.to_str()) != Some("idx") {
             continue;
         }
-        let Ok(idx) = fs::read(&path) else { continue };
-        if let Some(off) = pack_offset(&idx, sha) {
+        let Some(idx) = Idx::open(&path) else {
+            continue;
+        };
+        if let Some(off) = idx.offset(sha) {
             return pack_object(&path.with_extension("pack"), &[idx], off, 0);
         }
     }
