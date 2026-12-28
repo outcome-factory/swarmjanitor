@@ -292,19 +292,7 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 	const { act, rule, why } = entry;
 	let record;
 	if (act === "remove") {
-		// A folder of cloned files lists each clone in full, while the disk gets back only the blocks nothing else shares:
-		// its figure is the rise in free disk, never more than the listed size.
-		const cloned = isCloneFolder(entry.item.path) || holdsSharedFiles(entry.item.path);
-		const before = cloned ? readFree(freeBytes) : null;
-		const r = await removeFolder(entry.item, entry.judged, { ...opts, size });
-		if (cloned && r.removed && before !== null && Number.isFinite(r.bytes)) {
-			if (settleMs > 0) await new Promise((res) => setTimeout(res, settleMs));
-			const after = readFree(freeBytes);
-			if (after !== null) {
-				r.listedBytes = r.bytes;
-				r.bytes = Math.max(0, Math.min(r.bytes, after - before));
-			}
-		}
+		const [r] = await freedBytes([entry], () => removeFolder(entry.item, entry.judged, { ...opts, size }).then((x) => [x]), { freeBytes, settleMs });
 		record = folderRecord(entry, r);
 	}
 	else if (act === "end") {
@@ -322,6 +310,30 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 	return record;
 }
 
+/**
+ * Runs `run()` (the removals of `entries`, one result for each, in order) and corrects the bytes of each removed folder of
+ * cloned or hard-linked files: it lists each file in full, while the disk gets back only the blocks nothing else shares,
+ * so its figure is what is left of the rise in free disk after the other folders' own bytes, never more than the listed
+ * size (kept as `listedBytes`). The one place for both the single act (logAct) and the batch (one.many).
+ */
+async function freedBytes(entries, run, { freeBytes, settleMs }) {
+	const shared = entries.map((e) => isCloneFolder(e.item.path) || holdsSharedFiles(e.item.path));
+	const before = shared.includes(true) ? readFree(freeBytes) : null;
+	const results = await run();
+	if (before === null) return results;
+	if (settleMs > 0) await new Promise((res) => setTimeout(res, settleMs));
+	const after = readFree(freeBytes);
+	if (after === null) return results;
+	const counted = (r) => !r.error && r.removed && Number.isFinite(r.bytes);
+	let left = Math.max(0, after - before - results.reduce((n, r, i) => n + (counted(r) && !shared[i] ? r.bytes : 0), 0));
+	results.forEach((r, i) => {
+		if (!shared[i] || !counted(r)) return;
+		r.listedBytes = r.bytes;
+		r.bytes = Math.min(r.bytes, left);
+		left -= r.bytes;
+	});
+	return results;
+}
 /** Chrome's code-signing copies (and anything else named like them) are cloned files: they share blocks with their original. */
 const isCloneFolder = (path) => String(path).split("/").some((n) => n.endsWith(".code_sign_clone"));
 /** A folder holds files something else may still hold: a file with a link count above 1 (hard links), within the first 2000 entries. */
@@ -398,7 +410,7 @@ export function realAct({ report, engineDir, ...deps }) {
 		return queue.run(() => gated(async () => {
 			// A test's own `remove` with no `removeMany` deletes each folder alone: nothing real is deleted by the batch.
 			const removeMany = deps.removeMany ?? (deps.remove ? async (paths) => paths : platform.removeTrees);
-			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany, touch: () => engineDir && touchLease(engineDir) });
+			const results = await freedBytes(entries, () => removeFolders(entries, { size: platform.duBytes, ...deps, removeMany, touch: () => engineDir && touchLease(engineDir) }), { freeBytes: deps.freeBytes ?? (() => platform.diskSpace().freeBytes), settleMs: deps.settleMs ?? 1000 });
 			const records = [];
 			const out = results.map((r, i) => {
 				if (r.error) return r;
