@@ -6,8 +6,9 @@
  * a line that is not JSON is skipped.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { writeText } from "./state-file.mjs";
 
 export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1` } = {}) {
 	const lines = (path) => {
@@ -51,9 +52,7 @@ export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1
 				const all = lines(file);
 				const keep = all.filter((l) => parse(l).some((r) => Date.parse(r?.at) >= now - keepMs));
 				if (keep.length === all.length) return keep.length;
-				const tmp = `${file}.${process.pid}.tmp`;
-				writeFileSync(tmp, keep.length ? `${keep.join("\n")}\n` : "");
-				renameSync(tmp, file);
+				writeText(file, keep.length ? `${keep.join("\n")}\n` : "");
 				return keep.length;
 			} catch {
 				return 0;
