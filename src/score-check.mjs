@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApi } from "./api.mjs";
+import { label } from "./names.mjs";
 import { appendResult, readResults } from "./results.mjs";
 
 const MIN = 60_000;
@@ -46,23 +47,25 @@ function numbersFromLog(lines, status, from, to) {
 	const key = (a) => (a.subject === "process" ? `p:${procName(a)}` : `f:${a.target}`);
 	// A thing came back when the same folder or the same rule and program is cleared again within a day.
 	const all = doneActs(lines).filter(cleared).sort((a, b) => at(a) - at(b));
-	const comesBack = (l) => all.some((o) => o !== l && key(o.act) === key(l.act) && at(o) > at(l) && at(o) - at(l) <= DAY);
-	const respawn = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string");
+	const rank = new Map(all.map((l, i) => [l, i]));
+	const comesBack = (l) => all.some((o) => rank.get(o) > rank.get(l) && key(o.act) === key(l.act) && at(o) - at(l) <= DAY);
+	// The engine names the respawned command in full; the ended program's target holds its short name.
+	const respawn = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), at: at(l) }));
 	const respawned = (l) => {
 		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
-		return respawn.some((r) => r.name === name && at(r) >= at(l) && at(r) - at(l) <= 10 * MIN);
+		return respawn.some((r) => r.name === name && r.at >= at(l) && r.at - at(l) <= 10 * MIN);
 	};
 	const mine = doneActs(inside);
 	const removes = mine.filter((l) => l.act.act === "remove");
 	const ends = new Map();
-	for (const l of mine.filter((x) => x.act.act === "end")) if (!ends.has(l.act.target)) ends.set(l.act.target, l);
+	// One program ended more than once is one program, judged by its last end in the window.
+	for (const l of mine.filter((x) => x.act.act === "end")) ends.set(l.act.target, l);
 	const stayed = (l) => !comesBack(l) && !(l.act.act === "end" && respawned(l));
 	const right = [...removes, ...ends.values()].filter(stayed);
 	const spells = lines.flatMap((l) => [l.memorySpell, l.cpuSpell].filter(Boolean)).filter((s) => Date.parse(s.start) < to && Date.parse(s.end) >= from);
 	const self = inside.map((l) => l.self).filter(Boolean);
 	const peaks = self.map((s) => s.peakMb ?? s.rssMb).filter(Number.isFinite);
 	const cpus = self.map((s) => s.cpuPct).filter(Number.isFinite);
-	const hasCpu = lines.some((l) => l.act?.act === "end" && Number.isFinite(l.act.freedCpuPct));
 	const rows = status?.rows ?? [];
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
 	const left = rows.flatMap((r) => ["kept", "never", "backstop"].map((s) => [r.bytes?.[s], r.sized?.[s]]));
@@ -76,7 +79,7 @@ function numbersFromLog(lines, status, from, to) {
 		"processor-used": cpus.length ? round(sum(cpus) / cpus.length, 2) : null,
 		"memory-cleared": sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedMb)),
 		"programs-stopped": ends.size,
-		"processor-recovered": hasCpu ? round(sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedCpuPct)), 1) : null,
+		"processor-recovered": round(sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedCpuPct)), 1),
 		"hot-times": spells.length,
 	};
 }
