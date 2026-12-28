@@ -85,3 +85,12 @@ test("heavy trial: one trial costs the engine little CPU and reads the process t
 	// Three trials in well under a second of CPU: at one trial in 10 minutes that is far below 0.1 percent of one core.
 	assert.ok((user + system) / 1000 < 1000, `three trials used ${(user + system) / 1000} ms of CPU`);
 });
+
+test("heavy trial: a failing verdict notifies once for each new failure", async () => {
+	const lines = [{ ended: true, keptAlive: false }, { ended: true, keptAlive: false }, { ended: true, keptAlive: true }, { error: "x" }];
+	const sent = [];
+	const trial = createHeavyTrial({ view: view(), notify: (n) => sent.push(n), trial: async () => lines.shift() });
+	for (let i = 0; i < 4; i++) await trial.run();
+	assert.equal(sent.length, 2, "once for the first failure, none while it repeats, once for the next");
+	assert.match(sent[0].body, /must be kept/);
+});
