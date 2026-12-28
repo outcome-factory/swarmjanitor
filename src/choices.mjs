@@ -15,10 +15,9 @@
  * three groups hold real items only. A planted program is judged by the real judge on a made-up look.
  * `fault` is true when Rust would clear a folder or stop a program that Node kept. The compare reads files only: no walk.
  */
-import { appendFileSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { moveFile } from "./atomic.mjs";
 import { judge } from "./judge.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { appendResults, readResults } from "./results.mjs";
 
 export const FACTS = "choice-facts.jsonl";
@@ -62,6 +61,7 @@ export function factOf(it, v) {
  */
 export function createFactsLog(dir, { now = Date.now, rollBytes = ROLL_BYTES, sample = KEPT_SAMPLE } = {}) {
 	const file = join(dir, FACTS);
+	const log = jsonlLog(file, { rollBytes, oldFile: join(dir, FACTS_OLD) });
 	let seq = 0;
 	let kept = 0;
 	return {
@@ -70,29 +70,13 @@ export function createFactsLog(dir, { now = Date.now, rollBytes = ROLL_BYTES, sa
 			const fact = factOf(it, v);
 			if (!fact) return;
 			if (fact.node === "keep" && it.planted !== true && kept++ % sample !== 0) return;
-			try {
-				if (statSync(file).size >= rollBytes) moveFile(file, join(dir, FACTS_OLD));
-			} catch {}
 			const t = now();
-			appendFileSync(file, `${JSON.stringify({ id: `${String(t).padStart(13, "0")}-${String(seq++ % 10_000).padStart(4, "0")}`, at: new Date(t).toISOString(), ...fact })}\n`);
+			log.append({ id: `${String(t).padStart(13, "0")}-${String(seq++ % 10_000).padStart(4, "0")}`, at: new Date(t).toISOString(), ...fact });
 		},
 	};
 }
 
-const lines = (dir, names) =>
-	names.flatMap((n) => {
-		try {
-			return readFileSync(join(dir, n), "utf8").split("\n").flatMap((l) => {
-				try {
-					return [JSON.parse(l)];
-				} catch {
-					return [];
-				}
-			});
-		} catch {
-			return [];
-		}
-	});
+const lines = (dir, [old, current]) => jsonlLog(join(dir, current), { oldFile: join(dir, old) }).read();
 
 /** The group of a fact. */
 const groupOf = (f) => `${f.kind}-${f.node === "keep" ? "kept" : f.kind === "folder" ? "removed" : "stopped"}`;
