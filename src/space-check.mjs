@@ -18,12 +18,12 @@ import { readFileSync } from "node:fs";
 import { appendResults } from "./results.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
-export const SPACE_CASES = ["agent", "session", "kind"];
-export const AGREE_PCT = 5;
-export const UNKNOWN_MAX_PCT = 10;
+const SPACE_CASES = ["agent", "session", "kind"];
+const AGREE_PCT = 5;
+const UNKNOWN_MAX_PCT = 10;
 
 /** The bytes under `path` as `du` reports them (allocated blocks); null when it cannot be read. */
-export function duBytes(path) {
+function duBytes(path) {
 	try {
 		const kb = Number.parseInt(execFileSync("/usr/bin/du", ["-sk", path], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }), 10);
 		return Number.isFinite(kb) ? kb * 1024 : null;
