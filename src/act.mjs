@@ -151,6 +151,24 @@ async function mayRemove(item, judged, { size = null } = {}) {
 }
 
 /**
+ * True when a `.git` (a folder, or the file of a linked worktree) is in `path` or anywhere under it, links not followed;
+ * true too when more than 20000 entries are read without an answer, as the folder is then not known to hold none.
+ */
+function holdsCheckout(path, budget = { left: 20000 }) {
+	let found = false;
+	// the entries of one folder; the walk (walk.mjs) goes into the folders, so no walk is written here
+	const scan = (dir) => {
+		for (const e of listDir(dir, { types: true })) {
+			if (e.name === ".git" || budget.left-- <= 0) return true;
+		}
+		return false;
+	};
+	found = scan(path);
+	if (!found) walkDirs(path, { maxDepth: Infinity, skip: () => found, visit: (dir) => void (found = found || scan(dir)) });
+	return found;
+}
+
+/**
  * removeFolder for many folders at once (`[{ item, judged }]`): each is checked as removeFolder checks it, and those
  * that may go are deleted together by `removeMany` (one rm for each 200, src/platform/darwin.mjs), each read once
  * more just before. One `removeMany` could not delete is deleted alone by `remove`. Gives one result for each, in
@@ -158,17 +176,34 @@ async function mayRemove(item, judged, { size = null } = {}) {
  */
 async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null } = {}) {
 	const ready = [];
-	for (const { item, judged } of entries) ready.push(await mayRemove(item, judged, { size }));
+	const alone = new Set();
+	for (const [i, { item, judged }] of entries.entries()) {
+		ready.push(await mayRemove(item, judged, { size }));
+		// A folder with a checkout inside goes right after its own check: a later check of the batch could take long enough
+		// for work to be saved in it that the top folder's print does not show.
+		if (ready[i].go && holdsCheckout(item.path)) {
+			alone.add(i);
+			try {
+				await remove(item.path);
+			} catch (error) {
+				ready[i] = { go: false, error };
+			}
+		}
+	}
 	const going = [];
 	ready.forEach((r, i) => {
-		if (!r.go) return;
+		if (!r.go || alone.has(i)) return;
 		if (folderPrint(entries[i].item.path) === r.before) going.push(entries[i].item.path);
 		else ready[i] = { go: false, result: { removed: false, ...(existsNow(entries[i].item.path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
 	});
 	const left = new Set(going.length ? await removeMany(going) : []);
 	const out = [];
 	for (const [i, r] of ready.entries()) {
-		if (r.go && left.has(entries[i].item.path)) {
+		if (r.error) {
+			out.push({ error: r.error });
+			continue;
+		}
+		if (r.go && !alone.has(i) && left.has(entries[i].item.path)) {
 			try {
 				await remove(entries[i].item.path);
 			} catch (error) {
