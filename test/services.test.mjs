@@ -22,11 +22,15 @@ function fakeMac(running = { "com.apple.Siri.agent": 101, "com.apple.photoanalys
 	const run = async (argv) => {
 		calls.push(argv.join(" "));
 		if (argv[0] === "/bin/ps") return { code: 0, out: argv[4].split(",").map((p) => `  ${p}  ${cpu.get(Number(p)) ?? 50.0}`).join("\n") };
-		if (argv[1] === "list") return { code: 0, out: `PID\tStatus\tLabel\n${[...pids].map(([l, p]) => `${p}\t0\t${l}`).join("\n")}\n-\t0\tcom.apple.gamed\n` };
 		return { code: 0, out: "" };
 	};
+	const list = async () => {
+		calls.push("/bin/launchctl list");
+		return `PID\tStatus\tLabel\n${[...pids].map(([l, p]) => `${p}\t0\t${l}`).join("\n")}\n-\t0\tcom.apple.gamed\n`;
+	};
+	const launchctl = (args) => void calls.push(`/bin/launchctl ${args.join(" ")}`);
 	const kill = (pid, sig) => (calls.push(`kill ${sig} ${pid}`), true);
-	return { pids, cpu, calls, deps: { uid: UID, run, kill, app: APP } };
+	return { pids, cpu, calls, deps: { uid: UID, run, list, launchctl, kill, app: APP } };
 }
 
 /** The guard on a clock the test moves; `feed(seconds, reading)` ticks once a second. */
@@ -215,8 +219,11 @@ test("off in the settings, or for the tests, it never acts", async () => {
 
 test("with no app, the system daemons are only named; macOS refusing a disable pauses instead", async () => {
 	const mac = fakeMac();
-	const run = mac.deps.run;
-	mac.deps.run = async (argv) => (argv[1] === "disable" && argv[2].endsWith("com.apple.Siri.agent") ? { code: 150, out: "" } : run(argv));
+	const launchctl = mac.deps.launchctl;
+	mac.deps.launchctl = (args) => {
+		if (args[0] === "disable" && args[1].endsWith("com.apple.Siri.agent")) throw new Error("launchctl disable: refused");
+		launchctl(args);
+	};
 	mac.deps.app = null;
 	const r = rig({ mac });
 	await r.feed(31, WARM);
