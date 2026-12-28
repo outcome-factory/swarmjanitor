@@ -16,7 +16,8 @@
  * still holds that nothing kept yet, from the log. The folder holds paths and session names of this Mac only.
  */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { listDir } from "./walk.mjs";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { UNKNOWN } from "./makers.mjs";
@@ -91,12 +92,25 @@ const signature = (h) => {
 const dayFile = (dir, day) => join(totalsDir(dir), `${day}.json.gz`);
 
 /** One day file as `{ hours: Map }`, or null when there is none or it cannot be read. */
+const dayCache = new Map();
+const DAY_CACHE_MAX = 40;
+
+/** A read caches the parsed file by its size, change time and inode: a rewrite (a new file renamed in) misses. */
 function readDayFile(dir, day) {
+	const path = dayFile(dir, day);
 	try {
-		const f = JSON.parse(gunzipSync(readFileSync(dayFile(dir, day))).toString("utf8"));
+		const st = statSync(path);
+		const key = `${st.size}:${st.mtimeMs}:${st.ino}`;
+		const hit = dayCache.get(path);
+		if (hit?.key === key) return hit.f;
+		const f = JSON.parse(gunzipSync(readFileSync(path)).toString("utf8"));
 		if (f?.v !== 1 || !Array.isArray(f.d) || !f.h) return null;
+		dayCache.delete(path);
+		dayCache.set(path, { key, f });
+		if (dayCache.size > DAY_CACHE_MAX) dayCache.delete(dayCache.keys().next().value);
 		return f;
 	} catch {
+		dayCache.delete(path);
 		return null;
 	}
 }
@@ -158,7 +172,7 @@ export function storeHours(dir, hours) {
 export function pruneTotals(dir, now = Date.now()) {
 	const oldest = new Date(now - KEEP_DAYS * 24 * HOUR_MS).toISOString().slice(0, 10);
 	try {
-		for (const f of readdirSync(totalsDir(dir))) if (/^\d{4}-\d{2}-\d{2}\.json\.gz$/.test(f) && f.slice(0, 10) < oldest) unlinkSync(join(totalsDir(dir), f));
+		for (const f of listDir(totalsDir(dir))) if (/^\d{4}-\d{2}-\d{2}\.json\.gz$/.test(f) && f.slice(0, 10) < oldest) unlinkSync(join(totalsDir(dir), f));
 	} catch {}
 }
 
@@ -223,8 +237,10 @@ export function readTotals(dir, { days = 30, now = Date.now() } = {}) {
 			const hour = `${day}T${hh}`;
 			if (hour < from || hour > to) continue;
 			const sum = { hour, count: 0, bytes: 0, mb: 0, kept: 0 };
+			const d = f.d;
+			const rows = out.rows;
 			for (const r of f.h[hh]) {
-				out.rows.push([hour, ...r.slice(0, 7).map((i) => f.d[i]), r[7], r[8], r[9], r[10]]);
+				rows.push([hour, d[r[0]], d[r[1]], d[r[2]], d[r[3]], d[r[4]], d[r[5]], d[r[6]], r[7], r[8], r[9], r[10]]);
 				sum.count += r[7];
 				sum.bytes += r[8];
 				sum.mb += r[9];
