@@ -1,42 +1,240 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!DOCTYPE html>
+<html data-state="empty" lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Swarm Janitor: your agents leave junk on your Mac. Swarm Janitor clears it.</title>
-<meta name="description" content="Keeps cleaning up after your coding agents, so a long session can keep going.">
-<link rel="icon" href="mark.webp">
+<meta name="description" content="Keeps your Mac's disk, memory and CPU in check while a swarm of agents works.">
+<link rel="icon" href="art/peek.webp">
+<link rel="stylesheet" href="family/family.css">
 <link rel="stylesheet" href="style.css">
-</head><body>
-<header class="top"><a class="brand" href="#"><img src="mark.webp" alt="" width="30" height="30"><span>Swarm Janitor</span></a>
-<a class="gh" href="https://github.com/outcome-factory/swarmjanitor">GitHub</a></header>
+<link rel="stylesheet" href="numbers/numbers.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="glyph" viewBox="0 0 18 16">
+      <path d="M2.2 6.2 L1.6 1.2 L5.6 3.6 Q9 2.4 12.4 3.6 L16.4 1.2 L15.8 6.2 Q17 8 16.6 10 Q15.6 14.6 9 14.6 Q2.4 14.6 1.4 10 Q1 8 2.2 6.2 Z" fill="currentColor"/>
+      <path d="M3 8.6 Q5.6 6.8 8 8.4 Q9 9 10 8.4 Q12.4 6.8 15 8.6 Q14 11 12 10.8 Q10.2 10.6 9 10 Q7.8 10.6 6 10.8 Q4 11 3 8.6 Z" fill="var(--cut, #f2ece2)"/>
+      <circle cx="6" cy="9" r="1" fill="currentColor"/><circle cx="12" cy="9" r="1" fill="currentColor"/>
+    </symbol>
+    <symbol id="cog" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="12" cy="12" r="6.6"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2" transform="rotate(45 12 12)"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2" transform="rotate(90 12 12)"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2" transform="rotate(135 12 12)"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2" transform="rotate(180 12 12)"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2" transform="rotate(225 12 12)"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2" transform="rotate(270 12 12)"/><rect x="10.2" y="1.6" width="3.6" height="5" rx="1.2" transform="rotate(315 12 12)"/></g><circle cx="12" cy="12" r="2.8" fill="#e9e3f3"/></symbol>
+    <symbol id="i-star" viewBox="0 0 16 16"><path fill="currentColor" d="M8 .8l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L.8 6.1l5-.7z"/></symbol>
+    <symbol id="i-clone" viewBox="0 0 16 16"><path fill="currentColor" d="M7 1h2v7.6l2.6-2.6 1.4 1.4L8 12.4 3 7.4 4.4 6 7 8.6zM2 13h12v2H2z"/></symbol>
+    <symbol id="i-fork" viewBox="0 0 16 16"><path fill="currentColor" d="M5 1a2.5 2.5 0 00-1 4.8V7a3 3 0 003 3h.5v1.2a2.5 2.5 0 102 0V10H10a3 3 0 003-3V5.8a2.5 2.5 0 10-2 0V7a1 1 0 01-1 1H7a1 1 0 01-1-1V5.8A2.5 2.5 0 005 1z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.5a5.5 5.5 0 00-5.5 5.5v3H5a1.5 1.5 0 00-1.5 1.5v10A1.5 1.5 0 005 23h14a1.5 1.5 0 001.5-1.5v-10A1.5 1.5 0 0019 10h-1.5V7A5.5 5.5 0 0012 1.5zm-3 5.5a3 3 0 016 0v3H9zm3 7a2 2 0 011 3.7V19h-2v-1.3a2 2 0 011-3.7z"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path fill="currentColor" d="M7 1h2v8l3-3 1.4 1.4L8 12.8 2.6 7.4 4 6l3 3zM2 13h12v2H2z"/></symbol>
+  </defs>
+</svg>
+
+<div class="fam-bar" data-self="swarm-janitor"></div>
+<header class="top">
+  <a class="brand" href="#"><img src="art/peek.webp" alt="" width="30" height="30"><span>Swarm Janitor</span></a>
+  <nav class="acts-top">
+    <a class="gh" href="https://github.com/outcome-factory/swarmjanitor"><img src="logos/github.svg" alt="" width="16" height="16">GitHub</a>
+    <a class="dl small" href="https://github.com/outcome-factory/swarmjanitor">Get it on GitHub</a>
+  </nav>
+</header>
+
 <main>
-<section class="claim"><img src="happy.webp" alt="" width="120" height="120">
-<h1>Swarm Janitor in the wild</h1>
-<p class="cap">What the engine does on the Macs of people who chose to share.</p></section>
+  <section class="hero">
+    <div class="claim">
+      <h1>Your agents leave junk on your Mac. <span class="ok">Swarm Janitor clears it.</span></h1>
+      <p class="cap">Keeps cleaning up after your coding agents and holds memory and CPU in check, so a long session can keep going.</p>
+      <div class="cta">
+        <a class="dl" href="https://github.com/outcome-factory/swarmjanitor"><img class="ink" src="logos/github.svg" alt="" width="17" height="17">Get it on GitHub</a>
+      </div>
+      <ul class="facts">
+        <li id="clones" hidden><svg><use href="#i-clone"/></svg><b></b>clones</li>
+        <li>MIT</li>
+        <li>macOS only</li>
+        <li>No account, no key, no AI model</li>
+      </ul>
+    </div>
 
-<section class="impact" aria-label="Impact">
-<div class="big"><b data-n="gb">…</b><span>GB cleared</span></div>
-<div class="big"><b data-n="agents">…</b><span>agents run</span></div>
-<div class="big"><b data-n="spells">…</b><span>hot spells ended</span></div>
-</section>
+    <div class="surfaces">
+      <figure class="surface">
+        <figcaption><b>On your Mac</b><span>Click the icon in the menu bar</span></figcaption>
+        <div class="fit" data-w="660" data-h="500" data-edge="right"><div class="frame">
+          <!-- The menu bar app: the approved design, live. -->
+          <div class="mac" id="mac">
+            <div class="menubar"><b></b><span>Finder</span><span>File</span><span>Edit</span><span>View</span>
+              <div class="right"><button class="mbi open" id="mbi" aria-expanded="true" aria-controls="panel" title="Swarm Janitor"><svg><use href="#glyph"/></svg><span id="mbiT"></span></button><span>Wed 3:50 PM</span></div></div>
+            <div class="notch" id="notch"><div class="in"><img id="nPose" src="art/munch.webp" alt=""><span class="what" id="nWhat">1 finished worktree</span><span class="gb" id="nGb">cleared</span></div></div>
+            <div class="panel surf" id="panel"></div>
+          </div>
+        </div></div>
+      </figure>
+      <figure class="surface">
+        <figcaption><b>In a terminal</b><span>The same engine, by command</span></figcaption>
+        <div class="fit" data-w="660" data-h="500" tabindex="0" aria-label="The terminal window"><div class="frame">
+          <div class="term">
+            <div class="tbar"><i></i><i></i><i></i><span>mac — swarmjanitor</span></div>
+            <div class="screen" id="tui"></div>
+          </div>
+        </div></div>
+      </figure>
+    </div>
+  </section>
 
-<section class="more">
-<div class="group"><h2>Reach</h2><dl>
-<div><dt>Installs</dt><dd data-n="installs">…</dd></div>
-<div><dt>Active this week</dt><dd data-n="active">…</dd></div>
-<div><dt>Unique users</dt><dd data-n="users">…</dd></div></dl></div>
-<div class="group"><h2>Activity</h2><dl>
-<div><dt>Runs</dt><dd data-n="runs">…</dd></div></dl></div>
-<div class="group"><h2>Scale</h2><dl>
-<div><dt>Fleet size supported</dt><dd data-n="fleet">…</dd></div></dl></div>
-</section>
-<p class="foot">Totals only. These numbers come from people who chose to share.</p>
+  <!-- numbers -->
+  <section class="beat short" id="numbers">
+    <div class="na">
+      <div class="na-head">
+        <div class="rac na-rac"><img id="naPose" src="art/hide.webp" alt=""></div>
+        <h2 class="na-lead"><span class="ok" data-n="gb"></span> <span class="na-tail">carried off.</span></h2>
+        <h2 class="na-none">What the raccoon carried off.</h2>
+      </div>
+      <div class="na-bar"><div class="disk ok" id="naBar" role="img" aria-label="The leftovers, by kind, cleared"></div><span class="na-free" aria-hidden="true">free again</span><span class="na-note">not enough data yet</span></div>
+      <div class="na-pair">
+        <div class="trig">
+          <div class="viz"><div class="mini"><span class="mbi"><svg><use href="#glyph"/></svg></span><span>3:41 PM</span></div>
+            <ul class="na-chips"><li>Headless run</li><li>Desktop app</li><li>Subagent</li></ul></div>
+          <b class="nd" data-n="agents"></b><span>agents run</span>
+        </div>
+        <div class="trig">
+          <div class="viz"><div class="glassrow"><span><b>CPU</b></span><span class="na-temp"><span class="was">hot</span><span class="now">cool</span></span></div>
+            <div class="gauge na-gauge"><i></i><s></s><em>hot · 80%</em></div></div>
+          <b class="nd" data-n="spells"></b><span>hot spells ended</span>
+        </div>
+      </div>
+      <ul class="facts na-facts" hidden>
+        <li hidden>runs <b data-n="runs"></b></li><li hidden>biggest fleet <b data-n="fleet" data-unit=" agents"></b></li>
+        <li class="na-reach" hidden>installs <b data-n="installs"></b></li><li hidden>active this week <b data-n="active"></b></li><li hidden>users <b data-n="users"></b></li>
+      </ul>
+      <p class="na-small">Totals from people who chose to share.</p>
+    </div>
+  </section>
+  <!-- /numbers -->
+
+  <!-- Beat 1 -->
+  <section class="beat" id="b1">
+    <div class="head"><div class="rac-pop" data-pose="peek"></div><h2>Every agent leaves something behind.</h2></div>
+    <div class="sources">
+      <div class="src"><b>Headless runs</b><span><code>claude -p</code> jobs</span>
+        <ul class="items"><li><img src="art/item-2.webp" alt="">repo copy</li><li><img src="art/item-3.webp" alt="">node_modules</li><li><img src="art/item-5.webp" alt="">Chrome copy</li></ul></div>
+      <div class="src"><b>The desktop app</b><span>on your Mac</span>
+        <ul class="items"><li><img src="art/item-2.webp" alt="">repo copy</li><li><img src="art/item-4.webp" alt="">scratch</li><li><img src="art/item-0.webp" alt="">test results</li></ul></div>
+      <div class="src"><b>Subagents</b><span>inside both</span>
+        <ul class="items"><li><img src="art/item-2.webp" alt="">repo copy</li><li><img src="art/item-5.webp" alt="">Playwright build</li><li><img src="art/item-1.webp" alt="">uv download</li></ul></div>
+    </div>
+  </section>
+
+  <!-- Beat 3: the disk fills, then trash-panda clears it -->
+  <section class="beat" id="b3">
+    <div class="head"><h2><span class="bad">The disk fills. The session stops.</span><br><span class="ok later" id="b3ok">Swarm Janitor clears it.</span></h2></div>
+    <div class="full">
+      <div class="rac big"><img id="b3pose" src="art/worry.webp" alt="The raccoon"></div>
+      <div class="fullside">
+        <div class="mbstrip"><span class="mbi crit" id="b3mbi"><svg><use href="#glyph"/></svg><span id="b3mbiT"></span></span><span>3:41 PM</span></div>
+        <div class="disk" id="disk3" role="img" aria-label="The disk, full of agent leftovers"><i class="other"></i><span class="junk" id="junk3"></span></div>
+        <ul class="agents stopped" id="agents3"><li>Headless run<em>stopped</em></li><li>Desktop app<em>stopped</em></li><li>Subagent<em>stopped</em></li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Beat 4 -->
+  <section class="beat" id="b5">
+    <div class="head"><div class="rac-pop" data-pose="peek"></div><h2>It keeps watching.</h2><p>You never start it. Disk, memory and CPU are read every second.</p></div>
+    <div class="watch">
+      <div class="trig">
+        <div class="viz"><div class="mini"><span class="mbi"><svg><use href="#glyph"/></svg></span><span>3:41 PM</span></div>
+          <div class="gauge"><i></i><s></s><em>low · 20%</em></div></div>
+        <b>Low disk</b><span>Under 20% free, it cleans.</span>
+      </div>
+      <div class="trig">
+        <div class="viz"><div class="glassrow"><span><b>Next walk</b><small>15 min after the last ended</small></span></div></div>
+        <b>Every 15 minutes</b><span>A quiet walk after the last one.</span>
+      </div>
+      <div class="trig">
+        <div class="viz"><div class="notchmini"><img src="art/happy.webp" alt=""><span>cleared</span></div></div>
+        <b>Each session end</b><span>Clears what the finished session left.</span>
+      </div>
+    </div>
+    <div class="states">
+      <div><span class="mbi"><svg><use href="#glyph"/></svg><span>Your Mac is cool</span></span><em>Nothing is pressing</em></div>
+      <div><span class="mbi crit"><svg><use href="#glyph"/></svg><span>Your Mac is hot</span></span><em>Memory or CPU is under pressure</em></div>
+      <div><span class="mbi"><svg><use href="#glyph"/></svg><span>Disk low</span></span><em>Under 20% free</em></div>
+      <div><span class="mbi"><svg><use href="#glyph"/></svg><span>Not running</span></span><em>The engine is off</em></div>
+    </div>
+  </section>
+
+  <!-- Proof: the checks, and what it never touches -->
+  <section class="beat" id="safe">
+    <div class="head"><div class="rac-pop" data-pose="look"></div><h2>It deletes only what it can prove is finished.</h2></div>
+    <div class="proof">
+      <div class="tree">
+        <p class="troot">Every item it finds</p>
+        <ol id="checks"></ol>
+        <p class="tleaf"><img src="art/munch.webp" alt="">Cleared</p>
+      </div>
+      <div class="vault">
+        <div class="vhead"><svg><use href="#i-lock"/></svg><h3>Never deleted</h3></div>
+        <ul class="shelf">
+          <li>Branches</li><li>Main checkouts</li><li>Unsaved work</li><li>Downloads</li><li>Trash</li><li>Browser profiles</li><li>App data</li><li>Session history</li><li>Open sessions</li><li>Your apps</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="beat short" id="preview">
+    <div class="pv">
+      <div class="pvtext"><div class="rac-pop" data-pose="hide"></div><h2>See what it would do first.</h2><p><code>swarmjanitor preview</code> lists. It does nothing.</p></div>
+      <div class="pvcard">
+        <ul class="ghost" id="ghost"></ul>
+        <div class="stamp"><b>Nothing</b><span>deleted</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wall" aria-label="What it works with">
+    <h2>Works with</h2>
+    <div class="groups">
+      <div class="group"><h3>Agents</h3><ul>
+        <li><img src="logos/claude.svg" alt="">Claude Code</li>
+        <li class="off"><i aria-hidden="true">›_</i>Codex</li>
+        <li class="off"><img src="logos/cursor.svg" alt="">Cursor</li>
+        <li class="off"><img src="logos/googlegemini.svg" alt="">Gemini CLI</li>
+      </ul></div>
+      <div class="group"><h3>Runs on</h3><ul>
+        <li><img src="logos/apple.svg" alt="">macOS</li>
+        <li class="off"><img src="logos/linux.svg" alt="">Linux</li>
+        <li class="off"><svg class="win" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1 2.3l5.7-.8v5.6H1zm6.4-.9L15 .3v6.8H7.4zM1 7.8h5.7v5.6L1 12.6zm6.4 0H15v6.8l-7.6-1.1z"/></svg>Windows</li>
+      </ul></div>
+      <div class="group wide"><h3>Cleans up after</h3><ul>
+        <li><img src="logos/git.svg" alt="">Git worktrees</li>
+        <li><img src="logos/npm.svg" alt="">node_modules</li>
+        <li><img src="logos/swift.svg" alt="">Swift builds</li>
+        <li><img src="logos/googlechrome.svg" alt="">Chrome</li>
+        <li><img src="logos/uv.svg" alt="">uv</li>
+        <li><i aria-hidden="true">▶</i>Playwright</li>
+        <li><i aria-hidden="true">⇄</i>Dev servers</li>
+        <li><i aria-hidden="true">›_</i>Tool servers</li>
+        <li><i aria-hidden="true">✓</i>Test runs</li>
+      </ul></div>
+    </div>
+    <a class="contrib" href="https://github.com/outcome-factory/swarmjanitor">Missing your agent or system? Add support on GitHub<span aria-hidden="true">→</span></a>
+  </section>
 </main>
-<script type="module">
-import { load, readNumbers } from "./numbers.mjs";
-const n = readNumbers(await load());
-for (const el of document.querySelectorAll("[data-n]")) {
-	const v = n[el.dataset.n];
-	el.textContent = v;
-	el.classList.toggle("none", v === "not enough data yet");
-}
-</script>
-</body></html>
+
+<section class="close">
+  <div>
+    <h2>Get your Mac back.<br><span class="ok">Keep your agents going.</span></h2>
+    <div class="cta">
+      <a class="dl" href="https://github.com/outcome-factory/swarmjanitor"><img class="ink" src="logos/github.svg" alt="" width="17" height="17">Get it on GitHub</a>
+    </div>
+  </div>
+  <img class="cl-art" src="art/happy.webp" alt="The raccoon, happy in its folder">
+</section>
+
+<footer>
+  <nav class="fam-with" data-self="swarm-janitor" aria-label="Works well with"></nav>
+  <div class="ffb" data-footfall data-repo="outcome-factory/swarmjanitor" data-name="Swarm Janitor"></div>
+</footer>
+
+<script src="data.js"></script>
+<script src="site.js"></script>
+<script src="family/family.js"></script>
+<script type="module" src="numbers/numbers.js"></script>
+</body>
+</html>
