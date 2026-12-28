@@ -23,9 +23,9 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { UNKNOWN } from "./makers.mjs";
 import { appendResult, readResults } from "./results.mjs";
 
-export const TOTALS_DIR = "totals";
-export const KEEP_DAYS = 400;
-export const BIG = 5;
+const TOTALS_DIR = "totals";
+const KEEP_DAYS = 400;
+const BIG = 5;
 const DIMS = ["app", "company", "type", "source", "agent", "session"];
 const HOUR_MS = 3_600_000;
 const SAVE_EVERY_MS = 60_000;
@@ -70,7 +70,7 @@ function trimBig(h) {
 }
 
 /** The hours of act lines (`{ at, act }` objects, in any order) as a Map from hour to `{ rows, big }`. */
-export function foldActs(lines) {
+function foldActs(lines) {
 	const hours = new Map();
 	for (const line of lines) {
 		const at = Date.parse(line?.at);
@@ -169,7 +169,7 @@ export function storeHours(dir, hours) {
 }
 
 /** Removes the day files older than `KEEP_DAYS` days. */
-export function pruneTotals(dir, now = Date.now()) {
+function pruneTotals(dir, now = Date.now()) {
 	const oldest = new Date(now - KEEP_DAYS * 24 * HOUR_MS).toISOString().slice(0, 10);
 	try {
 		for (const f of listDir(totalsDir(dir))) if (/^\d{4}-\d{2}-\d{2}\.json\.gz$/.test(f) && f.slice(0, 10) < oldest) unlinkSync(join(totalsDir(dir), f));
@@ -224,7 +224,7 @@ export function createTotals({ dir, now = Date.now }) {
  * hour that had anything, `rows` the combinations of each hour as arrays (`FIELDS` names the places), `total`, and `big`,
  * the largest single items. A day file that cannot be read counts as no rows.
  */
-export const FIELDS = ["hour", ...DIMS, "rule", "count", "bytes", "mb", "kept"];
+const FIELDS = ["hour", ...DIMS, "rule", "count", "bytes", "mb", "kept"];
 export function readTotals(dir, { days = 30, now = Date.now() } = {}) {
 	const from = hourOf(now - days * 24 * HOUR_MS);
 	const to = hourOf(now);
@@ -258,7 +258,7 @@ export function readTotals(dir, { days = 30, now = Date.now() } = {}) {
 // --- the check against the log ---------------------------------------------------------------------------------
 
 /** The act lines of the engine log and its older copy (oldest first) and the time of the first line, or null. */
-export function readLogActs(dir) {
+function readLogActs(dir) {
 	const lines = [];
 	let firstAt = null;
 	for (const name of ["engine.log.1", "engine.log"]) {
