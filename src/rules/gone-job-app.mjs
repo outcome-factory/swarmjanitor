@@ -12,6 +12,7 @@ import { isScriptHost, roots } from "../shapes.mjs";
 import { pathKeys } from "../probes.mjs";
 import { isInside } from "../platform/index.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 /** The file a process runs from: its program, or the script a script host runs. Null when it is not a path. */
 export function runsFrom(command) {
@@ -42,6 +43,7 @@ function runIsOver({ ranFrom, boards }) {
 
 export default {
 	...ruleFacts("gone-job-app"),
+	kind: KINDS.leftovers,
 	find({ processes, boards = [] }) {
 		if (!boards.length) return [];
 		const found = processes.map((p) => ({ ...p, ranFrom: runsFrom(p.command), boards })).filter((p) => inJobFolder(p.ranFrom, boards));

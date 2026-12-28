@@ -8,12 +8,14 @@
 import { existsSync, lstatSync } from "node:fs";
 import { platform } from "../platform/index.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 // Without a go to run, the module cache cannot be cleared the one way it may be.
 const goIsThere = ({ goModCache, goBin }) => (goModCache && !goBin ? "go not found" : null);
 
 export default {
 	...ruleFacts("dev-caches"),
+	kind: KINDS.caches,
 	checks: [goIsThere],
 	find({ devCacheDirs = platform.devCacheDirs ?? [], goModCacheDir = platform.goModCacheDir?.(), goBin = platform.findGo?.() ?? null, uid = platform.userId?.() } = {}) {
 		const found = [];
