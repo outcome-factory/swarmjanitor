@@ -249,7 +249,8 @@ test("one-judge-low-space: while space is low an unowned folder goes once unchan
 		// It lifts a day after its change, not the idle days.
 		const { liftsAt, liftsAtLow, ...young } = await ask("f", path, unowned({ lowSpace: true }), Date.now() + DAY / 2);
 		assert.deepEqual(young, { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
-		assert.ok(liftsAt <= Date.now() + DAY, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
+		// A file's change time can run a few milliseconds ahead of the process clock, so the bound has a second of slack.
+		assert.ok(liftsAt <= Date.now() + DAY + 1000, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
 		assert.equal(liftsAtLow, liftsAt);
 		// What keeps for good still keeps under low space: work saved nowhere else.
 		const repo = folder();

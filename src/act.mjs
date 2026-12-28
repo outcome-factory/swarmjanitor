@@ -23,7 +23,7 @@ import { basename, dirname, join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
-import { withEngineLease } from "./engine-switch.mjs";
+import { touchLease, withEngineLease } from "./engine-switch.mjs";
 import { isAlive, samePid } from "./proc.mjs";
 import { listDir, walkDirs } from "./walk.mjs";
 
@@ -197,12 +197,13 @@ function holdsCheckout(path, budget = { left: 20000 }) {
  * more just before. One `removeMany` could not delete is deleted alone by `remove`. Gives one result for each, in
  * order: removeFolder's, or `{ error }` when its delete failed.
  */
-async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null, prune = pruneWorktrees } = {}) {
+async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null, prune = pruneWorktrees, touch = () => {} } = {}) {
 	const ready = [];
 	const alone = new Set();
 	const pruneAfter = new Set();
 	for (const [i, { item, judged }] of entries.entries()) {
 		ready.push(await mayRemove(item, judged, { size }));
+		touch();
 		// A folder with a checkout inside goes right after its own check: a later check of the batch could take long enough
 		// for work to be saved in it that the top folder's print does not show.
 		if (ready[i].go && holdsCheckout(item.path)) {
@@ -225,6 +226,7 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 	// Each linked worktree's repository, read before its folder goes: pruned once, after the batch.
 	const repos = new Map(going.map((p) => [p, linkedRepoOf(p)]));
 	const left = new Set(going.length ? await removeMany(going) : []);
+	touch();
 	const out = [];
 	for (const [i, r] of ready.entries()) {
 		if (r.error) {
@@ -237,6 +239,8 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 			} catch (error) {
 				out.push({ error });
 				continue;
+			} finally {
+				touch();
 			}
 		}
 		if (r.go && repos.get(entries[i].item.path)) pruneAfter.add(repos.get(entries[i].item.path));
@@ -394,7 +398,7 @@ export function realAct({ report, engineDir, ...deps }) {
 		return queue.run(() => gated(async () => {
 			// A test's own `remove` with no `removeMany` deletes each folder alone: nothing real is deleted by the batch.
 			const removeMany = deps.removeMany ?? (deps.remove ? async (paths) => paths : platform.removeTrees);
-			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany });
+			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany, touch: () => engineDir && touchLease(engineDir) });
 			const records = [];
 			const out = results.map((r, i) => {
 				if (r.error) return r;

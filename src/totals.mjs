@@ -38,7 +38,7 @@ const hourStart = (hour) => Date.parse(`${hour}:00:00Z`);
 const dayOf = (hour) => hour.slice(0, 10);
 const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 
-const newHour = () => ({ rows: new Map(), big: [] });
+const newHour = () => ({ rows: new Map(), big: [], free: null });
 
 /** Adds one act record (`{ act, rule, maker, done, freedBytes, freedMb, target }`) to the hour `h` of `hours` (a Map). */
 export function addAct(hours, at, record) {
@@ -124,10 +124,11 @@ function loadHours(dir, day) {
 	const hours = new Map();
 	const f = readDayFile(dir, day);
 	if (!f) return hours;
-	for (const hh of Object.keys(f.h)) {
+	for (const hh of new Set([...Object.keys(f.h), ...Object.keys(f.f ?? {})])) {
 		const h = newHour();
 		for (const r of decodeRows(f, hh)) h.rows.set(r.dims.join("\u0000"), r);
 		h.big = f.b?.[hh] ?? [];
+		h.free = num(f.f?.[hh]) || null;
 		hours.set(`${day}T${hh}`, h);
 	}
 	return hours;
@@ -140,17 +141,19 @@ function saveDay(dir, day, hours) {
 	const id = (s) => index.get(s) ?? (d.push(s), index.set(s, d.length - 1), d.length - 1);
 	const h = {};
 	const b = {};
+	const fr = {};
 	for (const [hour, v] of [...hours].sort(([x], [y]) => (x < y ? -1 : 1))) {
 		if (dayOf(hour) !== day) continue;
 		const key = hour.slice(11);
 		const rows = [...v.rows.values()].filter((r) => r.n.some(Boolean));
+		if (v.free) fr[key] = v.free;
 		if (!rows.length) continue;
 		h[key] = rows.map((r) => [...r.dims.map(id), ...r.n]);
 		if (v.big.length) b[key] = v.big;
 	}
 	try {
 		mkdirSync(totalsDir(dir), { recursive: true });
-		const body = gzipSync(JSON.stringify({ v: 1, d, h, b }));
+		const body = gzipSync(JSON.stringify({ v: 1, d, h, b, f: fr }));
 		writeAtomic(dayFile(dir, day), (fd) => writeFileSync(fd, body));
 		return true;
 	} catch {
@@ -211,6 +214,17 @@ export function createTotals({ dir, now = Date.now }) {
 				flush();
 			} catch {}
 		},
+		/** Keeps the free disk space the engine read at `at` as the last reading of its hour (read from the platform each hour, no new walk). */
+		free(bytes, at = now()) {
+			try {
+				if (!(bytes > 0)) return;
+				const hour = hourOf(at);
+				if (!hours.has(hour)) for (const [k, v] of loadHours(dir, dayOf(hour))) if (!hours.has(k)) hours.set(k, v);
+				const h = hours.get(hour) ?? hours.set(hour, newHour()).get(hour);
+				h.free = bytes;
+				dirty.add(hour);
+			} catch {}
+		},
 		stop() {
 			this.flush();
 		},
@@ -228,11 +242,15 @@ const FIELDS = ["hour", ...DIMS, "rule", "count", "bytes", "mb", "kept"];
 export function readTotals(dir, { days = 30, now = Date.now() } = {}) {
 	const from = hourOf(now - days * 24 * HOUR_MS);
 	const to = hourOf(now);
-	const out = { days, from, to, total: { count: 0, bytes: 0, mb: 0, kept: 0 }, hours: [], rows: [], big: [] };
+	const out = { days, from, to, total: { count: 0, bytes: 0, mb: 0, kept: 0 }, hours: [], rows: [], big: [], disk: [] };
 	for (let t = Date.parse(`${dayOf(from)}T00:00:00Z`); t <= now; t += 24 * HOUR_MS) {
 		const day = new Date(t).toISOString().slice(0, 10);
 		const f = readDayFile(dir, day);
 		if (!f) continue;
+		for (const hh of Object.keys(f.f ?? {}).sort()) {
+			const hour = `${day}T${hh}`;
+			if (hour >= from && hour <= to && num(f.f[hh])) out.disk.push({ at: new Date(hourStart(hour)).toISOString(), freeBytes: f.f[hh] });
+		}
 		for (const hh of Object.keys(f.h).sort()) {
 			const hour = `${day}T${hh}`;
 			if (hour < from || hour > to) continue;
@@ -253,6 +271,67 @@ export function readTotals(dir, { days = 30, now = Date.now() } = {}) {
 	}
 	out.big = [...out.big].sort((a, b) => b.bytes - a.bytes || b.mb - a.mb).slice(0, BIG * 2);
 	return out;
+}
+
+/** The splits of the dashboard, each a field of a cleared line. */
+export const SPLITS = ["app", "type", "source", "company", "agent", "session", "rule"];
+
+/**
+ * What `GET /v1/cleared` gives for a period (`today`, `7d`, `30d`, `all`): `items`, one line for each hour and each
+ * combination of the seven parts that cleared something, and one for each that left something alone (`what` and `reason`
+ * are null: the totals keep groups, not items), and `disk`, the free-disk points. A part nothing knows is null.
+ */
+export function clearedLines(dir, { period = "7d", now = Date.now() } = {}) {
+	const today = new Date(now).toISOString().slice(0, 10);
+	const t = readTotals(dir, { days: period === "all" ? KEEP_DAYS : period === "30d" ? 30 : 7, now });
+	const keep = (hour) => period !== "today" || hour.startsWith(today);
+	const part = (v) => (typeof v === "string" && v !== UNKNOWN ? v : null);
+	const items = [];
+	for (const [hour, app, company, type, source, agent, session, rule, count, bytes, mb, kept] of t.rows) {
+		if (!keep(hour)) continue;
+		const at = new Date(hourStart(hour)).toISOString();
+		const line = { app: part(app), type: part(type), source: part(source), company: part(company), agent: part(agent), session: part(session), rule: part(rule), what: null, reason: null };
+		if (count) items.push({ at, outcome: "cleared", count, bytes, memoryMb: mb, ...line });
+		if (kept) items.push({ at, outcome: "left", count: kept, bytes: 0, memoryMb: 0, ...line });
+	}
+	return { items, disk: t.disk.filter((p) => keep(p.at.slice(0, 13))) };
+}
+
+/**
+ * The check "split": for each split, add up the parts of the cleared lines (an unknown part is a part too) over the hours
+ * the engine log holds, compare the sum of each measure with the log's own total for the same hours, and write
+ * `{ at, check: "split", case, ok }` to results.jsonl. A split where every part is unknown is false, as is one whose sums
+ * differ. Gives the lines written; nothing is written while the log holds no full hour.
+ */
+export function checkSplits(dir, { now = Date.now() } = {}) {
+	const { lines, firstAt } = readLogActs(dir);
+	if (firstAt === null) return [];
+	const logged = foldActs(lines);
+	const from = hourOf(hourStart(hourOf(firstAt)) + HOUR_MS);
+	const to = hourOf(now - HOUR_MS);
+	if (from > to) return [];
+	const want = { count: 0, bytes: 0, mb: 0 };
+	for (const [hour, h] of logged) {
+		if (hour < from || hour > to) continue;
+		for (const r of h.rows.values()) [want.count, want.bytes, want.mb] = [want.count + r.n[0], want.bytes + r.n[1], want.mb + r.n[2]];
+	}
+	const mine = clearedLines(dir, { period: "all", now }).items.filter((i) => i.outcome === "cleared" && i.at.slice(0, 13) >= from && i.at.slice(0, 13) <= to);
+	const written = [];
+	for (const split of SPLITS) {
+		const parts = new Map();
+		for (const i of mine) {
+			const p = parts.get(i[split]) ?? { count: 0, bytes: 0, mb: 0 };
+			[p.count, p.bytes, p.mb] = [p.count + i.count, p.bytes + i.bytes, p.mb + i.memoryMb];
+			parts.set(i[split], p);
+		}
+		const sum = [...parts.values()].reduce((a, p) => ({ count: a.count + p.count, bytes: a.bytes + p.bytes, mb: a.mb + p.mb }), { count: 0, bytes: 0, mb: 0 });
+		const known = [...parts.keys()].some((k) => k !== null);
+		const ok = known && sum.count === want.count && sum.bytes === want.bytes && sum.mb === want.mb;
+		const line = { check: "split", case: split, ok };
+		appendResult(dir, line, { now: () => now });
+		written.push(line);
+	}
+	return written;
 }
 
 // --- the check against the log ---------------------------------------------------------------------------------
