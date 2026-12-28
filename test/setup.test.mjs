@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
 import { MARKS } from "../src/engine.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
@@ -738,6 +738,19 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 	const again = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok });
 	assert.ok(again.changes.includes("loaded the job io.github.swarmjanitor.rust"));
 	assert.equal((await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok })).changes.length, 0);
+});
+
+test("update-auto: each problem line goes to platform.notify once, and a failing notify stops nothing", async () => {
+	const sent = [];
+	await notifyProblems(["update failed: a", "rolled back: b"], async (n) => {
+		sent.push(n);
+		throw new Error("no notifier");
+	});
+	assert.deepEqual(sent, [
+		{ title: "Swarm Janitor", body: "update failed: a" },
+		{ title: "Swarm Janitor", body: "rolled back: b" },
+	]);
+	await notifyProblems([], () => assert.fail("no problem, no notice"));
 });
 
 test("update-restarts-only-the-engine-that-changed: a release of rust/ alone leaves the Node engine running; a release of Node files alone builds no Rust", () => {
