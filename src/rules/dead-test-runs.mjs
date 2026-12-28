@@ -10,6 +10,7 @@ import { splitExe } from "../names.mjs";
 import { childMap, matches, subtree } from "../proc.mjs";
 import { above, isShell, listsOf, memoryHot, neverEndAny, readersOf, sameProcess } from "../virama.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 /** `node`, then only flags up to `--test`: never a script that takes --test, or a shell that names it. */
 function isTestRun(p) {
@@ -61,6 +62,7 @@ export function keepReason({ root, above: up, tree }, { procs, lists, jobs, owne
 
 export default {
 	...ruleFacts("dead-test-runs"),
+	kind: KINDS.tests,
 	async find(ctx, marks) {
 		if (!memoryHot(ctx)) return [];
 		const runs = testRuns(ctx.processes);

@@ -10,6 +10,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { listDirStrict } from "../walk.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 const isDir = (p) => {
 	try {
@@ -22,6 +23,7 @@ const isDir = (p) => {
 
 export default {
 	...ruleFacts("closed-ticket-folders"),
+	kind: KINDS.leftovers,
 	find(ctx) {
 		const found = [];
 		for (const { work } of ctx.boards ?? []) {

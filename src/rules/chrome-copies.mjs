@@ -9,11 +9,13 @@ import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { platform } from "../platform/index.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 const COPY_PREFIX = "code_sign_clone.";
 
 export default {
 	...ruleFacts("chrome-copies"),
+	kind: KINDS.caches,
 	find({ chromeRoots = platform.chromeCopyRoots?.() ?? [], chromeRootRe = platform.CHROME_ROOT_RE, uid = platform.userId?.() } = {}) {
 		const found = [];
 		for (const root of chromeRoots) {
