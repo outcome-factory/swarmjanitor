@@ -44,7 +44,12 @@ test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk
 	const lines = [];
 	// Each reader waits for the first line from now on that `ok` accepts.
 	const waiting = [];
-	const next = (ok) => new Promise((done, fail) => waiting.push({ ok, done, fail }));
+	// A wait that gets no line for 90 seconds fails with its name and the last lines, not as a silent timeout of the whole file.
+	const next = (ok, what = "a line") =>
+		new Promise((done, fail) => {
+			const late = setTimeout(() => fail(new Error(`no line for ${what} in 90 s; the last lines: ${lines.slice(-6).map((o) => JSON.stringify(o).slice(0, 300)).join(" | ")}`)), 90_000);
+			waiting.push({ ok, done: (o) => (clearTimeout(late), done(o)), fail: (e) => (clearTimeout(late), fail(e)) });
+		});
 	const reading = (async () => {
 		for await (const text of createInterface({ input: child.stdout })) {
 			const o = JSON.parse(text);
@@ -58,7 +63,7 @@ test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk
 		let low = Infinity;
 		let self;
 		for (let i = 0; i < n; i++) {
-			({ self } = await next((o) => o.self));
+			({ self } = await next((o) => o.self, "a self line"));
 			low = Math.min(low, self.rssMb - self.heapMb);
 		}
 		return { low, self };
@@ -66,8 +71,8 @@ test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk
 	const levels = [];
 	try {
 		// Before the first round the engine has started, run its first canary walk, sent its start and run the guard once.
-		await next((o) => o.guard === "spotlight");
-		await next((o) => o.canary);
+		await next((o) => o.guard === "spotlight", "the first guard run");
+		await next((o) => o.canary, "the first canary");
 		const start = await outside();
 		for (let round = 0; round < ROUNDS; round++) {
 			const tree = join(root, `desk-test-${round}`);
@@ -75,10 +80,10 @@ test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk
 				mkdirSync(join(tree, `d${d}`, "deep"), { recursive: true });
 				for (let f = 0; f < FILES; f++) writeFileSync(join(tree, `d${d}`, "deep", `f${f}.txt`), "x");
 			}
-			const hour = next((o) => o.selfHour);
-			const guard = next((o) => o.guard === "spotlight");
+			const hour = next((o) => o.selfHour, `round ${round} hour line`);
+			const guard = next((o) => o.guard === "spotlight", `round ${round} guard run`);
 			// A session's end walks only the sessions' folders, so the whole walk that removes the tree is the one 4 seconds after the last.
-			const walk = await next((o) => o.loop === "slow" && !existsSync(tree));
+			const walk = await next((o) => o.loop === "slow" && !existsSync(tree), `round ${round} walk that removes the tree`);
 			assert.ok(walk.relief?.acted >= 1 && !existsSync(tree), `round ${round} removed nothing: ${JSON.stringify(walk)}`);
 			await Promise.all([hour, guard]);
 			levels.push(await outside());
