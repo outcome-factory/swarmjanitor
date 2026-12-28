@@ -7,7 +7,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -249,7 +249,8 @@ test("one-judge-low-space: while space is low an unowned folder goes once unchan
 		// It lifts a day after its change, not the idle days.
 		const { liftsAt, liftsAtLow, ...young } = await ask("f", path, unowned({ lowSpace: true }), Date.now() + DAY / 2);
 		assert.deepEqual(young, { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
-		assert.ok(liftsAt <= Date.now() + DAY, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
+		// A file's change time can run a few milliseconds ahead of the process clock, so the bound has a second of slack.
+		assert.ok(liftsAt <= Date.now() + DAY + 1000, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
 		assert.equal(liftsAtLow, liftsAt);
 		// What keeps for good still keeps under low space: work saved nowhere else.
 		const repo = folder();
@@ -293,7 +294,7 @@ test("one-judge: a file flag that forbids removal keeps a folder that may otherw
 test("one-judge: the backstop roots are the temp folder, the scratch folder and each code folder that is not a checkout", async () => {
 	const home = mkdtempSync(join(tmpdir(), "home-"));
 	for (const p of ["worktrees/a/.git", "worktrees/b/.git", "repos/lone/.git", "repos/notes"]) mkdirSync(join(home, p), { recursive: true });
-	assert.deepEqual(await backstopRoots(home), [tmpdir(), platform.scratchRoot(), join(home, "worktrees")]);
+	assert.deepEqual(await backstopRoots(home), [tmpdir(), platform.scratchRoot(), join(home, "worktrees")].map((p) => { try { return realpathSync(p); } catch { return p; } }));
 });
 
 test("one-judge-flags-last: the file flags are read only for a folder about to go, after the idle question", { skip: process.platform !== "darwin" }, async () => {

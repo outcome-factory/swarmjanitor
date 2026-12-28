@@ -109,6 +109,35 @@ fn take_lease(dir: &Path) -> Result<bool, std::io::Error> {
     Ok(false)
 }
 
+/// Renews the lease of this process so a long batch is never stale by file time. Gives whether it was renewed:
+/// a lease that is gone or names another process is left as it is.
+pub fn touch_lease(dir: &Path) -> bool {
+    let file = dir.join(LEASE_FILE);
+    if !names_this_process(&file) {
+        return false;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(SystemTime::now()))
+        .is_ok()
+}
+
+fn names_this_process(file: &Path) -> bool {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        == Some(std::process::id())
+}
+
+/// Removes the lease only when it names this process.
+fn release_lease(dir: &Path) {
+    let file = dir.join(LEASE_FILE);
+    if names_this_process(&file) {
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
 /// Runs `f` under the lease when `settings.json` of `dir` names `engine` now (`None` asks for no such check).
 pub fn with_lease<T>(
     dir: &Path,
@@ -130,7 +159,7 @@ pub fn with_lease<T>(
         Some(e) if e != named => Err(Refused::OtherEngine(named)),
         _ => Ok(f()),
     };
-    let _ = std::fs::remove_file(dir.join(LEASE_FILE));
+    release_lease(dir);
     out
 }
 
@@ -227,6 +256,45 @@ mod tests {
             with_lease(&d, None, Duration::from_millis(60), || 1),
             Err(Refused::LeaseHeld)
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn age(file: &Path) {
+        let old = SystemTime::now() - LEASE_STALE - Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_touched_lease_outlives_the_stale_time_and_a_second_take_fails() {
+        let d = scratch("touch");
+        assert!(take_lease(&d).unwrap());
+        age(&d.join(LEASE_FILE));
+        assert!(touch_lease(&d));
+        assert!(!take_lease(&d).unwrap());
+        assert!(d.join(LEASE_FILE).exists());
+        // Untouched, the same age is stale and dropped.
+        age(&d.join(LEASE_FILE));
+        assert!(!take_lease(&d).unwrap());
+        assert!(!d.join(LEASE_FILE).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn release_leaves_a_lease_that_names_another_process() {
+        let d = scratch("other");
+        let other = format!("{}\n", sys::parent_pid());
+        std::fs::write(d.join(LEASE_FILE), &other).unwrap();
+        assert!(!touch_lease(&d));
+        release_lease(&d);
+        assert_eq!(std::fs::read_to_string(d.join(LEASE_FILE)).unwrap(), other);
+        std::fs::write(d.join(LEASE_FILE), format!("{}\n", std::process::id())).unwrap();
+        release_lease(&d);
+        assert!(!d.join(LEASE_FILE).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

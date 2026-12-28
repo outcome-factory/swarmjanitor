@@ -237,7 +237,10 @@ test("relief-denied: an act refused for want of permission is only named for a d
 	const goes = () => [folder("/t/root-owned", 9), folder("/t/fine", 1)];
 	const first = await make().run(goes());
 	assert.deepEqual([first.acted, first.named], [1, []]);
-	assert.equal(lines[0].class, "relief:EACCES");
+	// A refusal is handled (named for a day), so it carries no error class and is not sent as an error.
+	assert.equal(lines[0].class, undefined);
+	assert.equal(lines[0].relief, "remove");
+	assert.ok(lines[0].next);
 
 	// The next run, and a restarted engine, name it and do not try it again.
 	const again = make();

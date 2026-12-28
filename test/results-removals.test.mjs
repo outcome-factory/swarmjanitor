@@ -99,3 +99,29 @@ test("lines older than 60 days are dropped at the hour, and the file is append o
 	pruneResults(dir, { now });
 	assert.deepEqual(lines(dir).map((l) => l.n), [1]);
 });
+
+test("a restart in the middle of the ten minutes still counts the removal and finds the folder that came back", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sj-restart-"));
+	let t = Date.now();
+	const now = () => t;
+	const start = () => {
+		const check = createRemovalsCheck({ dir, now });
+		const relief = createRelief({ dir, now, onChecked: (r) => check.checked(r), act: async (item) => (item.path ? { removed: true } : { ended: "stopped" }) });
+		return { check, relief };
+	};
+	const path = join(dir, "back-after-restart");
+	const first = start();
+	await first.relief.run([folder(path, "dev-caches"), folder(join(dir, "stays-gone"), "r-b"), prog(7, "/opt/job --y", "r-p")]);
+	t += 60_000;
+	mkdirSync(path);
+	// The engine restarts here: new objects read their state from the settings folder.
+	t += 60_000;
+	const second = start();
+	t += 11 * 60_000;
+	second.relief.observe({ processes: [] });
+	second.check.hour();
+	const got = lines(dir);
+	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder" });
+	assert.deepEqual({ ...got[1], at: undefined }, { at: undefined, check: "removals", engine: "node", n: 3, stops: 1 });
+	assert.ok(!readFileSync(resultsFile(dir), "utf8").includes(path));
+});

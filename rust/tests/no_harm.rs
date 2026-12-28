@@ -63,7 +63,7 @@ const REPLACE_WRITER: &str = "replace.rs";
 const LIST_WRITER: &str = "transcripts.rs";
 /// The file that writes what the commands write: the metrics switch, a session-end notice and the canary halt.
 const CLI_WRITER: &str = "clifiles.rs";
-/// The file that appends the verdicts it gives on Node's saved facts, and rolls its output file by a rename.
+/// The file that appends the verdicts it gives on Node's saved facts; its tests write facts files. It rolls its output file through `replace::roll`.
 const CHOICE_WRITER: &str = "choice.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
@@ -250,9 +250,11 @@ fn only_the_replace_module_renames_a_temporary_file_over_a_state_file() {
         if name == REPLACE_SOURCE {
             // It removes only the temporary file it made, never a path it was given.
             assert_eq!(code.matches("fs::rename(&tmp, path)").count(), 1);
+            assert_eq!(code.matches("fs::rename(").count(), 2);
             assert_eq!(code.matches("remove_file").count(), 1);
             assert_eq!(code.matches("remove_file(&tmp)").count(), 1);
         } else {
+            assert!(!code.contains("fs::rename("), "{name} renames a file");
             assert!(
                 !code.contains("fs::rename(&tmp"),
                 "{name} renames a temporary file"
@@ -534,11 +536,9 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
     assert!(switch.contains("replace::replace(&file,"));
     assert!(!switch.contains("fs::rename"));
     assert_eq!(switch.matches("remove_file").count(), 2);
-    assert_eq!(switch.matches("remove_file(&file)").count(), 1);
-    assert_eq!(
-        switch.matches("remove_file(dir.join(LEASE_FILE))").count(),
-        1
-    );
+    // One drops a stale lease; the other is the release, which removes only a lease naming this process.
+    assert_eq!(switch.matches("remove_file(&file)").count(), 2);
+    assert!(switch.contains("fn release_lease"));
     // No other file signals, sets a priority or takes the lease: the acts are the only users of the system calls.
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
