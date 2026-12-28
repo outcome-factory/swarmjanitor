@@ -29,6 +29,7 @@ pub mod events;
 pub mod find;
 pub mod foldrules;
 pub mod fseventsd;
+pub mod fullpass;
 pub mod gitcli;
 pub mod gitobj;
 pub mod gitq;

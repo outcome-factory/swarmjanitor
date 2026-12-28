@@ -491,6 +491,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// One full-pass line in results.jsonl: the highest memory read during the pass, and whether it is the first pass of this code.
 			const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
 			let peakMb = rssMb();
+			const cpu0 = process.cpuUsage();
 			const peakTimer = setInterval(() => (peakMb = Math.max(peakMb, rssMb())), 1000);
 			peakTimer.unref();
 			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
@@ -500,7 +501,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 					if (stopped || out?.paused || out?.rest === "memory hot") return;
 					const afterUpdate = cache.data.passCommit !== commit;
 					cache.data.passCommit = commit;
-					appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate });
+					const used = process.cpuUsage(cpu0);
+					appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), cpuMs: Math.round((used.user + used.system) / 1000), afterUpdate });
 				})
 				.catch(() => clearInterval(peakTimer));
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);

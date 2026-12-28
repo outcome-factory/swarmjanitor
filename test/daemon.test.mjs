@@ -1016,6 +1016,7 @@ test("full-pass-line: a full pass adds one results line with its highest memory,
 	const [first] = read();
 	assert.equal(first.engine, "node");
 	assert.ok(Number.isFinite(first.mb) && first.mb > 0, JSON.stringify(first));
+	assert.ok(Number.isFinite(first.cpuMs) && first.cpuMs >= 0, JSON.stringify(first));
 	assert.equal(first.afterUpdate, true);
 	assert.ok(!Number.isNaN(Date.parse(first.at)));
 });
