@@ -27,6 +27,7 @@ import { judgeService } from "./judge.mjs";
 import { parseJobs } from "./launchd.mjs";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withEngineLease } from "./engine-switch.mjs";
 import { errorClass } from "./metrics.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
@@ -276,6 +277,8 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 	let coolSince = null;
 	let lastReapplyAt = -Infinity;
 	let running = null;
+	// Every signal and launchctl change runs under the engine lease: acts only while the setting names node; a restore only takes the lease (it undoes, so it runs whatever the setting says).
+	const lease = (engine, fn) => withEngineLease(dir, engine, fn);
 	const start = (what, job) => {
 		running = job()
 			.then((line) => line && log({ guard: "services", [what]: line }))
@@ -298,7 +301,7 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 			if (leftover) {
 				leftover = acted = false;
 				lastSwitchAt = t;
-				return start("restored", async () => ({ why: "engine start", ...(await restoreAll(dir, deps)) }));
+				return start("restored", async () => ({ why: "engine start", ...(await lease(null, () => restoreAll(dir, deps))) }));
 			}
 			const list = serviceList(s);
 			if (!acted && warm && s.on && t - lastSwitchAt >= m.minGapMs) {
@@ -306,18 +309,24 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 				lastSwitchAt = lastReapplyAt = t;
 				const why = pressed ? `memory ${reading.pressure}` : `CPU over ${m.actCpuPct} percent for ${m.actCpuMs / 1000} seconds`;
 				start("off", async () => {
-					const r = await switchOff(dir, list, { now, ...deps }, m.busyCpuPct);
+					const r = await lease("node", () => switchOff(dir, list, { now, ...deps }, m.busyCpuPct));
+					if (r.refused) {
+						acted = false;
+						return { why, refused: r.why };
+					}
 					return { why, off: r.off.map((x) => x.label), paused: r.paused.map((x) => x.label), slowed: r.slowed.map((x) => x.label), system: r.system, helper: r.helper };
 				});
 			} else if (acted && coolSince !== null && t - coolSince >= m.coolMs && t - lastSwitchAt >= m.minGapMs) {
 				acted = false;
 				lastSwitchAt = t;
-				start("restored", async () => ({ why: `cool for ${m.coolMs / 60_000} minutes`, ...(await restoreAll(dir, deps)) }));
+				start("restored", async () => ({ why: `cool for ${m.coolMs / 60_000} minutes`, ...(await lease(null, () => restoreAll(dir, deps))) }));
 			} else if (acted && t - lastReapplyAt >= m.reapplyEveryMs) {
 				lastReapplyAt = t;
 				start("reapplied", async () => {
 					// No record: `swarmjanitor services restore` restored all; the gap holds the next act.
-					if (!(await reapply(dir, list, deps, m.busyCpuPct))) {
+					const r = await lease("node", () => reapply(dir, list, deps, m.busyCpuPct));
+					if (r?.refused) return { refused: r.why };
+					if (!r) {
 						acted = false;
 						lastSwitchAt = now();
 					}
@@ -335,7 +344,7 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 			leftover = acted = false;
 			if (!readRecord(dir)) return;
 			try {
-				log({ guard: "services", restored: { why: "engine stop", ...(await restoreAll(dir, deps)) } });
+				log({ guard: "services", restored: { why: "engine stop", ...(await lease(null, () => restoreAll(dir, deps))) } });
 			} catch (e) {
 				log({ guard: "services", error: String(e?.message ?? e), class: errorClass("guard-services", e) });
 			}
