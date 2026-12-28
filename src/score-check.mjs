@@ -34,7 +34,7 @@ const sum = (xs) => xs.reduce((n, x) => n + (Number.isFinite(x) ? x : 0), 0);
 const round = (x, k) => Math.round(x * 10 ** k) / 10 ** k;
 
 /** The 11 numbers for [from, to), read from the log lines and the status file. A number the log cannot give is null. */
-export function numbersFromLog(lines, status, from, to) {
+function numbersFromLog(lines, status, from, to) {
 	const at = (l) => Date.parse(l.at);
 	const times = lines.map(at).filter(Number.isFinite);
 	const none = Object.fromEntries(CASES.map((c) => [c, null]));
