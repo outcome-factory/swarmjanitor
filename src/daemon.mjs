@@ -114,6 +114,7 @@ import { rotateLog } from "./history.mjs";
 import { checkHours, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
+import { scoreHour } from "./score-check.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 import { createFactsLog, plantPrograms, writeChoiceHour } from "./choices.mjs";
 import { setFactsSink } from "./judge.mjs";
@@ -918,6 +919,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				checkHours(dir, { totals });
 			} catch (e) {
 				log({ historyHour: "failed", error: String(e?.message ?? e) });
+			}
+			// The 11 score numbers against the log, once an hour (score-check.mjs); a fault is one log line.
+			try {
+				scoreHour({ dir });
+			} catch (e) {
+				log({ scoreHour: "failed", error: String(e?.message ?? e) });
 			}
 			if (!stopped) await checkTickets();
 		});
