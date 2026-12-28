@@ -15,14 +15,16 @@ import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
+import { EXPLAIN, helpNumbers } from "./help.mjs";
 import { readHistory } from "./history.mjs";
 import { HOUR_MS } from "./hourly.mjs";
 import { reportFile } from "./report.mjs";
 import { readTotals } from "./totals.mjs";
 import { STATES, statusFile } from "./status.mjs";
+import { clearedLines } from "./totals.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
-const API_VERSION = "1.5.0";
+const API_VERSION = "1.6.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const MINUTE_MS = 60_000;
@@ -360,10 +362,18 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			});
 			return { data: { windows } };
 		},
+		help() {
+			// The numbers of the "how much it helped" panel, from helpNumbers (src/help.mjs): the check script works them out again.
+			const to = Math.floor(now() / MINUTE_MS) * MINUTE_MS;
+			const lines = engineLog();
+			const windows = WINDOWS.map(([window, ms]) => ({ window, from: new Date(to - ms).toISOString(), to: new Date(to).toISOString(), ...helpNumbers(lines, { from: to - ms, to }) }));
+			return { data: { windows, explain: EXPLAIN } };
+		},
 		cleared(q) {
-			// The line-by-line history is OSS-5020's: until it is kept the list is empty, which the dashboard shows as nothing yet.
+			// From the kept hourly totals (src/totals.mjs), never the engine log.
 			const period = oneOf(q, "period", ["today", "7d", "30d", "all"], "7d");
-			return { page: [], data: { period, disk: [] } };
+			const { items, disk } = clearedLines(dir, { period, now: now() });
+			return { page: items, data: { period, disk } };
 		},
 		totals() {
 			const saved = readJson(reportFile(dir));
@@ -374,13 +384,13 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			return { data: { since: Number.isFinite(saved?.dayFrom) ? new Date(saved.dayFrom).toISOString() : null, acts, total } };
 		},
 	};
-	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/cleared": "cleared", "/v1/scorecard": "scorecard", "/v1/plan": "plan", "/v1/counts": "counts" };
+	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/cleared": "cleared", "/v1/scorecard": "scorecard", "/v1/help": "help", "/v1/plan": "plan", "/v1/counts": "counts" };
 
 	function answer(path, q = new URLSearchParams()) {
 		try {
 			const name = ROUTES[path];
 			if (!name) throw new Refused(404, "not-found", "no such read");
-			const page = ["state", "totals", "scorecard", "plan", "counts"].includes(name) ? null : pageOf(q);
+			const page = ["state", "totals", "scorecard", "help", "plan", "counts"].includes(name) ? null : pageOf(q);
 			const r = reads[name](q);
 			// The cursor follows the whole data, never the page asked for, so a reader's `since` holds across pages.
 			const fingerprint = JSON.stringify([r.data, r.page ?? null]);
