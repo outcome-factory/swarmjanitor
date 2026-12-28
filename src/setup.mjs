@@ -33,7 +33,7 @@ import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
 import { NODE_ENGINE } from "../ops/release.mjs";
 import { updateCheck } from "./results.mjs";
-import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
+import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
 import { readSetting, writeSettings } from "./settings.mjs";
 import { writeJson, writeText } from "./state-file.mjs";
@@ -608,9 +608,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		if (rust.built) {
 			changes.push("built the Rust engine");
 			// Its own job, never the Node engine's: a new binary starts under the same label.
-			const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 			try {
-				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${RUST_LABEL}`]);
+				kickstart(RUST_LABEL, { launchctl, uid, restart: true });
 			} catch {}
 			// One line in results.jsonl for each update of the Rust engine: did the new binary still read the same folders?
 			let commit = installed ?? "unknown";
@@ -637,9 +636,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			}
 			state.bad = bad;
 			state.fails = 0;
-			const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 			try {
-				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
+				kickstart(LABEL, { launchctl, uid, restart: true });
 			} catch {}
 			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] }, false);
 		}
@@ -665,9 +663,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 	const built = buildProbe(root, swift);
 	if (built.error) problems.push(`probe not rebuilt: ${built.error}`);
 	if (existsSync(join(root, ".git")) && engineWalking(dir, { alive, now })) return out({ changes: [`the engine walks: a later run restarts it on ${installed}`], problems });
-	const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 	try {
-		loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
+		kickstart(LABEL, { launchctl, uid, restart: true });
 	} catch {
 		// the engine job is not loaded: nothing to restart
 	}

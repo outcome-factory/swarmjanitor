@@ -8,6 +8,7 @@ import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { platform } from "../platform/index.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 const CLAUDE_APP_DIR_RE = /^Claude(-.+)?$/;
 const VM_BUNDLE = "claudevm.bundle";
@@ -24,6 +25,7 @@ const notALink = ({ path }) => (lstatSync(path, { throwIfNoEntry: false })?.isSy
 
 export default {
 	...ruleFacts("claude-vm-images"),
+	kind: KINDS.caches,
 	checks: [notALink],
 	find({ vmRoots = vmBundleRoots(), uid = platform.userId?.() } = {}) {
 		const found = [];
