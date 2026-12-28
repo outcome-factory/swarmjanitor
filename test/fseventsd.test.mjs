@@ -174,7 +174,8 @@ test("the only sudo command is the old one-command restart, tried without a pass
 			if (/with administrator privileges/.test(line)) admin.push(f);
 		});
 	}
-	assert.deepEqual([...new Set(found)], ["src/fseventsd.mjs"], "sudo appears only in the old restart command");
+	// src/docker-images.mjs runs sudo inside the Colima virtual machine (fstrim), never on the Mac.
+	assert.deepEqual([...new Set(found)].sort(), ["src/docker-images.mjs", "src/fseventsd.mjs"], "sudo appears only in the old restart command and the in-VM fstrim");
 	assert.deepEqual(LEGACY_RESTART, ["sudo", "-n", "/usr/bin/killall", "fseventsd"]);
 	// Nothing asks for administrator rights through a script: the Spotlight helper is the Mac app's signed launch daemon.
 	assert.deepEqual(admin, []);

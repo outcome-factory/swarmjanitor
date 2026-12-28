@@ -99,10 +99,11 @@ import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
+import { DOCKER_MARKS, dockerImagesPass } from "./docker-images.mjs";
 import { RULES_DIR, createRegistry, folderFinders, plainKind, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
-import { createSettings } from "./settings.mjs";
+import { createSettings, touchLease, withEngineLease } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells, passPrint } from "./spells.mjs";
 import { createSizer } from "./sizer.mjs";
@@ -606,6 +607,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// `scope`: the walk asks only the rules whose owner is a session, and keeps every other cached verdict.
 	// `memory`: the walk of a memory spell: only the rebuildable-folder rules (rebuildable: true) are asked, space counts
 	// as low for them, and memory being hot does not end it (its time does).
+	// When the Docker images were last looked at (src/docker-images.mjs): at most every DOCKER_MARKS.lookEveryMs.
+	let dockerAt = 0;
 	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false, memory = false, paced = false } = {}) {
 		const began = performance.now();
 		const mine = epoch;
@@ -628,7 +631,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
 		const judging = !memory && canary.planted().length > 0;
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
-		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0 };
+		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0, docker: 0 };
 		const timed = async (stage, work) => {
 			const t0 = performance.now();
 			if (epoch === mine) Object.assign(at, { stage, stageAt: Date.now() });
@@ -819,6 +822,19 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const whole = !walked.left && !walked.rest && !scope;
 		if (whole) report.sawSlow(held);
 		await writeSt(whole);
+		// Docker images no container uses and a registry still has: recorded each look, removed only while space is low and
+		// only while this engine is the one that cleans. A look that fails is a log line and the walk goes on.
+		if (!scope && !memory && Date.now() - dockerAt >= DOCKER_MARKS.lookEveryMs) {
+			dockerAt = Date.now();
+			await timed("docker", async () => {
+				try {
+					const r = await withEngineLease(dir, "node", () => dockerImagesPass({ dir, lowSpace: seen.lowSpace, stillLow: () => diskMark.pressed(), report, deps: { touch: () => touchLease(dir) } }));
+					if (r?.hosts) log({ docker: { hosts: r.hosts, images: r.seen, removed: r.removed, kept: r.kept, freedBytes: r.freedBytes, ...(r.stopped ? { stopped: r.stopped } : {}) } });
+				} catch (e) {
+					log({ docker: "failed", error: String(e?.message ?? e) });
+				}
+			});
+		}
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
 		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };
