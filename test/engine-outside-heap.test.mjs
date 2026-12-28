@@ -11,7 +11,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,10 +76,13 @@ test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk
 		const start = await outside();
 		for (let round = 0; round < ROUNDS; round++) {
 			const tree = join(root, `desk-test-${round}`);
+			// Built beside the root and moved in whole: a walk that met the tree half made, on a slow machine, would hold it as still changing and never remove it.
+			const made = mkdtempSync(join(tmpdir(), "made-"));
 			for (let d = 0; d < DIRS; d++) {
-				mkdirSync(join(tree, `d${d}`, "deep"), { recursive: true });
-				for (let f = 0; f < FILES; f++) writeFileSync(join(tree, `d${d}`, "deep", `f${f}.txt`), "x");
+				mkdirSync(join(made, `d${d}`, "deep"), { recursive: true });
+				for (let f = 0; f < FILES; f++) writeFileSync(join(made, `d${d}`, "deep", `f${f}.txt`), "x");
 			}
+			renameSync(made, tree);
 			const hour = next((o) => o.selfHour, `round ${round} hour line`);
 			const guard = next((o) => o.guard === "spotlight", `round ${round} guard run`);
 			// A session's end walks only the sessions' folders, so the whole walk that removes the tree is the one 4 seconds after the last.
