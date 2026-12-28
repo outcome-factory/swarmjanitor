@@ -23,12 +23,16 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard still tries the same one-command rule when the Mac app's helper is off).
 - **`swarmjanitor update`** moves the installed git checkout to the newest release, never to a merge between two releases. It
-  restarts the engine through launchd, after building the probe again, whenever the code the engine started from
-  (`engine.json` beside its lock) differs from the installed copy. While the engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
+  restarts the engine through launchd, after building the probe again, whenever a file the Node engine runs differs between the code it started from
+  (`engine.json` beside its lock) and the installed copy. While the engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
   is left running, and a later run restarts it once the walk ends. Nothing else restarts it for new code, so one release is one restart. The update job runs it with `--auto` every 5 minutes, which does nothing unless
-  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. A release is made at most once a day, from the
-  commit of main that passed the daily run of every check, and only when the code an installed copy runs changed
-  (`.github/workflows/release.yml`); a fix that cannot wait is released by starting that workflow by hand. The same run loads the engine job again when its file exists but the job is not loaded, and prints
+  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. Each merge to main that changes what an installed copy runs
+  (`src/`, `bin/`, `mac/` except its tests, `rust/` except its tests, `package.json`, `ops/error-tickets.mjs`; one list, `ops/release.mjs`) is released at once by
+  `.github/workflows/release.yml`, with the next version after the newest release tag; a merge of only words, tests or CI files makes none. Two merges
+  close together never repeat a version, since each run compares main with the newest tag and a later run covers what an earlier one missed. Nothing waits
+  for a schedule: the daily run of `ci` is a safety check and starts no release. A pull request whose merge makes a release shows the job `release due`
+  (skipped when it makes none; not a required check). A release can also be started by hand. An update restarts only the engine whose own files changed:
+  a release that changes only `rust/` builds and restarts the Rust engine and leaves the Node engine running, and one that changes only the Node files does the reverse. The same run loads the engine job again when its file exists but the job is not loaded, and prints
   `loaded the engine job again`. A reload of a job tries its bootstrap for about 10 seconds, until launchd has let go
   of the old job, and a failed one names launchctl's own error. The engine names the commit it runs in its start line
   and in each self line (`commit`), and at start brings an update job written by an older setup up to date.
