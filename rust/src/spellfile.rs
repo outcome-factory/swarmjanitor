@@ -4,6 +4,7 @@
 //! constant below, never an argument.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 /// The file an open spell is kept in.
@@ -11,9 +12,7 @@ pub const SPELL_FILE: &str = "rust-spell.json";
 
 /// Keeps `text` as `rust-spell.json`, written to a temporary name and renamed over it, so a reader never sees half a file.
 pub fn save(dir: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{SPELL_FILE}.{}.tmp", std::process::id()));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, dir.join(SPELL_FILE))
+    crate::replace::replace(&dir.join(SPELL_FILE), |w| w.write_all(text.as_bytes()))
 }
 
 /// Reads `rust-spell.json` and removes it, so a spell is carried once. `None` when there is none.
