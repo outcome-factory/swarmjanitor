@@ -91,6 +91,20 @@ Once a hour, and at a stop. Every value is a count or a time in whole numbers.
 | `acts_known` | acts done whose item has a known app (a yes or no only: never the app, its company, source, session or path) |
 | `acts_unknown` | acts done whose item has no known app |
 
+#### `usage_daily`
+
+Once a day. Every value is a count, a yes or no, or a version.
+
+| Property | Value |
+|---|---|
+| `version` | the swarmjanitor version |
+| `new_install` | whether this install made its id within the day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
+| `days` | the days the counts cover |
+| `runs` | fast and slow loop runs |
+| `hot_spells_ended` | times the verdict went from hot to cool |
+| `agents_run` | acts done on items an agent left (a count only: never the app, source, session or path) |
+| `fleet_size_max` | the most processes the engine read in one fast run |
+
 #### `$exception`
 
 At most once a hour for each error class. PostHog's error tracking keeps one issue for each class.

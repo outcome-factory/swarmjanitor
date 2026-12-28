@@ -1,30 +1,33 @@
-# One release a day at most: the commit of main that passed the daily run of every check, when the code an installed copy
-# runs changed since the last release (ops/release.mjs). An installed copy updates only to a release, so its engine
-# restarts at most once a day. A day whose daily run fails, or gets no Mac, has no release: the next day's takes its changes.
-# A run started by hand releases main as it is, for a fix that cannot wait; check that its pull request was green.
+# Each merge to main that changes what an installed copy runs is released at once (ops/release.mjs decides; the pull
+# request run of ci shows the same decision beforehand as the job `release due`). A merge of words, tests or CI files
+# releases nothing. The next version counts up from the newest release tag, and the files are compared with that tag,
+# so two merges close together never repeat a version and a later run covers what an earlier one missed. Runs wait for
+# each other, never overlap. An installed copy updates only to a release, and `swarmjanitor update` restarts only the
+# engine whose own files changed. No schedule starts or holds a release. A run started by hand releases main as it is.
 name: release
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
+  push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency: release
+# One release at a time; a run that waits is replaced by a newer one, which covers the same changes.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' || github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write # the tag and its release
     env:
-      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -39,7 +42,7 @@ jobs:
         run: |
           version=$(node ops/release.mjs)
           if [ -z "$version" ]; then
-            echo "No release: nothing an installed copy runs changed." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "No release: nothing an installed copy runs changed since the last release." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           gh release create "$version" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$version" --generate-notes
