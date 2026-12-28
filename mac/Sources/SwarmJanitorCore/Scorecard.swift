@@ -103,7 +103,15 @@ public enum ScorecardView {
         /// Where the spell starts in the window, 0 to 1.
         public var position: Double
         public var id: Int { index }
+        /// The letter drawn over the bar, so memory and CPU differ by more than colour.
+        public var letter: String { ScorecardView.letter(kind) }
     }
+
+    /// M for a memory spell, C for a CPU spell.
+    public static func letter(_ kind: String) -> String { kind == "memory" ? "M" : "C" }
+
+    /// The legend of the hot graph: each letter with its colour and meaning.
+    public static let hotLegend = "M (orange, tall): memory. C (blue, short): CPU."
 
     /// The hot graph's points: one bar for each spell, placed by its start inside the window. nil when not measured.
     public static func bars(_ w: Scorecard.Window) -> [Bar]? {
