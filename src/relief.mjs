@@ -103,7 +103,7 @@ function writeList(file, list) {
  * order, or `{ error }` where its delete failed. `dir` keeps the paused list and the respawning names.
  */
 export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {}, onBack = () => {}, onChecked = () => {} }) {
-	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json") };
+	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json"), ended: join(dir, "ended.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
 	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
@@ -146,7 +146,11 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		return false;
 	};
 	/** key -> { at, folder, bytes } of what was ended or removed in the last `respawnMs`. */
-	const ended = new Map();
+	const ended = new Map((files ? readList(files.ended) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])).map((e) => [e[0], { at: e[1], folder: e[2] === 1, bytes: Number(e[3]) || 0, rule: typeof e[4] === "string" ? e[4] : null }]));
+	/** Keeps the open checks across a restart, as `[key, at, folder (1 or 0), bytes, rule]`: a restart must not drop a removal whose ten minutes are still open. */
+	const saveEnded = () => {
+		if (files) writeList(files.ended, [...ended].map(([k, e]) => [k, e.at, e.folder ? 1 : 0, e.bytes, e.rule]));
+	};
 
 	const save = () => {
 		if (!files) return;
@@ -164,6 +168,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		ended.delete(key);
 		respawning.set(key, now());
 		if (folder) keptFolders.add(key);
+		saveEnded();
 		log({ relief: "respawning", name: key });
 		onBack({ name: key, folder });
 		save();
@@ -187,7 +192,9 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		} catch (e) {
 			return items.map((item) => failed(item, "remove", e));
 		}
-		return items.map((item, i) => (results[i]?.error ? failed(item, "remove", results[i].error) : took(item, results[i] ?? {})));
+		const done = items.map((item, i) => (results[i]?.error ? failed(item, "remove", results[i].error) : took(item, results[i] ?? {})));
+		saveEnded();
+		return done;
 	};
 	const failed = (item, what, e) => {
 		const refused = DENIED.has(e?.code);
@@ -220,6 +227,11 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item), rule: item.rule ?? null });
 		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered || r.resumed);
 	};
+	const oneKept = async (item) => {
+		const done = await one(item);
+		saveEnded();
+		return done;
+	};
 
 	/** Drops a hold's record only once the resume signal went out: with no process list it stays, and a later resume sends it. */
 	const unhold = async (p) => {
@@ -242,6 +254,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		observe({ processes = [] } = {}) {
 			const t = now();
 			const list = processes ?? [];
+			const before = ended.size;
 			for (const [key, e] of ended) {
 				const stop = !e.folder;
 				const again = stop ? list.find((p) => p.command === key && (p.started ?? 0) >= e.at) : null;
@@ -255,6 +268,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 					onChecked({ rule: e.rule, stop, back: false, fault: false });
 				}
 			}
+			if (ended.size !== before) saveEnded();
 		},
 
 		/**
@@ -294,13 +308,13 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 				}
 				await flush();
 				if (spent()) waiting++;
-				else if (await one(item)) acted++;
+				else if (await oneKept(item)) acted++;
 			}
 			await flush();
 			const left = [];
 			for (const item of rebuildable.sort(bySize)) {
 				if (left.length || spent() || !pressed()) left.push(keyOf(item));
-				else if (await one(item)) acted++;
+				else if (await oneKept(item)) acted++;
 			}
 			return { acted, named, left, ...(waiting ? { waiting } : {}) };
 		},
