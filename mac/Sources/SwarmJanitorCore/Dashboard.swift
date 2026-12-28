@@ -121,12 +121,13 @@ public enum Dashboard {
         var countsKey: String? { self == .day ? "day" : self == .week ? "week" : nil }
     }
 
-    /// Everything the window shows, from the four reads. A part that did not answer is nil.
+    /// Everything the window shows, from its reads. A part that did not answer is nil.
     public struct Snapshot: Equatable, Sendable {
         public var reading: Reading
         public var counts: WindowCounts?
         public var plan: Plan?
         public var scorecard: Scorecard?
+        public var help: Help?
     }
 
     public static func readAll(_ get: ApiTransport) -> Snapshot {
@@ -134,7 +135,8 @@ public enum Dashboard {
             get(path).flatMap { try? JSONDecoder().decode(type, from: $0) }
         }
         return Snapshot(reading: read(get), counts: decode(countsPath, WindowCounts.self),
-                        plan: decode(planPath, Plan.self), scorecard: decode(scorecardPath, Scorecard.self))
+                        plan: decode(planPath, Plan.self), scorecard: decode(scorecardPath, Scorecard.self),
+                        help: decode(HelpView.path, Help.self))
     }
 
     // MARK: values: a null or missing answer is "not measured", never 0
@@ -258,6 +260,7 @@ public enum Dashboard {
         case countsPath: return madeUpCounts
         case planPath: return madeUpPlan
         case scorecardPath: return ScorecardView.madeUp
+        case HelpView.path: return HelpView.madeUp
         default: return nil
         }
     }
