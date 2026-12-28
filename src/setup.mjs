@@ -28,6 +28,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MARKS } from "./engine.mjs";
+import { FINDS_FINISHED_LABEL, ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
@@ -378,6 +379,13 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		const r = await ensureErrorTicketsJob({ home, root: dirname(dirname(scriptPath)), config: tickets, nodePath, ...opts });
 		if (r.error) problems.push(r.error);
 		else if (r.changed || r.reloaded) changes.push(`loaded the job ${ERROR_TICKETS_LABEL}`);
+	}
+
+	const finds = findsFinishedConfig(dir);
+	if (finds) {
+		const r = await ensureFindsFinishedJob({ home, root: dirname(dirname(scriptPath)), config: finds, nodePath, ...opts });
+		if (r.error) problems.push(r.error);
+		else if (r.changed || r.reloaded) changes.push(`loaded the job ${FINDS_FINISHED_LABEL}`);
 	}
 
 	const command = hookCommand(nodePath, scriptPath);
