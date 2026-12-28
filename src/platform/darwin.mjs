@@ -569,6 +569,16 @@ export function launchctlList({ execImpl = execFile } = {}) {
 const ctl = (o) => o.launchctl ?? defaultLaunchctl;
 const uidOf = (o) => o.uid ?? userId();
 
+/** One launchctl verb on one job of this user's GUI domain (`launchctl <verb> [flags] gui/<uid>/<label>`); throws with launchctl's own text. */
+export function launchctlJob(verb, label, o = {}, flags = []) {
+	ctl(o)([verb, ...flags, `gui/${uidOf(o)}/${label}`]);
+}
+
+/** Starts a job now; `restart: true` ends a running one first (`-k`). The one kickstart of the engine. */
+export function kickstart(label, o = {}) {
+	launchctlJob("kickstart", label, o, o.restart ? ["-k"] : []);
+}
+
 /**
  * Bootout returns before launchd has let go of the job; a bootstrap until then fails ("5: Input/output error").
  * So a bootstrap is tried BOOTSTRAP_TRIES times, BOOTSTRAP_WAIT_MS apart: about 10 seconds in all.
