@@ -350,7 +350,8 @@ engine removes something it should not, or stops, set it back to `node`: no buil
 - The switch writes one key of `settings.json` and keeps every other key, the logs, the day in progress and the alert
   hour. A `settings.json` that is not a JSON object is never overwritten.
 - The Rust acts (`rust/src/act.rs`) are the five acts above with the same checks. The Rust engine's loop does not call
-  them yet; until it does, the Rust engine only reads and logs.
+  them yet; until it does, the Rust engine only reads and logs, and `swarmjanitor engine rust` is refused with a reason
+  so that cleaning never stops.
 - A Mac with no Rust and no Node can run the release binary `swarmjanitor-rs`: it links only system libraries, and the
   `mac` job of CI runs it with neither on the path.
 
