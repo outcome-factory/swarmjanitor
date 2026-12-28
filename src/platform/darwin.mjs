@@ -116,7 +116,11 @@ export async function rmTree(path, { execImpl = execFileP } = {}) {
 		await execImpl(RM_BIN, [...RM_FLAGS, "--", path]);
 	} catch (e) {
 		const said = String(e?.stderr ?? "").split("\n")[0];
-		throw Object.assign(new Error(said || String(e?.message ?? e)), { code: CODE_OF.get(said.slice(said.lastIndexOf(": ") + 2).toLowerCase()) ?? e?.code });
+		const code = CODE_OF.get(said.slice(said.lastIndexOf(": ") + 2).toLowerCase()) ?? e?.code;
+		const err = Object.assign(new Error(said || String(e?.message ?? e)), { code });
+		// rm ended with an exit number (or a signal) and words no system error matches: class it `Exited`, not a bare `Error`.
+		if (typeof code !== "string") err.name = "Exited";
+		throw err;
 	}
 }
 
@@ -188,57 +192,68 @@ async function ownFoldersWritable(path, uid) {
 
 // ── probes ──────────────────────────────────────────────────────────────────
 
-// Every process's current working directory, in lsof's machine-readable
-// field form (`p<pid>` / `fcwd` / `n<path>` records). -n/-P skip DNS and port
-// lookups, -w drops warnings; a clean run exits 0 in ~0.2s.
-const LSOF_ARGS = ["-n", "-P", "-w", "-d", "cwd", "-F", "pn"];
-const LSOF_OPTS = { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 };
+// The one door to lsof. -n/-P skip DNS and port lookups, -w drops warnings; with `pids` only those processes are
+// asked (`-a -p`), so lsof reads a few processes, not every one on the Mac. Gives the output text, "" when nothing
+// matched (lsof exits 1 with no output), or null when it could not be run or read: a caller treats null as unread.
+// A gone pid in `pids` makes lsof exit 1 beside the output of the others: that output is kept.
+export async function lsof(args, { pids = null, timeout = 20_000, maxBuffer = 64 * 1024 * 1024, execImpl = execFileP } = {}) {
+	if (pids && pids.length === 0) return "";
+	const argv = ["-n", "-P", "-w", ...(pids ? ["-a", "-p", pids.join(",")] : []), ...args];
+	try {
+		return String((await execImpl(LSOF_BIN, argv, { encoding: "utf8", timeout, maxBuffer, killSignal: "SIGKILL" })).stdout ?? "");
+	} catch (e) {
+		const out = String(e?.stdout ?? "");
+		return out || e?.code === 1 ? out : null;
+	}
+}
 
 // In the C locale of a scheduled job lsof writes a byte it cannot print as \xHH.
 const unescapeBytes = (path) => path.replace(/(?:\\x[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replace(/\\x/gi, ""), "hex").toString("utf8"));
 
 /**
- * Pure: the cwd paths in lsof `-F pn` output. An escaped path is listed both as
- * printed and as read back, since a real name can hold the same characters.
+ * Pure: lsof `-F` output as pid -> `{ pid, command, files }`, each file `{ fd, type, dev, name, printed }`: `name` is the
+ * path with its \xHH bytes decoded, `printed` as lsof wrote it (a real name can hold the same characters). A field
+ * the output lacks is "".
+ */
+export function parseLsof(stdout) {
+	const out = new Map();
+	let proc = null;
+	let file = null;
+	for (const line of String(stdout ?? "").split("\n")) {
+		const [k, v] = [line[0], line.slice(1)];
+		if (k === "p") out.set(Number(v), (proc = { pid: Number(v), command: "", files: [] })), (file = null);
+		else if (!proc) continue;
+		else if (k === "c") proc.command = v;
+		else if (k === "f" || (k === "n" && (!file || file.printed !== ""))) proc.files.push((file = { fd: k === "f" ? v : "", type: "", dev: "", name: "", printed: "" }));
+		if (!file) continue;
+		if (k === "t") file.type = v;
+		else if (k === "d") file.dev = v;
+		else if (k === "n") [file.printed, file.name] = [v, unescapeBytes(v)];
+	}
+	return out;
+}
+
+/**
+ * Pure: the cwd paths in lsof `-F pn` output. An escaped path is listed both as printed and as read back, since a real
+ * name can hold the same characters.
  */
 export function parseLsofCwds(stdout) {
-	return String(stdout ?? "")
-		.split("\n")
-		.filter((l) => l.startsWith("n") && l.length > 1)
-		.flatMap((l) => {
-			const printed = l.slice(1);
-			const read = unescapeBytes(printed);
-			return read === printed ? [printed] : [printed, read];
-		});
+	return [...parseLsof(stdout).values()]
+		.flatMap((p) => p.files)
+		.filter((f) => f.printed !== "")
+		.flatMap((f) => (f.name === f.printed ? [f.printed] : [f.printed, f.name]));
 }
 
 /** Every live process's cwd, or `null` when lsof could not be run cleanly. */
 export async function liveCwds({ execImpl = execFileP } = {}) {
-	try {
-		const { stdout } = await execImpl(LSOF_BIN, LSOF_ARGS, LSOF_OPTS);
-		return parseLsofCwds(stdout);
-	} catch {
-		return null;
-	}
+	const out = await lsof(["-d", "cwd", "-F", "pn"], { timeout: 30_000, execImpl });
+	return out === null ? null : parseLsofCwds(out);
 }
 
 /** Every open file path on the system from one lsof pass, or null when lsof failed. */
 export async function openFilePaths({ execImpl = execFileP } = {}) {
-	try {
-		const { stdout } = await execImpl(LSOF_BIN, ["-n", "-P", "-w", "-F", "n"], { maxBuffer: 512 * 1024 * 1024, timeout: 120_000 });
-		return parseLsofCwds(stdout);
-	} catch {
-		return null;
-	}
-}
-
-function parseLockHolders(stdout) {
-	const holders = [];
-	for (const line of String(stdout ?? "").split("\n")) {
-		if (line.startsWith("p")) holders.push({ pid: line.slice(1), command: "" });
-		else if (line.startsWith("c") && holders.length) holders.at(-1).command = line.slice(1);
-	}
-	return holders;
+	const out = await lsof(["-F", "n"], { timeout: 120_000, maxBuffer: 512 * 1024 * 1024, execImpl });
+	return out === null ? null : parseLsofCwds(out);
 }
 
 /**
@@ -246,14 +261,8 @@ function parseLockHolders(stdout) {
  * only those processes are asked: lsof then reads a few processes, not every one on the Mac (0.4 seconds).
  */
 export async function fileHolders(file, { execImpl = execFileP, pids = null } = {}) {
-	let stdout;
-	try {
-		stdout = (await execImpl(LSOF_BIN, ["-n", "-P", "-w", "-F", "pc", ...(pids ? ["-a", "-p", pids.join(",")] : []), file], { timeout: 30_000 })).stdout;
-	} catch (e) {
-		// lsof exits 1 with no output when nobody holds the file
-		stdout = e?.stdout;
-	}
-	return parseLockHolders(stdout);
+	const out = await lsof(["-F", "pc", file], { pids, timeout: 30_000, execImpl });
+	return [...parseLsof(out).values()].map((p) => ({ pid: String(p.pid), command: p.command }));
 }
 
 // The free-space figure lives on the data volume; `/` is the sealed system one.

@@ -33,4 +33,13 @@ import Testing
         let item = ItemsAnswer.Item(path: "/a/b", agent: nil, session: nil, kind: "k", reason: "")
         #expect(ItemGroups.line(item) == "b: no reason given")
     }
+
+    @Test func theWindowShowsAtMostFiveRowsAndCountsTheRest() {
+        let items = (1...20).map { ItemsAnswer.Item(path: "/tmp/f\($0)", agent: nil, session: nil, kind: "k", reason: "r") }
+        let group = ItemGroups.Group(name: "never", title: "Never cleared", total: 41, items: items, read: true)
+        let shown = ItemGroups.windowLines(group)
+        #expect(shown.rows.count == 5)
+        #expect(shown.more == 36)
+        #expect(ItemGroups.windowLines(groups()[0]).more == 0)
+    }
 }
