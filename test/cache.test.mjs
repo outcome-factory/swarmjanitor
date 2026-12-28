@@ -3,7 +3,7 @@
 // nested verdict.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -59,4 +59,16 @@ test("cache-read-pieces: a file cut short is an empty cache, never half of one",
 		assert.throws(() => readCache(join(dir, "cache.json"), 50), SyntaxError, `cut at ${cut} of ${text.length}`);
 		assert.deepEqual(openCache(dir).data.verdicts, {});
 	}
+});
+
+test("save writes nothing while settings.json names the Rust engine, and writes again once it names Node", () => {
+	const dir = folder();
+	const file = join(dir, "cache.json");
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "rust" }));
+	const cache = openCache(dir);
+	cache.save();
+	assert.equal(existsSync(file), false);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	cache.save();
+	assert.equal(existsSync(file), true);
 });
