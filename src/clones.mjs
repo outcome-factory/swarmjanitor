@@ -12,9 +12,9 @@ import { platform, within } from "./platform/index.mjs";
 import { walkDirs } from "./walk.mjs";
 
 /** The deepest level a clone is looked for (1 = right inside a root). */
-export const CLONE_DEPTH = 6;
+const CLONE_DEPTH = 6;
 /** The most folders one root's walk visits: a temp folder of tens of thousands of folders must not stall the walk. */
-export const CLONE_VISITS = 20_000;
+const CLONE_VISITS = 20_000;
 
 /** True when `path` has a `.git` folder of its own. */
 function holdsGitFolder(path) {

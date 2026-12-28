@@ -1325,7 +1325,7 @@ function ruleChecks(kind) {
 
 const HOUR_MS = 60 * 60 * 1000;
 /** The default quiet hours of a clone: nothing in it or its git folder changed for this long. */
-export const CLONE_QUIET_HOURS = 3;
+const CLONE_QUIET_HOURS = 3;
 /** A folder of the factory's own: a clone kept there is the factory's, never a spare. */
 const FACTORY_FOLDER = ".outcome-factory";
 const GIT_LOCK = /\.lock$/;
