@@ -107,6 +107,17 @@ test("rm-stops-at-mounts: both rm argument lists carry -x, so a volume mounted i
 	assert.deepEqual(seen.map((a) => a.slice(a.indexOf("--"))), [["--", "/x"], ["--", "/a", "/b"]]);
 });
 
+test("rm-unmapped-failure: an rm that ends with a number and words no system error matches is classed relief:Exited, not relief:Error", async () => {
+	const { errorClass } = await import("../src/metrics.mjs");
+	const failing = (e) => async () => {
+		throw Object.assign(new Error("failed"), e);
+	};
+	for (const e of [{ code: 1, stderr: "rm: /x: some words no system error has\n" }, { code: 1, stderr: "" }]) {
+		await assert.rejects(rmTree("/x", { execImpl: failing(e) }), (err) => errorClass("relief", err) === "relief:Exited");
+	}
+	await assert.rejects(rmTree("/x", { execImpl: failing({ code: 1, stderr: "rm: /x: Permission denied\n" }) }), (err) => errorClass("relief", err) === "relief:EACCES");
+});
+
 test("remove-trees: many folders go with one rm for each 200, and what rm could not delete is named", async () => {
 	const { base, root } = readOnlyTree();
 	const folders = Array.from({ length: 250 }, (_, i) => join(base, `f${i}`));
