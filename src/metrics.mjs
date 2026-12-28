@@ -45,7 +45,7 @@ export function errorClass(place, e) {
 
 const isBool = (v) => typeof v === "boolean";
 /** The version of the fault report's shape (`$exception`): a class and its place, nothing else. */
-export const DIAG_SCHEMA = 1;
+const DIAG_SCHEMA = 1;
 const isDiagSchema = (v) => v === DIAG_SCHEMA;
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isVersion = (v) => typeof v === "string" && /^\d{1,4}(\.\d{1,4}){0,2}(-[a-z]{1,10}\.\d{1,4})?$/.test(v);
