@@ -4,6 +4,7 @@
 //! few days old is as good as a fresh one. The file is written to a temporary name and renamed over the old one.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 /// The file the counts are kept in.
@@ -37,9 +38,7 @@ pub fn store(file: &Path, counts: &[Count]) -> std::io::Result<()> {
         }
         text.push_str(&format!("{root}\t{n}\t{at}\n"));
     }
-    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, file)
+    crate::replace::replace(file, |w| w.write_all(text.as_bytes()))
 }
 
 #[cfg(test)]

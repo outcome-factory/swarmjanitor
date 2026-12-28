@@ -44,6 +44,9 @@ export function errorClass(place, e) {
 }
 
 const isBool = (v) => typeof v === "boolean";
+/** The version of the fault report's shape (`$exception`): a class and its place, nothing else. */
+const DIAG_SCHEMA = 1;
+const isDiagSchema = (v) => v === DIAG_SCHEMA;
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isVersion = (v) => typeof v === "string" && /^\d{1,4}(\.\d{1,4}){0,2}(-[a-z]{1,10}\.\d{1,4})?$/.test(v);
 const CLASS = new RegExp(`^(${[...PLACES, "engine"].join("|")}):(${NAMES.join("|")}|${CODE.source.slice(2, -2)})$`);
@@ -90,7 +93,7 @@ const DAILY = ["days", "runs", "hot_spells_ended", "agents_run", "fleet_size_max
 export const EVENTS = {
 	engine_started: { version: isVersion, probe: isBool },
 	usage_hourly: { version: isVersion, ...Object.fromEntries(COUNTS.map((c) => [c, isCount])) },
-	usage_daily: { version: isVersion, new_install: isBool, ...Object.fromEntries(DAILY.map((c) => [c, isCount])) },
+	usage_daily: { version: isVersion, new_install: isBool, diag_schema: isDiagSchema, ...Object.fromEntries(DAILY.map((c) => [c, isCount])) },
 	$exception: { version: isVersion, error_class: isClass, place: isPlace, $exception_fingerprint: isClass, $exception_list: isExceptionList },
 };
 
@@ -190,7 +193,7 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 	};
 	const queueDaily = () => {
 		daily.days = 1;
-		queueEvent("usage_daily", { ...daily, new_install: isNewInstall() });
+		queueEvent("usage_daily", { ...daily, new_install: isNewInstall(), diag_schema: DIAG_SCHEMA });
 		daily = zeroDaily();
 		dailySince = now();
 	};

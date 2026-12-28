@@ -200,13 +200,13 @@ The first line of the cache file is megabytes of the Node engine's own records o
 
 ### Files the Rust engine may write
 
-- Only its own lock and state files, each written by one source file that `rust/tests/no_harm.rs` allows:
-  - `rust-spell.json` (Node keeps its own `spell.json`), `cache.json`, the kept list of the transcript history and `walk-big.list` (the counts of the roots past the walk's cap) are written through a temporary file and a rename.
+- Only its own lock and state files (`rust-spell.json`, `cache.json`, the transcript history list, `walk-big.list`), each written by one source file that `rust/tests/no_harm.rs` allows:
+  - The four state files go through one function, `rust/src/replace.rs`: a temporary file and a rename that leaves no temporary file when a write fails. Node keeps its own `spell.json`, and `walk-big.list` holds the counts of the roots past the walk's cap.
   - `choice-rust.jsonl` is appended to, not renamed over; only its roll to `choice-rust.old.jsonl` is a rename.
   - The commands write `metrics` and `ended/<pid>` in place, with no temporary file or rename, and remove `metrics-id` and `halt`.
   - The lock and the report (`rust-report.json`) are not renamed over either.
 - A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
-- The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
+- `cache.json` is written by the engine that `settings.json` names: Node saves it only while the setting does not say rust, and the Rust loop writes it only while the setting says rust, read again at each write. `--own-cache yes` is an extra veto: without it the Rust loop never writes.
 - The cache is read and rewritten a line at a time, and is never held whole.
 - A folder's print in the cache is `mtimeMs:ctimeMs:ino`, the order of `folderPrint` in `src/rules.mjs`. A print in another order matches nothing.
 

@@ -1,5 +1,5 @@
 # CI in four jobs. `linux` runs for every pull request: what gives the same answer on any system.
-# `mac` runs only for a change that can act differently on macOS (ops/ci-scope.mjs decides), and only after `linux` is green:
+# `mac` runs only for a change that can act differently on macOS (ops/ci-scope.mjs decides: Node code alone takes the probe and the Mac-bound Node tests, no Rust or Swift checks), and only after `linux` is green:
 # GitHub runs at most 5 Mac jobs at once for the account, so each one that is not needed holds up every other pull request.
 # One `mac` job: the Mac queue is the scarce thing (5 slots for the account), and a second Mac job per run waited hours behind other pull requests. The Rust checks come first, then the Swift and Node tests for scope all.
 # `ci` is the one required check: green only when each job that had to run is green.
@@ -67,7 +67,7 @@ jobs:
       - if: steps.scope.outputs.mac != 'none'
         run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
       # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `mac` job runs).
-      - if: steps.scope.outputs.mac == 'all'
+      - if: steps.scope.outputs.mac != 'rust'
         run: node ops/node-tests.mjs linux | xargs node --test --test-timeout=170000 --test-force-exit
 
   mac:
@@ -86,13 +86,17 @@ jobs:
       # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB (docs/rust.md) on a loop that takes its look.
       # Tests and clippy first: a red one ends the job before the release build.
       # `--nocapture` keeps the line `planted-pass <rule>` that rust/tests/planted.rs prints for each rule that passes.
-      - run: cargo test --locked -- --nocapture
+      - if: needs.linux.outputs.mac != 'node'
+        run: cargo test --locked -- --nocapture
         working-directory: rust
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - if: needs.linux.outputs.mac != 'node'
+        run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: rust
-      - run: cargo build --release --locked
+      - if: needs.linux.outputs.mac != 'node'
+        run: cargo build --release --locked
         working-directory: rust
       - name: Peak memory of the Rust loop, with its look, is at most 5 MB
+        if: needs.linux.outputs.mac != 'node'
         working-directory: rust
         run: |
           mkdir -p "$RUNNER_TEMP/sj-rs"
@@ -100,11 +104,14 @@ jobs:
           peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
           echo "Rust loop peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
           test -n "$peak" && test "$peak" -le 5242880
-      # Swift tests and the Mac-bound Node tests, only for a change of scope all. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
+      # Swift tests, only for a change of scope all. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
       - if: needs.linux.outputs.mac == 'all'
         run: swift test --package-path mac
+      # A change of Node code alone builds only the probe: no Swift file changed, so its tests cannot differ.
+      - if: needs.linux.outputs.mac == 'node'
+        run: swift build --package-path mac --product swarmjanitor-probe
       # Only the test files that need a Mac; the Linux job runs the rest.
-      - if: needs.linux.outputs.mac == 'all'
+      - if: needs.linux.outputs.mac == 'all' || needs.linux.outputs.mac == 'node'
         run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
 
 
@@ -135,6 +142,6 @@ jobs:
           test "$LINUX" = success
           case "$SCOPE" in
             none) test "$MAC" = skipped ;;
-            rust | all) test "$MAC" = success ;;
+            rust | node | all) test "$MAC" = success ;;
             *) exit 1 ;;
           esac
