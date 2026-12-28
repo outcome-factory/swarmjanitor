@@ -77,7 +77,7 @@ export function afterNumbers(lines, { from, to }) {
 	const first = logSpan ? logSpan.first : Infinity;
 	const spans = spansOf(lines, { from, to });
 	const covered = covers(lines, { from, to }, timeOf, spans);
-	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, right: null, wrong: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covered) return none;
 	const partial = startsLate(first, from) ? first : null;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
@@ -109,6 +109,9 @@ export function afterNumbers(lines, { from, to }) {
 	// A process the log says it ended more than once (same target) is one process.
 	const once = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
 	const endedOnce = once(acts);
+	// Right: a thing cleared (a folder removed, a process ended once) that stayed gone. Wrong: one that came back within a day.
+	const wonOnce = once(won).length + won.filter((a) => a.act === "remove").length;
+	const clearedAll = endedOnce.length + removes.length;
 
 	const stays = inside.filter((l) => l.alert).length;
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
@@ -126,6 +129,8 @@ export function afterNumbers(lines, { from, to }) {
 		covered: true,
 		coveredDays,
 		coveredHours,
+		right: wonOnce,
+		wrong: clearedAll - wonOnce,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? least(free) : null,
