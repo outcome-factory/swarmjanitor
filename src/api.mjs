@@ -18,6 +18,7 @@ import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
 import { EXPLAIN, helpNumbers } from "./help.mjs";
 import { readHistory } from "./history.mjs";
 import { HOUR_MS } from "./hourly.mjs";
+import { OTHER_KIND } from "./kinds.mjs";
 import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 import { clearedLines } from "./totals.mjs";
@@ -58,32 +59,6 @@ function walkNumbers(status) {
 	return { missed, unclassifiedGb: sized ? Math.round((bytes / 1e9) * 100) / 100 : null };
 }
 
-/** The plain kind of each rule that clears folders, for a dashboard that shows what a run would do. A rule not listed is "other". */
-const PLAIN_KINDS = {
-	worktrees: ["worktrees", "Old worktrees and copies"],
-	"plain-copies": ["worktrees", "Old worktrees and copies"],
-	"session-scratch": ["leftovers", "Leftovers of finished sessions"],
-	"gone-session-leftover": ["leftovers", "Leftovers of finished sessions"],
-	"finished-board-runs": ["leftovers", "Leftovers of finished sessions"],
-	"listed-run-folders": ["leftovers", "Leftovers of finished sessions"],
-	"gone-job-app": ["leftovers", "Leftovers of finished sessions"],
-	"dev-caches": ["caches", "Caches and downloads that can be built again"],
-	"module-caches": ["caches", "Caches and downloads that can be built again"],
-	"uv-cache-entries": ["caches", "Caches and downloads that can be built again"],
-	"playwright-browsers": ["caches", "Caches and downloads that can be built again"],
-	"rebuildable-folders": ["caches", "Caches and downloads that can be built again"],
-	"idle-node-modules": ["caches", "Caches and downloads that can be built again"],
-	"chrome-copies": ["caches", "Caches and downloads that can be built again"],
-	"claude-vm-images": ["caches", "Caches and downloads that can be built again"],
-	"temp-entries": ["temp", "Temporary files"],
-	"temp-clones": ["temp", "Temporary files"],
-	"private-tmp-folders": ["temp", "Temporary files"],
-	"no-rule-folder": ["temp", "Temporary files"],
-	"test-folders": ["tests", "Folders of finished test runs"],
-	"dead-test-runs": ["tests", "Folders of finished test runs"],
-	"orphan-test-run": ["tests", "Folders of finished test runs"],
-};
-const plainKind = (rule) => PLAIN_KINDS[rule] ?? ["other", "Other folders"];
 /** The periods of `counts`, newest window each: the last hour, the last 24 hours and the last 7 days. */
 const PERIODS = [["hour", HOUR_MS], ["day", 24 * HOUR_MS], ["week", 7 * 24 * HOUR_MS]];
 const RUN_ANSWERS = {
@@ -136,7 +111,7 @@ const oneOf = (q, name, allowed, fallback) => {
  * The API over the settings folder `dir`. `state()` gives the engine's live state `{ version, commit, startedAt,
  * verdict, reading, self }`. `run()` starts a pass and gives "started", "waits" or "running". `answer(path, query)` gives `{ status, body }`; `listen()` and `close()` run the socket.
  */
-export function createApi({ dir, state, run = null, now = Date.now }) {
+export function createApi({ dir, state, run = null, now = Date.now, kindOf = () => OTHER_KIND }) {
 	const epoch = now();
 	const cursors = new Map();
 	let counter = 0;
@@ -240,7 +215,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			for (const row of status?.rows ?? []) {
 				const things = row.counts?.clearable ?? 0;
 				if (!things) continue;
-				const [kind, label] = plainKind(row.kind);
+				const [kind, label] = kindOf(row.kind);
 				const k = kinds.get(kind) ?? { kind, label, things: 0, bytes: 0, sized: 0 };
 				k.things += things;
 				k.bytes += num(row.bytes?.clearable) ?? 0;

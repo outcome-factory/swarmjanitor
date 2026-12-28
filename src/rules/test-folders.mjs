@@ -9,6 +9,7 @@ import { JUDGE_CHECKS } from "../judge.mjs";
 import { isAlive } from "../proc.mjs";
 import { fromLook, listed, notPlainFolder, realListed } from "../rebuildables.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 // The judge's check reads `pid`; the candidate keeps it as `testPid` so it is not taken for a process.
 const asPid = (it) => {
@@ -18,6 +19,7 @@ const asPid = (it) => {
 
 export default {
 	...ruleFacts("test-folders"),
+	kind: KINDS.tests,
 	find(ctx, { testDirs }) {
 		const alive = ctx.alive ?? isAlive;
 		const out = [];

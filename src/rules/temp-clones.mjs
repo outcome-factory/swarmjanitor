@@ -8,9 +8,11 @@
 
 import { findClones } from "../clones.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 export default {
 	...ruleFacts("temp-clones"),
+	kind: KINDS.temp,
 	// quietHours: how long neither the clone's files nor its git folder may have changed.
 	find: (ctx, marks) => findClones(ctx, marks),
 	idle: () => null,
