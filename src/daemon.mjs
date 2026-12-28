@@ -111,7 +111,8 @@ import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
-import { checkHours, createTotals } from "./totals.mjs";
+import { checkHelp } from "./help-check.mjs";
+import { checkHours, checkSplits, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
@@ -541,6 +542,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// memory, a lost look, the watch (hung) or a pause is not whole, so the proof never counts it. It is written once.
 			const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
 			let peakMb = rssMb();
+			const cpu0 = process.cpuUsage();
 			const peakTimer = setInterval(() => (peakMb = Math.max(peakMb, rssMb())), 1000);
 			peakTimer.unref();
 			let cutBy = null;
@@ -548,9 +550,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				clearInterval(peakTimer);
 				if (openPass !== finish) return;
 				openPass = null;
+				const used = process.cpuUsage(cpu0);
 				const afterUpdate = cache.data.passCommit !== commit;
 				cache.data.passCommit = commit;
-				appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate, whole: rest === null, rest });
+				appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), cpuMs: Math.round((used.user + used.system) / 1000), afterUpdate, whole: rest === null, rest });
 			};
 			openPass = finish;
 			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass: (sofar) => ((cutBy = sofar.rest === "memory hot" ? "memory hot" : null), onPass(sofar)), paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
@@ -909,6 +912,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				}
 			}
 			const free = disk.line();
+			try {
+				totals.free(platform.diskSpace().freeBytes);
+			} catch {}
 			if (free && !stopped) log({ diskHour: free });
 			const claimed = claims.line();
 			if (claimed && !stopped) log({ claimHour: claimed });
@@ -916,8 +922,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			removals.hour();
 			try {
 				checkHours(dir, { totals });
+				checkSplits(dir);
 			} catch (e) {
 				log({ historyHour: "failed", error: String(e?.message ?? e) });
+			}
+			try {
+				checkHelp(dir);
+			} catch (e) {
+				log({ helpHour: "failed", error: String(e?.message ?? e) });
 			}
 			if (!stopped) await checkTickets();
 		});
