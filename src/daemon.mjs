@@ -111,6 +111,7 @@ import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
+import { checkHelp } from "./help-check.mjs";
 import { checkHours, checkSplits, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
@@ -922,6 +923,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				checkSplits(dir);
 			} catch (e) {
 				log({ historyHour: "failed", error: String(e?.message ?? e) });
+			}
+			try {
+				checkHelp(dir);
+			} catch (e) {
+				log({ helpHour: "failed", error: String(e?.message ?? e) });
 			}
 			if (!stopped) await checkTickets();
 		});
