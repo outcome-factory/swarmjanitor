@@ -457,23 +457,21 @@ pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
 /// As `list_subfolders`, kept in one packed list (in the order read) so a folder of 30,000 names holds no `String` for
 /// each.
 pub fn list_subfolders_packed(path: &std::path::Path) -> Option<crate::packed::Packed> {
-    #[cfg(target_os = "macos")]
-    {
-        bulk::list_subfolders(path)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let rd = std::fs::read_dir(path).ok()?;
-        let mut out = crate::packed::Packed::default();
-        for e in rd.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                if let Some(n) = e.file_name().to_str() {
-                    out.push(n);
-                }
-            }
+    collect_subfolders(|each| each_entry(path, false, each))
+}
+
+/// Collects the folder names `read` hands over. `None` when `read` reports a failed read: a short list is never
+/// handed back as a whole folder.
+fn collect_subfolders(
+    read: impl FnOnce(&mut dyn FnMut(&[u8], bool, u32)) -> bool,
+) -> Option<crate::packed::Packed> {
+    let mut out = crate::packed::Packed::default();
+    let ok = read(&mut |name, is_dir, _| {
+        if is_dir {
+            out.push(&String::from_utf8_lossy(name));
         }
-        Some(out)
-    }
+    });
+    ok.then_some(out)
 }
 
 /// Reads the entries directly under `path` with their file flags, and hands each to `each` as (name bytes, is a
@@ -637,74 +635,6 @@ mod bulk {
         // SAFETY: `fd` was opened above and is closed once.
         unsafe { close(fd) };
         ok
-    }
-
-    pub fn list_subfolders(path: &std::path::Path) -> Option<crate::packed::Packed> {
-        let mut c = path.as_os_str().as_bytes().to_vec();
-        c.push(0);
-        // SAFETY: `c` is NUL-ended and lives for the call.
-        let fd = unsafe { open(c.as_ptr().cast(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
-        if fd < 0 {
-            return None;
-        }
-        let mut al = AttrList {
-            bitmapcount: ATTR_BIT_MAP_COUNT,
-            reserved: 0,
-            commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE,
-            volattr: 0,
-            dirattr: 0,
-            fileattr: 0,
-            forkattr: 0,
-        };
-        let mut buf = [0u64; 1024]; // 8 KB
-        let mut out = crate::packed::Packed::default();
-        loop {
-            // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
-            let n = unsafe {
-                getattrlistbulk(
-                    fd,
-                    &mut al,
-                    buf.as_mut_ptr().cast(),
-                    std::mem::size_of_val(&buf),
-                    0,
-                )
-            };
-            if n <= 0 {
-                break;
-            }
-            // SAFETY: the buffer is live and holds `size_of_val` bytes; the kernel filled `n` records in it.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), std::mem::size_of_val(&buf))
-            };
-            let mut p = 0usize;
-            for _ in 0..n {
-                let rd = |at: usize| {
-                    bytes
-                        .get(p + at..p + at + 4)
-                        .and_then(|s| <[u8; 4]>::try_from(s).ok())
-                        .map_or(0, u32::from_ne_bytes)
-                };
-                let len = rd(0) as usize;
-                if len < OBJTYPE_AT + 4 || p + len > bytes.len() {
-                    break;
-                }
-                let name_at = p + NAME_REF_AT + rd(NAME_REF_AT) as i32 as usize;
-                let rec_end = p + len;
-                if name_at < rec_end {
-                    let end = bytes[name_at..rec_end]
-                        .iter()
-                        .position(|&b| b == 0)
-                        .map_or(rec_end, |z| name_at + z);
-                    if rd(OBJTYPE_AT) == VDIR {
-                        out.push(&String::from_utf8_lossy(&bytes[name_at..end]));
-                    }
-                }
-                p += len;
-            }
-        }
-        // SAFETY: `fd` was opened above and is closed once.
-        unsafe { close(fd) };
-        Some(out)
     }
 }
 #[cfg(target_os = "macos")]
@@ -1271,6 +1201,33 @@ mod tests {
         assert_eq!((buf.as_ptr(), buf.capacity()), (ptr, cap));
         assert_eq!(buf, first);
         assert!(!super::kern_procargs_into(i32::MAX, &mut buf));
+    }
+}
+
+#[cfg(test)]
+mod subfolder_tests {
+    use super::collect_subfolders;
+
+    #[test]
+    fn a_failed_read_gives_none_not_a_short_list() {
+        let got = collect_subfolders(|each| {
+            each(b"a", true, 0);
+            each(b"b", true, 0);
+            false
+        });
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn a_whole_read_keeps_folders_only() {
+        let got = collect_subfolders(|each| {
+            each(b"a", true, 0);
+            each(b"f", false, 0);
+            true
+        })
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got.get(0), "a");
     }
 }
 
