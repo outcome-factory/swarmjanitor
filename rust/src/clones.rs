@@ -190,5 +190,5 @@ pub fn judge_clone(
         return keep(&w);
     }
     let about = crate::rulejudge::rule("temp-clones").map_or("", |r| r.about.as_str());
-    Verdict::Remove(format!("rule temp-clones: {about}; it is a clone whose every commit a host remote's branches hold, nothing in it is unsaved or in use, and it was quiet for the quiet hours"))
+    Verdict::Remove(format!("rule temp-clones: {about}; it is a clone whose every commit a host remote's branches hold, or its source folder on this Mac holds on a branch or tag now, nothing in it is unsaved or in use, and it was quiet for the quiet hours"))
 }

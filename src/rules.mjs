@@ -148,6 +148,8 @@ function applySettings(rules, user = {}) {
 /** The plain kind `[key, label]` of the rule `name` in `view` (registry.current()): its own, the unruled folders' temp, else other. */
 export function plainKind(view, name) {
 	if (name === "no-rule-folder") return KINDS.temp;
+	// The Docker image pass (src/docker-images.mjs) is no registered rule: its acts carry its name.
+	if (name === "docker-images") return KINDS.docker;
 	return view?.rules.get(name)?.rule.kind ?? OTHER_KIND;
 }
 

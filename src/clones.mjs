@@ -2,7 +2,7 @@
  * src/clones.mjs — the finder of the temp-clones rule: each git clone inside the session scratch root, the shared
  * /private/tmp and the user's temp folder, at any depth up to CLONE_DEPTH. The clone is the item, never the folder around
  * it: the files beside it stay. A clone is a folder with a `.git` folder of its own (a linked worktree's `.git` is a file);
- * the walk does not go into one, and skips node_modules. The judge's `clone` kind decides (src/judge.mjs).
+ * the walk does not go into one, and skips node_modules. A clone whose remote is a folder on this Mac is judged by asking that source folder itself (src/judge.mjs `sourceHolds`). The judge's `clone` kind decides (src/judge.mjs).
  */
 
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
