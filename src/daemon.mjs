@@ -70,12 +70,13 @@
  */
 
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, totalmem, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
+import { writeJson, writeText } from "./state-file.mjs";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
@@ -122,7 +123,14 @@ import { setFactsSink } from "./judge.mjs";
  */
 export async function backstopRoots(home = homedir()) {
 	const code = (await codeFolders(home)).filter((d) => !existsSync(join(d, ".git")));
-	return [tmpdir(), platform.scratchRoot(), ...code];
+	const real = (d) => {
+		try {
+			return realpathSync(d);
+		} catch {
+			return d;
+		}
+	};
+	return [...new Set([tmpdir(), platform.scratchRoot(), ...code].map(real))];
 }
 
 /** The folder rules as a look keep reads them: each one's name, switch, owner, judge kind and marks. */
@@ -212,13 +220,35 @@ export const verdictFile = (dir) => join(dir, "verdict");
 
 /** Writes the verdict whole: a reader never sees half a word. */
 function writeVerdict(dir, verdict) {
-	const tmp = `${verdictFile(dir)}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${verdict}\n`);
-	renameSync(tmp, verdictFile(dir));
+	writeText(verdictFile(dir), `${verdict}\n`);
 }
 
-/** Takes the engine's lock for `pid`: true when taken, false when a live process holds it. */
-export function takeLock(dir, pid = process.pid, alive = isAlive) {
+/** The start time of process `pid` in ms, or null when it cannot be read. */
+function startOf(pid) {
+	try {
+		const t = Date.parse(execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).trim());
+		return Number.isFinite(t) ? t : null;
+	} catch {
+		return null;
+	}
+}
+
+/** A process of another user (kill gives EPERM) is never our engine. */
+function ownProcess(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return e.code !== "EPERM";
+	}
+}
+
+/**
+ * Takes the engine's lock for `pid`: true when taken, false when a live engine holds it. A holder that is not ours (EPERM)
+ * or that started after the lock file was written (a pid reused after a reboot) is stale, and its lock is taken.
+ * The lock file's modification time is the recorded start time, so its format stays a bare pid.
+ */
+export function takeLock(dir, pid = process.pid, alive = isAlive, { start = alive === isAlive ? startOf : () => null, own = alive === isAlive ? ownProcess : () => true } = {}) {
 	mkdirSync(dir, { recursive: true });
 	const file = lockFile(dir);
 	for (let i = 0; i < 2; i++) {
@@ -230,11 +260,21 @@ export function takeLock(dir, pid = process.pid, alive = isAlive) {
 		}
 		const holder = readPid(file);
 		if (holder === pid) return true;
-		if (holder && alive(holder)) return false;
+		if (holder && alive(holder) && own(holder) && !reused(file, start(holder))) return false;
 		rmSync(file, { force: true });
 	}
 	return false;
 }
+
+const SLACK_MS = 5000;
+/** True when the process started after the lock file was last written: the pid belongs to another process now. */
+const reused = (file, began) => {
+	try {
+		return began !== null && began > statSync(file).mtimeMs + SLACK_MS;
+	} catch {
+		return false;
+	}
+};
 
 /** True while the lock still names `pid`. */
 export const holdsLock = (dir, pid = process.pid) => readPid(lockFile(dir)) === pid;
@@ -329,7 +369,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	report ??= createReport({ onSizes: (by) => sizeStore(folders, by), log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and waits for a later run while `walkSince` names a running walk.
-	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
+	const record = (walk = {}) => writeJson(join(dir, "engine.json"), { pid: process.pid, code: tested, ...walk });
 	record();
 	const bin = probePath();
 	let probe = null;
@@ -775,7 +815,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	checkTickets();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
-	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeFileSync(peakFile, `${JSON.stringify(o)}\n`) };
+	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeJson(peakFile, o) };
 	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
 	let sampleNode = async () => {};
 	let lastAsk = null;

@@ -12,9 +12,10 @@
  * cache of 90,000 verdicts is never one string in memory, written or read.
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { writeAtomic } from "./state-file.mjs";
 
 const FORMAT = 4;
 // The format before the verdicts were held by folder: read once, then written as FORMAT.
@@ -268,11 +269,9 @@ function listFile(file) {
 			}
 		},
 		write(values) {
-			const tmp = `${file}.tmp-${process.pid}`;
 			try {
 				mkdirSync(dirname(file), { recursive: true });
-				const fd = openSync(tmp, "w", 0o600);
-				try {
+				writeAtomic(file, (fd) => {
 					let piece = [];
 					for (const v of values) {
 						piece.push(JSON.stringify(v));
@@ -282,10 +281,7 @@ function listFile(file) {
 						}
 					}
 					if (piece.length) writeSync(fd, `${piece.join("\n")}\n`);
-				} finally {
-					closeSync(fd);
-				}
-				renameSync(tmp, file);
+				}, { mode: 0o600 });
 			} catch {
 				// the list is made again
 			}
@@ -318,11 +314,9 @@ export function openCache(dir) {
 			for (const k of ["short", "mentions"]) data[k] = Object.fromEntries(Object.entries(data[k]).filter(([f]) => existsSync(f)));
 			// A kept verdict holds until its item changes (its print, checked on use). One of an item that is gone goes at the
 			// next whole walk, which keeps only the verdicts of the candidates it saw: no path is looked up here.
-			const tmp = `${file}.tmp-${process.pid}`;
 			try {
 				mkdirSync(dir, { recursive: true });
-				const fd = openSync(tmp, "w", 0o600);
-				try {
+				writeAtomic(file, (fd) => {
 					// A walk that runs holds the verdicts it has seen apart (`walking`, src/slow.mjs): both are written.
 					const { verdicts, walking = {}, ...rest } = data;
 					writeSync(fd, JSON.stringify(rest));
@@ -341,10 +335,7 @@ export function openCache(dir) {
 							if (++n === CHUNK) flush();
 						}
 					flush();
-				} finally {
-					closeSync(fd);
-				}
-				renameSync(tmp, file);
+				}, { mode: 0o600 });
 			} catch {
 				// the next run looks again
 			}
