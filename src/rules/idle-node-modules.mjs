@@ -10,9 +10,11 @@
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { fromLook, rebuildableFolders } from "../rebuildables.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 export default {
 	...ruleFacts("idle-node-modules"),
+	kind: KINDS.caches,
 	find: (ctx, marks) => rebuildableFolders(ctx, marks, ["node_modules"]),
 	checks: [fromLook, ...JUDGE_CHECKS.rebuildable],
 	idle: (it) => (it.found.idle ? null : "its checkout changed since the last restart or within the idle days"),

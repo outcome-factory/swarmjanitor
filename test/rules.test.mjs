@@ -212,3 +212,16 @@ test("rules-engine-keeps-running: a rule that does not load is named in the log,
 	assert.match(loaded.rules.refused[0].why, /^does not load/);
 	assert.ok(lines.some((l) => l.loop === "fast" && l.rules), JSON.stringify(lines));
 });
+
+test("rules-kind: every folder rule file carries its dashboard kind, and a kind that is not [key, label] is refused", async () => {
+	const { rules, refused } = await loadRules();
+	assert.deepEqual(refused, []);
+	const without = rules.filter((r) => r.subject === "folder" && r.kind === undefined).map((r) => r.name);
+	assert.deepEqual(without, [], "a folder rule with no kind: add `kind: KINDS.<kind>` from src/kinds.mjs");
+	const dir = mkdtempSync(join(tmpdir(), "kind-"));
+	const rule = (kind) => `import base from ${JSON.stringify(new URL("../src/rules/worktrees.mjs", import.meta.url).href)};\nexport default { ...base, name: "odd", kind: ${kind} };\n`;
+	writeFileSync(join(dir, "odd.mjs"), rule('"caches"'));
+	assert.match((await loadRules(dir)).refused[0].why, /kind is not/);
+	writeFileSync(join(dir, "odd2.mjs"), rule('["x", "An X"]').replace('name: "odd"', 'name: "odd2"'));
+	assert.deepEqual((await loadRules(dir)).refused.map((r) => r.file), ["odd.mjs"]);
+});
