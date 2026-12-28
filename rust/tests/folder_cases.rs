@@ -20,7 +20,8 @@ use swarmjanitor::rulejudge::rule;
 use swarmjanitor::types::Verdict;
 use swarmjanitor::types::{GitAnswer, OwnerAnswer};
 
-const REPO_RULES: [&str; 8] = [
+const REPO_RULES: [&str; 9] = [
+    "temp-clones",
     "temp-entries",
     "private-tmp-folders",
     "listed-run-folders",
