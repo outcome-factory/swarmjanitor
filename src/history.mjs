@@ -5,8 +5,9 @@
  * and rule names only, never a path. At 5 MB it moves to `history.jsonl.1`, so two files at most are kept.
  */
 
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { join } from "node:path";
+import { moveFile } from "./atomic.mjs";
 
 export const historyFile = (dir) => join(dir, "history.jsonl");
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -18,7 +19,7 @@ export function appendHistory(dir, { loop, rules }, { now = Date.now(), maxBytes
 	try {
 		mkdirSync(dir, { recursive: true });
 		try {
-			if (statSync(file).size >= maxBytes) renameSync(file, `${file}.1`);
+			if (statSync(file).size >= maxBytes) moveFile(file, `${file}.1`);
 		} catch {}
 		appendFileSync(file, `${JSON.stringify({ at: new Date(now).toISOString(), loop, rules })}\n`);
 	} catch {}

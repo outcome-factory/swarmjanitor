@@ -23,9 +23,10 @@
  */
 
 import { execFile } from "node:child_process";
+import { writeFileAtomic } from "./atomic.mjs";
 import { judgeService } from "./judge.mjs";
 import { parseJobs } from "./launchd.mjs";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { withEngineLease } from "./engine-switch.mjs";
 import { errorClass } from "./metrics.mjs";
@@ -121,9 +122,7 @@ export function readRecord(dir) {
 }
 
 function writeRecord(dir, record) {
-	const tmp = `${recordFile(dir)}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(record)}\n`);
-	renameSync(tmp, recordFile(dir));
+	writeFileAtomic(recordFile(dir), `${JSON.stringify(record)}\n`);
 }
 
 /** `ps -o pid=,%cpu=`: pid to its CPU in percent of one core. */

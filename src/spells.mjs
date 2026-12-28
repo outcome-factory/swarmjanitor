@@ -20,7 +20,8 @@
  * (src/judge.mjs, question 6), so each spell ends within `endWithinMs`.
  */
 
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { writeFileAtomic } from "./atomic.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -159,9 +160,7 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 			if (!cur || !dir) return;
 			// It was hot up to the stop.
 			const { apps, quiet, ...keep } = { ...cur, lastHot: now() };
-			const tmp = `${spellFile(dir)}.${process.pid}.tmp`;
-			writeFileSync(tmp, JSON.stringify(keep));
-			renameSync(tmp, spellFile(dir));
+			writeFileAtomic(spellFile(dir), JSON.stringify(keep));
 		},
 	};
 }

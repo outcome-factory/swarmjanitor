@@ -24,7 +24,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { writeFileAtomic } from "./atomic.mjs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
@@ -86,9 +87,7 @@ function writeIfChanged(file, text) {
 	try {
 		target = realpathSync(file);
 	} catch {}
-	const tmp = `${target}.tmp-${process.pid}`;
-	writeFileSync(tmp, text);
-	renameSync(tmp, target);
+	writeFileAtomic(target, text);
 	return true;
 }
 
@@ -97,7 +96,7 @@ function copyIfChanged(from, to) {
 	const text = readText(from);
 	if (text === null || readText(to) === text) return false;
 	mkdirSync(dirname(to), { recursive: true });
-	copyFileSync(from, to);
+	writeFileAtomic(to, text);
 	return true;
 }
 
@@ -553,7 +552,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		if (JSON.stringify(state) === before0) return;
 		try {
 			mkdirSync(dir, { recursive: true });
-			writeFileSync(stateFile, `${JSON.stringify(state)}\n`);
+			writeFileAtomic(stateFile, `${JSON.stringify(state)}\n`);
 		} catch {}
 	};
 	const early = [];

@@ -16,8 +16,9 @@
  * its owner. A folder that is there again and newer than its removal is always a fault (relief.mjs, startedByOwner).
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "./atomic.mjs";
 
 export const resultsFile = (dir) => join(dir, "results.jsonl");
 const KEEP_MS = 60 * 24 * 60 * 60_000;
@@ -72,9 +73,7 @@ export function pruneResults(dir, arg = Date.now()) {
 			}
 		});
 		if (keep.length === lines.length) return keep.length;
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, keep.length ? `${keep.join("\n")}\n` : "");
-		renameSync(tmp, file);
+		writeFileAtomic(file, keep.length ? `${keep.join("\n")}\n` : "");
 		return keep.length;
 	} catch {
 		return 0;

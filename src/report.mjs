@@ -23,8 +23,9 @@
  * never an alert: this file is the one way the loops reach `notify`, and it sends only the stays alert.
  */
 
-import { closeSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { writeFileAtomic } from "./atomic.mjs";
 import { makerOf, UNKNOWN } from "./makers.mjs";
 import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
@@ -49,9 +50,7 @@ const readJson = (file) => {
 	}
 };
 const writeJson = (file, data) => {
-	const tmp = `${file}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(data)}\n`);
-	renameSync(tmp, file);
+	writeFileAtomic(file, `${JSON.stringify(data)}\n`);
 };
 /**
  * A time kept as the modified time of an empty file, which a full disk still takes: a state file cannot be written

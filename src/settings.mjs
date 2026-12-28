@@ -10,7 +10,8 @@
  * and named in the log; a file that is not JSON is refused and the last good settings hold.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { writeFileAtomic } from "./atomic.mjs";
 import { isAbsolute, join } from "node:path";
 import { isAlive } from "./proc.mjs";
 
@@ -149,9 +150,7 @@ export async function writeSettings(dir, edit, opts) {
 		}
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("settings.json is not a JSON object: it is left as it is");
 		if (edit(parsed) === false) return { changed: false };
-		const tmp = `${file}.tmp-${process.pid}`;
-		writeFileSync(tmp, `${JSON.stringify(parsed, null, "\t")}\n`);
-		renameSync(tmp, file);
+		writeFileAtomic(file, `${JSON.stringify(parsed, null, "\t")}\n`);
 		return { changed: true };
 	}, opts);
 	if (done.refused) throw new Error(done.why);

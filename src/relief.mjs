@@ -13,8 +13,9 @@
  * EPERM) is only named for a day after, kept in `denied.json`, so a restart does not try either again.
  */
 
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "./atomic.mjs";
 import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 
@@ -96,9 +97,7 @@ function readList(file) {
 }
 
 function writeList(file, list) {
-	const tmp = `${file}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify(list));
-	renameSync(tmp, file);
+	writeFileAtomic(file, JSON.stringify(list));
 }
 
 /**

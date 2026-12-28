@@ -25,8 +25,9 @@
  * "backstop", "never", "kept", "reasons": [text], "why": { state: [index or null] } }] }`
  */
 
-import { closeSync, lstatSync, openSync, readSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "./atomic.mjs";
 import { UNKNOWN, makerOf } from "./makers.mjs";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
@@ -103,22 +104,17 @@ export function loadStore(dir) {
 /** Writes the store whole, like the status: one line per folder, in small batches, so no big string or object is held. */
 export function saveStore(dir, store) {
 	const file = foldersFile(dir);
-	const tmp = `${file}.${process.pid}.tmp`;
-	const fd = openSync(tmp, "w");
-	try {
+	writeFileAtomic(file, (write) => {
 		let batch = "";
 		for (const [path, e] of store) {
 			batch += `${JSON.stringify([path, e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0, e.why ?? null])}\n`;
 			if (batch.length > 65536) {
-				writeSync(fd, batch);
+				write(batch);
 				batch = "";
 			}
 		}
-		if (batch) writeSync(fd, batch);
-	} finally {
-		closeSync(fd);
-	}
-	renameSync(tmp, file);
+		if (batch) write(batch);
+	});
 }
 
 /** Records the sizes the engine measured elsewhere (the report's listing of the biggest folders) on the folders it knows. */
@@ -209,7 +205,5 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 /** Writes the status whole: the app never reads half a file. */
 export function writeStatus(dir, rows, now = new Date()) {
 	const file = statusFile(dir);
-	const tmp = `${file}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify({ at: now.toISOString(), rows })}\n`);
-	renameSync(tmp, file);
+	writeFileAtomic(file, `${JSON.stringify({ at: now.toISOString(), rows })}\n`);
 }

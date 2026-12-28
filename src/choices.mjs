@@ -15,8 +15,9 @@
  * three groups hold real items only. A planted program is judged by the real judge on a made-up look.
  * `fault` is true when Rust would clear a folder or stop a program that Node kept. The compare reads files only: no walk.
  */
-import { appendFileSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { moveFile } from "./atomic.mjs";
 import { judge } from "./judge.mjs";
 import { appendResults, readResults } from "./results.mjs";
 
@@ -70,7 +71,7 @@ export function createFactsLog(dir, { now = Date.now, rollBytes = ROLL_BYTES, sa
 			if (!fact) return;
 			if (fact.node === "keep" && it.planted !== true && kept++ % sample !== 0) return;
 			try {
-				if (statSync(file).size >= rollBytes) renameSync(file, join(dir, FACTS_OLD));
+				if (statSync(file).size >= rollBytes) moveFile(file, join(dir, FACTS_OLD));
 			} catch {}
 			const t = now();
 			appendFileSync(file, `${JSON.stringify({ id: `${String(t).padStart(13, "0")}-${String(seq++ % 10_000).padStart(4, "0")}`, at: new Date(t).toISOString(), ...fact })}\n`);

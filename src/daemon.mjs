@@ -70,7 +70,7 @@
  */
 
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, totalmem, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +86,7 @@ import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
 import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
+import { writeFileAtomic } from "./atomic.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
@@ -212,9 +213,7 @@ export const verdictFile = (dir) => join(dir, "verdict");
 
 /** Writes the verdict whole: a reader never sees half a word. */
 function writeVerdict(dir, verdict) {
-	const tmp = `${verdictFile(dir)}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${verdict}\n`);
-	renameSync(tmp, verdictFile(dir));
+	writeFileAtomic(verdictFile(dir), `${verdict}\n`);
 }
 
 /** Takes the engine's lock for `pid`: true when taken, false when a live process holds it. */
