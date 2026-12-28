@@ -413,8 +413,15 @@ fn each_state_that_cannot_be_read_keeps_a_folder_rule_item() {
     fs::write(dir.join("f"), vec![b'x'; 1_500_000]).unwrap();
     let path = dir.to_string_lossy().to_string();
     let cache = find_dev_caches(std::slice::from_ref(&path), None, None, uid()).remove(0);
+    // Two hours on, so the file just planted is not a change of the last hour.
+    let later = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 2 * 3_600_000;
     let good = Look {
         read: true,
+        now_ms: later,
         user_id: uid(),
         cwds: Some(Vec::new()),
         open_paths: Some(Vec::new()),

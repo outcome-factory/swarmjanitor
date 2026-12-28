@@ -267,7 +267,7 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
   removed folder that is there again), by any rule, is respawning, kept in
-  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB. A list an older engine wrote (bare names) is dropped.
+  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB, and keeps a cache while a program that makes it again (npm or npx for the npm caches, go, swift and the like) runs. A list an older engine wrote (bare names) is dropped.
 
 Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
