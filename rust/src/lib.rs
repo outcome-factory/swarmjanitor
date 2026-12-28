@@ -68,7 +68,6 @@ pub mod services;
 pub mod settings;
 pub mod shapes;
 pub mod slow;
-pub mod spell;
 pub mod spellfile;
 pub mod spells;
 pub mod spotlight;
