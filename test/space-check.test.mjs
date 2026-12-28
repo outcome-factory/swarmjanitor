@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { resultsFile } from "../src/results.mjs";
-import { spaceCheck, spaceReadings } from "../src/space-check.mjs";
+import { spaceCheck, spaceHour, spaceReadings } from "../src/space-check.mjs";
 
 const zero = () => ({ clearable: 0, backstop: 0, never: 0, kept: 0 });
 const row = (agent, session, kind, path, bytes) => ({ agent, session, kind, counts: { ...zero(), kept: 1 }, sized: { ...zero(), kept: 1 }, bytes: { ...zero(), kept: bytes }, clearable: [], backstop: [], never: [], kept: [path] });
@@ -46,4 +46,16 @@ test("spaceCheck adds one line for each view with the fields of the ticket and n
 	for (const l of lines) assert.deepEqual(Object.keys(l).sort(), ["at", "case", "check", "ok", "unknownPct"]);
 	assert.equal(lines[0].check, "space-view");
 	assert.equal(lines[0].ok, false);
+});
+
+test("the hourly run writes the 3 lines, then skips inside the hour and runs again after it", () => {
+	const dir = mkdtempSync(join(tmpdir(), "space-hour-"));
+	const t0 = Date.parse("2026-12-28T10:00:00Z");
+	const count = () => readFileSync(resultsFile(dir), "utf8").split("\n").filter(Boolean).length;
+	assert.equal(spaceHour({ dir, now: t0, measure }).length, 3);
+	assert.equal(count(), 3);
+	assert.equal(spaceHour({ dir, now: t0 + 59 * 60_000, measure }), null);
+	assert.equal(count(), 3);
+	assert.equal(spaceHour({ dir, now: t0 + 61 * 60_000, measure }).length, 3);
+	assert.equal(count(), 6);
 });
