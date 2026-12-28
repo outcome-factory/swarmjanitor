@@ -68,6 +68,9 @@ export async function git(args, execImpl) {
 	return String(stdout ?? "").trim();
 }
 
+/** True when a remote's address names a host (`scheme://` or `host:path`), not a folder on this disk. */
+export const isHostRemote = (url) => !url.startsWith("file://") && /^[^/]+:/.test(url);
+
 /** The folder on this disk a remote's address names, or null for a host (`scheme://` or `host:path`). */
 function localRemote(path, url) {
 	if (!url.startsWith("file://") && /^[^/]+:/.test(url)) return null;
@@ -79,14 +82,16 @@ function localRemote(path, url) {
  * asked. A remote holds what its tracking branches (`refs/remotes/<name>/`, as of the last fetch or push) hold. A
  * remote that is a folder on this disk still exists while that folder does and is not under `doomed`, a folder about
  * to be removed; a host remote exists while a tracking branch of it is left. No remote at all means every commit is
- * missing. Null when git could not say. `anyOnly` stops at the first one, so the count is 0 or 1.
+ * missing. Null when git could not say. `anyOnly` stops at the first one, so the count is 0 or 1. `hostOnly` counts only
+ * the remotes that are a host: a remote that is a folder on this disk holds nothing then.
  */
-export async function commitsMissingFromRemote(path, execImpl, { revs = ["HEAD"], doomed = null, anyOnly = false } = {}) {
+export async function commitsMissingFromRemote(path, execImpl, { revs = ["HEAD"], doomed = null, anyOnly = false, hostOnly = false } = {}) {
 	try {
 		const remotes = (await git(["-C", path, "remote"], execImpl)).split("\n").filter(Boolean);
 		const shas = [];
 		for (const r of remotes) {
 			const dir = localRemote(path, await git(["-C", path, "remote", "get-url", r], execImpl));
+			if (dir !== null && hostOnly) continue;
 			if (dir !== null) {
 				let real;
 				try {

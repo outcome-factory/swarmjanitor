@@ -6,7 +6,7 @@
  */
 
 import { platform } from "../platform/index.mjs";
-import { roots } from "../shapes.mjs";
+import { withoutLiveSession } from "../shapes.mjs";
 import { ruleFacts } from "../facts.mjs";
 import { KINDS } from "../kinds.mjs";
 
@@ -23,7 +23,7 @@ export default {
 	...ruleFacts("gone-session-leftover"),
 	kind: KINDS.leftovers,
 	find({ processes, scratchRoot = platform?.scratchRoot?.() }) {
-		return roots(processes.filter((p) => sessionShaped(p.command, scratchRoot)));
+		return withoutLiveSession(processes.filter((p) => sessionShaped(p.command, scratchRoot)), processes, scratchRoot);
 	},
 	idle({ started, now }, { graceMinutes }) {
 		return now - started >= graceMinutes * 60_000 ? null : `started less than ${graceMinutes} minutes ago`;

@@ -47,6 +47,7 @@ pub const COMMANDS: &[Command] = &[
     c("retire", "retire", "remove the old tools, keeping their logs"),
     c("update", "update [--auto]", "update the installed copy"),
     c("engine", "engine [node|rust]", "show or set which engine cleans (the `engine` setting)"),
+    c("space-check", "space-check", "check each space view against a separate measure"),
     c("resume", "resume", "lift the stop a lost canary put on removals"),
     c("help", "help", "print this list"),
 ];
