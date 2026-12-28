@@ -340,6 +340,28 @@ const DEV_CACHE_USED_MS = 60 * 60 * 1000;
 function usedLately({ path, now = Date.now() }) {
 	return changeAfter(path, now - DEV_CACHE_USED_MS, undefined, false) === null ? null : "a file in it changed within the last hour, or that could not be checked";
 }
+// A tool that makes its cache again as soon as it runs: a cache that ends in the path stays while a process of one of the programs runs.
+const DEV_CACHE_MAKERS = [
+	[".npm/_cacache", ["npm", "npx"]],
+	[".npm/_npx", ["npm", "npx"]],
+	[".cache/pre-commit", ["pre-commit"]],
+	[".cache/gh", ["gh"]],
+	["Library/Caches/go-build", ["go"]],
+	["pkg/mod", ["go"]],
+	["Library/Caches/org.swift.swiftpm", ["swift", "swift-build", "swift-package", "xcodebuild"]],
+	["Library/Developer/Xcode/DerivedData", ["xcodebuild", "swift-build"]],
+];
+/** True when the program, or the script it runs (`node .../npm-cli.js`), is one of `names`. */
+const runsOneOf = (command, names) =>
+	command
+		.split(/\s+/)
+		.slice(0, 2)
+		.some((t) => names.some((n) => [n, `${n}-cli`].includes(basename(t).replace(/\.m?js$/, ""))));
+function makerRuns({ path, look }) {
+	const makers = DEV_CACHE_MAKERS.find(([tail]) => path.endsWith(`/${tail}`))?.[1];
+	if (!makers || !Array.isArray(look.procs)) return null;
+	return look.procs.some((p) => runsOneOf(argsOf(p), makers)) ? "a program that makes it again is running" : null;
+}
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
 
 const moduleListsKnown = ({ cwds, open }) => (!Array.isArray(cwds) || !Array.isArray(open) ? OPEN_FILES_FAILED : null);
@@ -1501,7 +1523,7 @@ const KINDS = {
 	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
-	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, usedLately],
+	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, makerRuns, usedLately],
 	uvEntry: [spaceIsLow, plainDir, notInUse, uvEntryFree],
 	moduleCache: [moduleListsKnown, noRepoLinks, noLockfileNeeds, noInstallRuns],
 	playwright: [openKnown, noPlaywrightNeeds, buildNotInUse],
