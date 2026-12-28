@@ -474,3 +474,43 @@ test("act-prune: git no longer lists a linked worktree the engine removed, and a
 	assert.equal(pruned.length, 1);
 	assert.equal(existsSync(join(pruned[0], "worktrees")), true);
 });
+
+test("act-batch-removal: a folder that holds a checkout is deleted right after its own check, never with the batch", async () => {
+	const root = scratch("batch-checkout");
+	const repo = join(root, "repo");
+	const plain = join(root, "plain");
+	mkdirSync(join(repo, ".git"), { recursive: true });
+	mkdirSync(join(repo, "src", "deep"), { recursive: true });
+	mkdirSync(plain);
+	const events = [];
+	const batches = [];
+	// A later check can take long enough for a file to be written deep in the checkout, which the top folder's times do not show.
+	const removeMany = async (paths) => {
+		batches.push(paths.map((p) => p.slice(root.length + 1)));
+		for (const p of paths) rmSync(p, { recursive: true });
+		return [];
+	};
+	const remove = async (p) => {
+		events.push(`remove ${p.slice(root.length + 1)}`);
+		rmSync(p, { recursive: true });
+	};
+	const act = realAct({ report: { act: () => {}, acts: () => {} }, removeMany, remove, size: async () => 1 });
+	const item = (f, check) => ({ path: f, rule: "old", verdict: { remove: "old" }, item: { path: f, check }, judged: folderPrint(f) });
+	const results = await act.many([
+		item(repo, async () => (events.push("check repo"), {})),
+		item(plain, async () => (events.push(`check plain, checkout ${existsSync(repo) ? "still there" : "already gone"}`), {})),
+	]);
+	// Without the change the checkout waits for the batch and is still there when the second check runs.
+	assert.deepEqual(events, ["check repo", "remove repo", "check plain, checkout already gone"]);
+	assert.deepEqual(batches, [["plain"]]);
+	assert.deepEqual(results.map((r) => r.removed), [true, true]);
+
+	// A deep file already there when the checkout is checked keeps the folder.
+	const repo2 = join(root, "repo2");
+	mkdirSync(join(repo2, ".git"), { recursive: true });
+	mkdirSync(join(repo2, "a"));
+	writeFileSync(join(repo2, "a", "new.txt"), "work");
+	const kept = await act.many([item(repo2, async () => (existsSync(join(repo2, "a", "new.txt")) ? "work not saved" : {}))]);
+	assert.deepEqual(kept, [{}]);
+	assert.ok(existsSync(join(repo2, "a", "new.txt")));
+});
