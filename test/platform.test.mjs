@@ -246,3 +246,13 @@ test("remove-notempty: a folder that fills while rm runs (ENOTEMPTY) is removed 
 	};
 	await assert.rejects(removeTree("/x", { remove: never }), (e) => e.code === "ENOTEMPTY");
 });
+
+test("kickstart: one launchctl call on the user's GUI job, with -k only to restart; a refusal carries launchctl's own text", async () => {
+	const { kickstart, defaultLaunchctl } = await import("../src/platform/darwin.mjs");
+	const calls = [];
+	kickstart("com.example.job", { uid: 501, launchctl: (a) => calls.push(a.join(" ")) });
+	kickstart("com.example.job", { uid: 501, launchctl: (a) => calls.push(a.join(" ")), restart: true });
+	assert.deepEqual(calls, ["kickstart gui/501/com.example.job", "kickstart -k gui/501/com.example.job"]);
+	const boom = Object.assign(new Error("exit 113"), { stderr: "Could not find service\n" });
+	assert.throws(() => defaultLaunchctl(["kickstart", "x"], () => { throw boom; }), /launchctl kickstart: Could not find service/);
+});

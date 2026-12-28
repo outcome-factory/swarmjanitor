@@ -25,6 +25,7 @@
 import { execFile } from "node:child_process";
 import { judgeService } from "./judge.mjs";
 import { parseJobs } from "./launchd.mjs";
+import { launchctlJob, launchctlList } from "./platform/darwin.mjs";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { readJson, writeJson } from "./state-file.mjs";
@@ -34,7 +35,6 @@ import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
 export const SERVICE_MARKS = { actCpuPct: 65, actCpuMs: 30_000, coolMs: 5 * 60_000, minGapMs: 5 * 60_000, reapplyEveryMs: 30_000, busyCpuPct: 5 };
 
-const LAUNCHCTL = "/bin/launchctl";
 const PS = "/bin/ps";
 const TASKPOLICY = "/usr/sbin/taskpolicy";
 
@@ -155,7 +155,17 @@ const signal = (pid, sig) => {
 };
 
 /** The parts the switch reaches; each one injected in tests. */
-const defaults = (o) => ({ uid: process.getuid?.(), run: exec, kill: signal, app: findApp(), judge: judgeService, ...o });
+const defaults = (o) => ({ uid: process.getuid?.(), run: exec, launchctl: undefined, list: launchctlList, kill: signal, app: findApp(), judge: judgeService, ...o });
+
+/** One launchctl verb on a job through the launchd module: its exit code (0, or 1 when launchctl refused). */
+function ctlCode(d, verb, label) {
+	try {
+		launchctlJob(verb, label, d);
+		return 0;
+	} catch {
+		return 1;
+	}
+}
 
 /** True when the one judge lets the guard end or pause this service (a keep, or a judge that failed, stops it). */
 const allowed = async (d, s, pid) => {
@@ -176,7 +186,7 @@ async function helper(dirn, labels, d) {
  */
 export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.busyCpuPct) {
 	const d = defaults(deps);
-	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.list()) ?? "");
 	const busy = await busyPids(list.map((s) => pids.get(s.label)).filter(Boolean), busyPct, d);
 	const rec = { at: new Date(d.now?.() ?? Date.now()).toISOString(), off: [], paused: [], slowed: [], system: list.filter((s) => s.system).map((s) => s.label), helper: null };
 	writeRecord(dir, rec);
@@ -188,9 +198,9 @@ export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.bu
 			// Recorded first, so a timeout or crash during disable still restores it; kept when disable fails.
 			rec.off.push({ label: s.label, ran: Boolean(pid) });
 			writeRecord(dir, rec);
-			const r = await d.run([LAUNCHCTL, "disable", `gui/${d.uid}/${s.label}`]);
+			const r = ctlCode(d, "disable", s.label);
 			// macOS refused to keep it off: it is paused instead.
-			if (r.code !== 0) {
+			if (r !== 0) {
 				if (busy.has(pid)) await hold(dir, rec, { ...s, how: "pause" }, pid, d);
 				continue;
 			}
@@ -222,7 +232,7 @@ export async function reapply(dir, list, deps = {}, busyPct = SERVICE_MARKS.busy
 	const d = defaults(deps);
 	const rec = readRecord(dir);
 	if (!rec) return null;
-	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.list()) ?? "");
 	const user = list.filter((x) => !x.system);
 	const busy = await busyPids(user.map((s) => pids.get(s.label)).filter(Boolean), busyPct, d);
 	for (const s of user) {
@@ -242,11 +252,11 @@ export async function restoreAll(dir, deps = {}) {
 	const d = defaults(deps);
 	const rec = readRecord(dir);
 	if (!rec) return { restored: 0 };
-	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.list()) ?? "");
 	let n = 0;
 	for (const { label, ran } of rec.off ?? []) {
-		if ((await d.run([LAUNCHCTL, "enable", `gui/${d.uid}/${label}`])).code === 0) n++;
-		if (ran) await d.run([LAUNCHCTL, "kickstart", `gui/${d.uid}/${label}`]);
+		if (ctlCode(d, "enable", label) === 0) n++;
+		if (ran) ctlCode(d, "kickstart", label);
 	}
 	for (const { label, pid } of rec.paused ?? []) if (pids.get(label) === pid && d.kill(pid, "SIGCONT")) n++;
 	for (const { label, pid } of rec.slowed ?? []) if (pids.get(label) === pid && (await d.run([TASKPOLICY, "-B", "-p", String(pid)])).code === 0) n++;

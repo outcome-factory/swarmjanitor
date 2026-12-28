@@ -122,3 +122,20 @@ test("the window reads /v1/help from the contract, shows each number with its ex
 	assert.match(swift, /Disk would have been full/);
 	assert.match(swift, /\.hot\?\.seconds/);
 });
+
+test("help: the hourly step writes one line for each of the 5 cases and nothing twice in one hour", async () => {
+	const { checkHelp } = await import("../src/help-check.mjs");
+	const dir = folder();
+	const first = checkHelp(dir, { now: NOW, window: "1w" });
+	assert.deepEqual(first.map((l) => l.case), HELP_CASES);
+	assert.ok(first.every((l) => l.check === "help" && l.ok === true));
+	assert.equal(readResults(dir).filter((r) => r.check === "help").length, 5);
+	// the same hour again writes nothing; the next hour writes 5 more
+	assert.deepEqual(checkHelp(dir, { now: NOW + 600_000, window: "1w" }), []);
+	assert.equal(checkHelp(dir, { now: NOW + 3_600_000, window: "1w" }).length, 5);
+	assert.equal(readResults(dir).filter((r) => r.check === "help").length, 10);
+	// a folder with no log gives 5 false lines, never none
+	const empty = checkHelp(folder(false), { now: NOW });
+	assert.equal(empty.length, 5);
+	assert.ok(empty.every((l) => l.ok === false));
+});
