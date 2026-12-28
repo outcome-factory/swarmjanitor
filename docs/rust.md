@@ -204,6 +204,7 @@ The first line of the cache file is megabytes of the Node engine's own records o
   - The four state files go through one function, `rust/src/replace.rs`: a temporary file and a rename that leaves no temporary file when a write fails. Node keeps its own `spell.json`, and `walk-big.list` holds the counts of the roots past the walk's cap.
   - `choice-rust.jsonl` is appended to, not renamed over; only its roll to `choice-rust.old.jsonl` is a rename.
   - The commands write `metrics` and `ended/<pid>` in place, with no temporary file or rename, and remove `metrics-id` and `halt`.
+  - `results.jsonl` is appended to, one `full-pass` line for each full walk (`fullpass.rs`, `docs/telemetry.md`); it is never rewritten by Rust.
   - The lock and the report (`rust-report.json`) are not renamed over either.
 - A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
 - `cache.json` is written by the engine that `settings.json` names: Node saves it only while the setting does not say rust, and the Rust loop writes it only while the setting says rust, read again at each write. `--own-cache yes` is an extra veto: without it the Rust loop never writes.
