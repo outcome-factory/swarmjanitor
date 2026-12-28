@@ -44,7 +44,7 @@ import Testing
                                         .init(label: "Can be deleted now", value: "15")])
         let day = Dashboard.saved(s, .day)
         #expect(day.map(\.label) == ["Cleared", "Space saved", "RAM saved", "CPU saved", "Times it stepped in"])
-        #expect(day[0].value == "31" && day[1].value == "104.9 MB" && day[2].value == "512.0 MB" && day[4].value == "5")
+        #expect(day[0].value == "31" && day[1].value == "104.9 MB" && day[2].value == "512.0 MB" && day[4].value == "6")
         #expect(Dashboard.rightNow(s.plan)[0] == "Run now would delete 15 things, freeing 4.2 GB")
         #expect(Dashboard.graph(s).map(\.bytes) == [52428800, 104857600, 104857600, 209715200])
     }
@@ -55,10 +55,12 @@ import Testing
         #expect(Dashboard.periodNote(s, .week) == "Week: 1 day of history")
         #expect(Dashboard.periodNote(s, .month) == "Month: 10 days of history")
         #expect(Dashboard.periodNote(s, .day) == nil && Dashboard.periodNote(s, .sixHours) == nil)
+        #expect(Dashboard.periodNotes(s) == ["Week: 1 day of history", "Month: 10 days of history"])
         #expect(Dashboard.graph(s).map(\.history) == [nil, nil, "1 day of history", "10 days of history"])
         // Every picker choice has a Cleared value, the 6 hours and the month too.
         #expect(Dashboard.saved(s, .sixHours)[0].value == "9")
         #expect(Dashboard.saved(s, .month)[0].value == "212")
+        #expect(Dashboard.saved(s, .sixHours)[4].value == "5" && Dashboard.saved(s, .month)[4].value == "40")
         let hours = Data(#"{"apiVersion":"1.5.0","cursor":"c","windows":[{"window":"1w","from":"a","to":"b","coveredHours":5,"numbers":{}}]}"#.utf8)
         #expect(Dashboard.history(snapshot(scorecard: hours), .week) == "5 hours of history")
         // An engine that does not say how far back it reaches claims nothing.

@@ -158,6 +158,12 @@ public enum Dashboard {
         history(s, period).map { "\(period.title): \($0)" }
     }
 
+    /// The lines under the graph: one for every period that reaches back less than its length, whichever period is picked,
+    /// so a hatched bar always has its words next to it.
+    public static func periodNotes(_ s: Snapshot) -> [String] {
+        Period.allCases.compactMap { periodNote(s, $0) }
+    }
+
     /// Everything the window shows, from its reads. A part that did not answer is nil.
     public struct Snapshot: Equatable, Sendable {
         public var reading: Reading

@@ -142,7 +142,10 @@ struct DashboardView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 SpaceGraph(bars: Dashboard.graph(snapshot), chosen: model.period)
-                Text(Dashboard.periodNote(snapshot, model.period) ?? " ").font(.subheadline).foregroundStyle(.primary).accessibilityHidden(Dashboard.periodNote(snapshot, model.period) == nil)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Dashboard.periodNotes(snapshot), id: \.self) { Text($0).font(.subheadline).foregroundStyle(.primary) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
                 ForEach(Dashboard.saved(snapshot, model.period), id: \.label) { RowView(row: $0) }
             }
             Divider()
