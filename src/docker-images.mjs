@@ -16,13 +16,14 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { platform } from "./platform/index.mjs";
 import { readJson, writeJson } from "./state-file.mjs";
+import { listDir } from "./walk.mjs";
 
-export const DOCKER_RULE = "docker-images";
+const DOCKER_RULE = "docker-images";
 
 export const DOCKER_MARKS = {
 	unusedMs: 24 * 60 * 60_000,
@@ -42,7 +43,7 @@ export const stateFile = (dir) => join(dir, "docker-images.json");
  * Why an image stays for a reason that needs no question to a registry, or null. `image`: `{ used, digests, hasChild,
  * layersKnown, unusedSince }`; `ctx`: `{ now, lowSpace, unusedMs }`. The order is the rust engine's too.
  */
-export function localKeep(image, { now, lowSpace, unusedMs = DOCKER_MARKS.unusedMs }) {
+function localKeep(image, { now, lowSpace, unusedMs = DOCKER_MARKS.unusedMs }) {
 	if (!lowSpace) return "space-not-low";
 	if (image.used) return "in-use";
 	if (!image.digests?.length) return "no-digest";
@@ -123,14 +124,14 @@ export async function checkRegistry(ref, { fetchImpl = fetch, timeoutMs = DOCKER
 }
 
 /** The unix sockets of the Dockers that run: a socket that exists, never one that would have to be started. */
-export function dockerSockets(home = homedir()) {
+function dockerSockets(home = homedir()) {
 	const found = new Set([join(home, ".docker", "run", "docker.sock"), "/var/run/docker.sock"]);
 	try {
-		for (const profile of readdirSync(join(home, ".colima"))) found.add(join(home, ".colima", profile, "docker.sock"));
+		for (const profile of listDir(join(home, ".colima"))) found.add(join(home, ".colima", profile, "docker.sock"));
 	} catch {}
 	try {
 		const metaDir = join(home, ".docker", "contexts", "meta");
-		for (const d of readdirSync(metaDir)) {
+		for (const d of listDir(metaDir)) {
 			const host = readJson(join(metaDir, d, "meta.json"))?.Endpoints?.docker?.Host;
 			if (typeof host === "string" && host.startsWith("unix://")) found.add(host.slice("unix://".length));
 		}
@@ -148,7 +149,7 @@ const PROGRAMS = { docker: ["/opt/homebrew/bin/docker", "/usr/local/bin/docker",
 const program = (name) => PROGRAMS[name].find((p) => existsSync(p)) ?? null;
 
 /** Runs a program and gives `{ code, out }`; never throws. */
-export function run(bin, args, { timeoutMs }) {
+function run(bin, args, { timeoutMs }) {
 	return new Promise((done) => {
 		execFile(bin, args, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, out) => done({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, out: out ?? "" }));
 	});
