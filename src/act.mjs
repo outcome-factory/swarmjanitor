@@ -200,14 +200,17 @@ function holdsCheckout(path, budget = { left: 20000 }) {
 async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null, prune = pruneWorktrees } = {}) {
 	const ready = [];
 	const alone = new Set();
+	const pruneAfter = new Set();
 	for (const [i, { item, judged }] of entries.entries()) {
 		ready.push(await mayRemove(item, judged, { size }));
 		// A folder with a checkout inside goes right after its own check: a later check of the batch could take long enough
 		// for work to be saved in it that the top folder's print does not show.
 		if (ready[i].go && holdsCheckout(item.path)) {
 			alone.add(i);
+			const repo = linkedRepoOf(item.path);
 			try {
 				await remove(item.path);
+				if (repo) pruneAfter.add(repo);
 			} catch (error) {
 				ready[i] = { go: false, error };
 			}
@@ -223,7 +226,6 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 	const repos = new Map(going.map((p) => [p, linkedRepoOf(p)]));
 	const left = new Set(going.length ? await removeMany(going) : []);
 	const out = [];
-	const pruneAfter = new Set();
 	for (const [i, r] of ready.entries()) {
 		if (r.error) {
 			out.push({ error: r.error });
