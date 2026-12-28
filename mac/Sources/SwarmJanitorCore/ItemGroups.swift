@@ -68,12 +68,12 @@ public enum ItemGroups {
     }
 
     /// The most rows the small window shows for one group; the dashboard shows them all.
-    public static let windowRows = 5
+    public static let windowRows = Limited.windowRows
 
     /// The rows the small window shows for a group, and how many items it leaves for the dashboard.
     public static func windowLines(_ group: Group, cap: Int = windowRows) -> (rows: [String], more: Int) {
         if group.items.isEmpty { return (group.read ? ["Nothing here"] : [], 0) }
-        return (group.items.prefix(cap).map(line), max(group.total, group.items.count) - min(cap, group.items.count))
+        return Limited.rows(group.items.map(line), cap: cap, total: group.total)
     }
 
     public static let madeUp: [String: Data] = [

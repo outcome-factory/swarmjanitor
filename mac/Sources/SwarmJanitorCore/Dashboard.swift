@@ -163,6 +163,15 @@ public enum Dashboard {
         return lines
     }
 
+    /// The rows the small window shows for Right now: the total line first, then the biggest kinds, and how many kinds it leaves out.
+    public static func rightNowWindow(_ plan: Plan?, cap: Int = Limited.windowRows) -> (rows: [String], more: Int) {
+        guard let plan else { return (rightNow(nil), 0) }
+        var sorted = plan
+        sorted.kinds = plan.kinds.enumerated().sorted { ($0.element.bytes ?? 0, $1.offset) > ($1.element.bytes ?? 0, $0.offset) }.map(\.element)
+        let lines = rightNow(sorted)
+        return Limited.rows(lines, cap: cap + 1)
+    }
+
     /// A kind's size: not measured when none of its folders was sized, "x of y sized" when only some were, never "0 bytes" for an unsized kind.
     static func size(_ k: Plan.Kind) -> String {
         guard let sized = k.sized, let things = k.things else { return bytes(k.bytes) }

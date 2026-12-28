@@ -88,7 +88,11 @@ struct DashboardView: View {
             } else if let snapshot = model.snapshot {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Right now").font(.caption).foregroundStyle(.secondary)
-                    ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text($0).font(.callout) }
+                    let shown = Dashboard.rightNowWindow(snapshot.plan)
+                    ForEach(shown.rows, id: \.self) { Text($0).font(.callout) }
+                    if shown.more > 0 {
+                        Button("and \(shown.more) more") { DashboardWindow.shared.show() }.buttonStyle(.link).font(.callout)
+                    }
                 }
                 HStack {
                     Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)

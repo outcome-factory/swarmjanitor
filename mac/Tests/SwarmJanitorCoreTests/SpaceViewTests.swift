@@ -65,3 +65,29 @@ import Testing
         #expect(SpaceView.size(4_200_000_000) == "4.2 GB")
     }
 }
+
+@Suite struct LimitedTests {
+    @Test func limitsEachWindowListAndCountsTheRest() {
+        let many = (1...30).map { "row \($0)" }
+        let shown = Limited.rows(many)
+        #expect(shown.rows.count == Limited.windowRows && shown.more == 25)
+        #expect(Limited.rows(["a", "b"]).more == 0)
+        #expect(Limited.rows(["a"], cap: 5, total: 9).more == 8)   // a first page of a longer list
+    }
+
+    @Test func rightNowKeepsTheTotalFirstThenTheBiggestKinds() {
+        let kinds = (1...20).map { #"{"kind":"k\#($0)","label":"K\#($0)","things":1,"bytes":\#($0 * 1000),"sized":1}"# }
+        let plan = try! JSONDecoder().decode(Plan.self, from: Data(#"{"things":20,"bytes":210000,"kinds":[\#(kinds.joined(separator: ","))]}"#.utf8))
+        let shown = Dashboard.rightNowWindow(plan)
+        #expect(shown.rows.count == 6 && shown.more == 15)
+        #expect(shown.rows[0].hasPrefix("Run now would delete 20 things"))
+        #expect(shown.rows[1].hasPrefix("K20:") && shown.rows[5].hasPrefix("K16:"))
+    }
+
+    @Test func diskSpaceShowsTheBiggestGroupsThenTheCount() {
+        let items = (1...300).map { #"{"key":"g\#($0)","counts":{"clearable":1,"backstop":0,"never":0,"kept":0},"bytes":{"clearable":\#($0),"backstop":0,"never":0,"kept":0},"sized":{"clearable":1,"backstop":0,"never":0,"kept":0}}"# }
+        let answer = try! JSONDecoder().decode(SpaceAnswer.self, from: Data(#"{"by":"agent","walkedAt":null,"items":[\#(items.joined(separator: ","))],"next":null}"#.utf8))
+        let shown = SpaceView.windowLines(.groups(by: .agent, answer.items, walkedAt: nil))
+        #expect(shown.rows.count == 5 && shown.more == 295 && shown.rows[0].hasPrefix("g300:"))
+    }
+}

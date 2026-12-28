@@ -32,9 +32,12 @@ struct SpaceSection: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            let lines = model.reading.map(SpaceView.lines) ?? ["Reading space…"]
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+            let shown = model.reading.map { SpaceView.windowLines($0) } ?? (rows: ["Reading space…"], more: 0)
+            ForEach(Array(shown.rows.enumerated()), id: \.offset) { _, line in
                 Text(line).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if shown.more > 0 {
+                Button("and \(shown.more) more") { DashboardWindow.shared.show() }.buttonStyle(.link).font(.callout)
             }
         }
         .accessibilityElement(children: .contain)

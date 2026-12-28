@@ -106,6 +106,11 @@ public enum SpaceView {
         }
     }
 
+    /// The rows the small window shows for Disk space: the biggest groups first, and how many groups it leaves out.
+    public static func windowLines(_ reading: Reading, cap: Int = Limited.windowRows) -> (rows: [String], more: Int) {
+        Limited.rows(lines(reading), cap: cap)
+    }
+
     /// The same answer the contract gives for /v1/space, made up for tests and for a run with no engine.
     public static func madeUp(by: SpaceBy) -> Data {
         let key = ["agent": "desktop", "session": "s-1", "kind": "session-scratch"][by.rawValue] ?? "desktop"

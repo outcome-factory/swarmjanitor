@@ -23,5 +23,7 @@ let package = Package(
         // Contents/MacOS/Swarm Janitor.
         .executableTarget(name: "swarmjanitor-app", dependencies: ["SwarmJanitorCore"], path: "Sources/App"),
         .testTarget(name: "SwarmJanitorCoreTests", dependencies: ["SwarmJanitorCore"]),
+        // Draws the menu bar window at its real width and checks its height.
+        .testTarget(name: "SwarmJanitorAppTests", dependencies: ["swarmjanitor-app", "SwarmJanitorCore"]),
     ]
 )
