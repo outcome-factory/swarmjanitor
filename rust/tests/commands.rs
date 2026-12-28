@@ -101,6 +101,7 @@ fn a_command_not_ported_says_so_and_an_unknown_one_is_refused() {
         "update",
         "api-standin",
         "load-check",
+        "space-check",
     ] {
         let (code, out, err) = go(&[name], &c);
         assert_eq!((code, out.as_str()), (69, ""), "{name}");
