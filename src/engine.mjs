@@ -140,7 +140,9 @@ export function selfMeter(read, { now = Date.now, maxPct = MARKS.selfMaxPct, hel
 		save(cpuMs, at);
 		return { cpuMs, windowMs: at - before.at, pct, over: pct > maxPct };
 	};
+	let savedAt = -Infinity;
 	const save = (cpuMs, at) => {
+		savedAt = at;
 		try {
 			held?.save({ at: last.at, usedMs: cpuMs - last.cpuMs });
 		} catch {}
@@ -149,7 +151,8 @@ export function selfMeter(read, { now = Date.now, maxPct = MARKS.selfMaxPct, hel
 	meter.keep = async () => {
 		try {
 			const cpuMs = await read();
-			if (cpuMs != null && last) save(cpuMs, now());
+			const at = now();
+			if (cpuMs != null && last && at - savedAt >= 60_000) save(cpuMs, at);
 		} catch {}
 	};
 	return meter;
