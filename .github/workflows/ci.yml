@@ -7,7 +7,7 @@
 name: ci
 
 # No run on a push to main: the pull request run already tested the change. Once a day main gets every check, so a change
-# that took too few shows within a day.
+# that took too few shows within a day. That daily run is a safety check only: it starts and holds no release (release.yml).
 on:
   pull_request:
   schedule: [{cron: "23 9 * * *"}]
@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       mac: ${{ steps.scope.outputs.mac }}
+      release: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -47,6 +48,12 @@ jobs:
           fi
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
           echo "Mac checks: $mac" >> "$GITHUB_STEP_SUMMARY"
+      # Whether the merge of this pull request makes a release (ops/release.mjs, the code release.yml runs on main): the
+      # version it would get, or nothing when only words, tests or CI files changed since the newest release.
+      - name: Is a release due
+        id: release
+        if: github.event_name == 'pull_request'
+        run: echo "version=$(node ops/release.mjs || true)" >> "$GITHUB_OUTPUT"
       # The tests that read words or pictures.
       - run: node --test test/ci-scope.test.mjs test/metrics.test.mjs test/scorecard-note.test.mjs
       - if: steps.scope.outputs.mac != 'none'
@@ -100,6 +107,18 @@ jobs:
       - if: needs.linux.outputs.mac == 'all'
         run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
 
+
+  # Shows on a pull request whose merge makes a release; skipped when it makes none. Not part of `ci`, so never required.
+  release-due:
+    name: release due
+    needs: linux
+    if: needs.linux.outputs.release != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          VERSION: ${{ needs.linux.outputs.release }}
+        run: echo "Merging this pull request releases $VERSION, because it changes what an installed copy runs." | tee -a "$GITHUB_STEP_SUMMARY"
 
   ci:
     needs: [linux, mac]
