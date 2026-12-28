@@ -17,16 +17,16 @@ import { join } from "node:path";
 export const CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 
 /** What a package manager writes in `node_modules` when an install ends: the install record. */
-export const INSTALL_RECORDS = [".package-lock.json", ".yarn-integrity", ".modules.yaml"];
+const INSTALL_RECORDS = [".package-lock.json", ".yarn-integrity", ".modules.yaml"];
 
 /** Folders inside `node_modules` that tools keep their own caches in; a change there is not an edit of the packages. */
-export const TOOL_CACHES = new Set([".cache", ".vite", ".vite-temp", ".vitest", ".tmp", ".eslintcache", ".parcel-cache", ".turbo", ".next"]);
+const TOOL_CACHES = new Set([".cache", ".vite", ".vite-temp", ".vitest", ".tmp", ".eslintcache", ".parcel-cache", ".turbo", ".next"]);
 
 /** How deep, and how many folders, the finder reads in one checkout. */
-export const MAX_DEPTH = 8;
-export const MAX_DIRS = 20_000;
+const MAX_DEPTH = 8;
+const MAX_DIRS = 20_000;
 /** How many entries one folder's own check reads. */
-export const MAX_ENTRIES = 400_000;
+const MAX_ENTRIES = 400_000;
 
 /** True when `dir` holds a valid `CACHEDIR.TAG`. */
 export function hasCacheTag(dir) {
@@ -45,7 +45,7 @@ export function hasCacheTag(dir) {
 }
 
 /** The kind of folder `name` in `dir` is by its proof, or null. `node_modules` and `.build` are named; a cache by its tag. */
-export function kindOf(dir, name) {
+function kindOf(dir, name) {
 	const path = join(dir, name);
 	if (name === "node_modules") return INSTALL_RECORDS.some((r) => existsSync(join(path, r))) ? "node_modules" : null;
 	if (name === ".build") return existsSync(join(dir, "Package.swift")) ? "swift" : null;
