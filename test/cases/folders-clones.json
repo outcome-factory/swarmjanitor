@@ -323,8 +323,8 @@
 			},
 			{
 				"path": "tmp/local-remote",
-				"verdict": "keep",
-				"reason": "it has no remote on a host"
+				"verdict": "go",
+				"act": "remove"
 			},
 			{
 				"path": "tmp/locked",
@@ -376,6 +376,303 @@
 				"verdict": "keep",
 				"reason": "something in it or in its git folder changed within the quiet hours, or that could not be checked"
 			}
+		]
+	},
+	{
+		"id": "temp-clones: a clone from a folder on this Mac goes when its source holds every commit on a branch or tag now; a lost branch, a gone or odd source, a temporary source or borrowed objects keep it; of two clones one from the other only the one with a lasting source goes",
+		"rule": "temp-clones",
+		"ctx": {
+			"cloneRoots": [
+				"$ROOT/tmp"
+			]
+		},
+		"tree": [
+			{
+				"path": "tmp",
+				"type": "dir"
+			},
+			{
+				"path": "lasting",
+				"type": "dir"
+			},
+			{
+				"path": "lasting/held-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				]
+			},
+			{
+				"path": "tmp/held",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/held-src"
+			},
+			{
+				"path": "lasting/tag-only-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				],
+				"afterClones": "dropBranchKeepTag"
+			},
+			{
+				"path": "tmp/tag-only",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/tag-only-src"
+			},
+			{
+				"path": "lasting/branch-deleted-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				],
+				"afterClones": "dropBranch"
+			},
+			{
+				"path": "tmp/branch-deleted",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/branch-deleted-src"
+			},
+			{
+				"path": "lasting/own-commit-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				]
+			},
+			{
+				"path": "tmp/own-commit",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/own-commit-src",
+				"extraCommit": true
+			},
+			{
+				"path": "lasting/source-gone-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				],
+				"afterClones": "gone"
+			},
+			{
+				"path": "tmp/source-gone",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/source-gone-src"
+			},
+			{
+				"path": "lasting/source-not-git-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				],
+				"afterClones": "notGit"
+			},
+			{
+				"path": "tmp/source-not-git",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/source-not-git-src"
+			},
+			{
+				"path": "lasting/source-borrows-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				],
+				"borrowsFrom": "tmp/source-borrows"
+			},
+			{
+				"path": "tmp/source-borrows",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/source-borrows-src"
+			},
+			{
+				"path": "tmp/temp-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				]
+			},
+			{
+				"path": "tmp/from-temp",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "tmp/temp-src"
+			},
+			{
+				"path": "lasting/pair-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				]
+			},
+			{
+				"path": "tmp/pair-a",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/pair-src"
+			},
+			{
+				"path": "tmp/pair-b",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "tmp/pair-a"
+			},
+			{
+				"path": "lasting/both-src",
+				"type": "repo",
+				"ageDays": 60,
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"ignore": [
+					"ignored/",
+					"node_modules/"
+				]
+			},
+			{
+				"path": "tmp/both-a",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "lasting/both-src"
+			},
+			{
+				"path": "tmp/both-b",
+				"type": "repo",
+				"ageDays": 60,
+				"cloneOf": "tmp/both-a",
+				"extraRemote": "lasting/both-src"
+			}
+		],
+		"expect": [
+			{
+				"path": "tmp/both-a",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "tmp/both-b",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "tmp/branch-deleted",
+				"verdict": "keep",
+				"reason": "a commit of it is on no branch or tag of its source folder now, or git could not say"
+			},
+			{
+				"path": "tmp/from-temp",
+				"verdict": "keep",
+				"reason": "its source folder is itself temporary or a clone this pass may remove"
+			},
+			{
+				"path": "tmp/held",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "tmp/own-commit",
+				"verdict": "keep",
+				"reason": "a commit of it is on no branch or tag of its source folder now, or git could not say"
+			},
+			{
+				"path": "tmp/pair-a",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "tmp/pair-b",
+				"verdict": "keep",
+				"reason": "its source folder is itself temporary or a clone this pass may remove"
+			},
+			{
+				"path": "tmp/source-borrows",
+				"verdict": "keep",
+				"reason": "its source folder borrows git objects from it"
+			},
+			{
+				"path": "tmp/source-gone",
+				"verdict": "keep",
+				"reason": "its source folder is gone, cannot be read, or is no git repository"
+			},
+			{
+				"path": "tmp/source-not-git",
+				"verdict": "keep",
+				"reason": "its source folder is gone, cannot be read, or is no git repository"
+			},
+			{
+				"path": "tmp/tag-only",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "tmp/temp-src",
+				"verdict": "keep",
+				"reason": "it has no remote on a host"
+			}
+		],
+		"left": [
+			"lasting",
+			"lasting/held-src",
+			"lasting/tag-only-src",
+			"lasting/branch-deleted-src",
+			"lasting/own-commit-src",
+			"lasting/source-gone-src",
+			"lasting/source-not-git-src",
+			"lasting/source-borrows-src",
+			"lasting/pair-src",
+			"lasting/both-src"
 		]
 	}
 ]

@@ -4,7 +4,7 @@
 
 | Number (API field) | Rule |
 |---|---|
-| Right (`right`) | Folders removed and programs ended in the window (each program counted once) that stayed gone. |
+| Right (`right`) | Folders removed and programs ended in the window that stayed gone. A program ended more than once is one program, judged by its last end in the window. |
 | Wrong (`wrong`) | The same acts when the thing came back: a folder removed again at the same path within a day, a program of the same rule and name ended again within a day, or a program seen running again within 10 minutes of its end. |
 | Missed (`missed`) | Things the judge lets go now that are still there, from the last walk (`status.json`). `null` when no walk fell inside the window. |
 | Left alone, in gigabytes (`unclassifiedGb`) | The measured size of everything the last walk left alone (kept, never, backstop), each folder counted once, in GB to two places. `null` when the walk fell outside the window or no left-alone folder has a size yet. |
@@ -13,7 +13,7 @@
 | Processor used (`ownCpuPct`) | The mean of the engine's `cpuPct` in those `self` lines, in percent of one core. |
 | Memory cleared (`memoryFreedMb`) | Megabytes of memory of the programs ended that stayed gone, each program once. |
 | Programs stopped (`processesStopped`) | Programs the log says it ended, each target once. |
-| Processor recovered (`cpuFreed`) | The CPU the ended programs that stayed gone were using, summed, in percent of one core. `null` until an end line in the log carries it. |
+| Processor recovered (`cpuFreed`) | The CPU the ended programs that stayed gone were using, summed, in percent of one core. `0` when no ended program carried its CPU (`freedCpuPct`). |
 | Hot times (`hotTimes`) | Memory-hot and CPU-hot spells that touch the window, each spell once. |
 
 `src/score-check.mjs` (run by the engine each hour for 24 hours, and by hand with `ops/score-check.mjs`) reads the log without the engine's code, works out the same 11 numbers for the same hours, compares them with the app, and adds one line for each to `results.jsonl`: `{"at","check":"score","case","ok"}`. `case` is `right`, `wrong`, `missed`, `left-alone`, `disk-freed`, `memory-used`, `processor-used`, `memory-cleared`, `programs-stopped`, `processor-recovered` or `hot-times`. An empty number is `ok: false`. Run it with `node ops/score-check.mjs [--hours 6|24|168|720]`; it exits 1 when a line is false.

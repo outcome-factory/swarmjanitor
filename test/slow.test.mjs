@@ -18,8 +18,8 @@ test("slow-open-files: no candidate means no open-file pass", async () => {
 	let lists = 0;
 	const r = await slowPass({ finders: [async () => []], cache, openFiles: async () => (lists++, []) });
 	assert.equal(lists, 0);
-	// A rule's own time is left out under 1 ms, so it is not pinned here.
-	assert.deepEqual({ ...r, stages: { ...r.stages, rules: {} } }, { goes: [], candidates: 0, cached: 0, checked: 0, stages: { rules: {}, open: 0, act: 0, wait: 0 } });
+	// A rule's own time is left out under 1 ms, so it is not pinned here; the time the walk gives to the event loop (`wait`) is a clock reading, and a busy machine makes it 1 ms.
+	assert.deepEqual({ ...r, stages: { ...r.stages, rules: {}, wait: 0 } }, { goes: [], candidates: 0, cached: 0, checked: 0, stages: { rules: {}, open: 0, act: 0, wait: 0 } });
 });
 
 test("slow-kept-cache: a kept verdict is reused for a while without a look at its item, then until its item changes; an open item is not cached", async () => {

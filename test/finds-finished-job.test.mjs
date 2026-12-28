@@ -58,7 +58,7 @@ test("finds-finished-schedule: setup loads an hourly low-priority job when setti
 });
 
 test("finds-finished-schedule-off: no job without the setting, and a broken setting is a problem, never a half-written job", async () => {
-	const off = home({ autoUpdate: true });
+	const off = home({ autoUpdate: true, findsFinished: false });
 	const r = await setup({ home: off.h, nodePath: NODE, scriptPath: SCRIPT, cargo: noCargo, ...fakeLaunchctl() });
 	assert.ok(!r.changes.some((c) => c.includes(FINDS_FINISHED_LABEL)));
 	assert.equal(existsSync(off.plist), false);
@@ -104,4 +104,24 @@ test("finds-finished-scheduled-fail: a run cut short by its time cap or one that
 	assert.equal(broken.status, "failed");
 	assert.deepEqual(lines(dir), []);
 	assert.equal((await findsFinished({ rules, dir, count: 100, check: ok })).ok, true, "the on-demand command still writes");
+});
+
+test("finds-finished-choice: with no setting the job is chosen only for a git checkout that holds the check; false turns it off, a bad value is an error", async () => {
+	const { findsFinishedConfig, isCheckout } = await import("../src/finds-finished-job.mjs");
+	const checkout = fresh();
+	mkdirSync(join(checkout, "ops"), { recursive: true });
+	mkdirSync(join(checkout, ".git"));
+	writeFileSync(join(checkout, "ops", "finds-finished.mjs"), "");
+	const copy = fresh(); // an installed copy with the file but no .git
+	mkdirSync(join(copy, "ops"), { recursive: true });
+	writeFileSync(join(copy, "ops", "finds-finished.mjs"), "");
+	assert.equal(isCheckout(checkout), true);
+	assert.equal(isCheckout(copy), false);
+	const none = home().dir;
+	assert.deepEqual(findsFinishedConfig(none, checkout), {});
+	assert.equal(findsFinishedConfig(none, copy), null);
+	assert.equal(findsFinishedConfig(none), null);
+	assert.equal(findsFinishedConfig(home({ findsFinished: false }).dir, checkout), null);
+	assert.deepEqual(findsFinishedConfig(home({ findsFinished: true }).dir, copy), {});
+	assert.ok(findsFinishedConfig(home({ findsFinished: "yes" }).dir, checkout).error);
 });

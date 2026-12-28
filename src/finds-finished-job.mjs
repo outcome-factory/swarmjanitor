@@ -1,7 +1,7 @@
 /**
  * src/finds-finished-job.mjs — runs the check "finds-finished" (ops/finds-finished.mjs) by itself, once an hour, so
- * results.jsonl gets its lines without a person starting it. It acts only on a Mac whose settings.json holds
- * `"findsFinished": true` (the maintainer's dev Mac); `swarmjanitor setup` loads the job and the engine's own setup run keeps it.
+ * results.jsonl gets its lines without a person starting it. It acts on a git checkout of the engine (the dev Mac) unless settings.json holds `"findsFinished": false`; `swarmjanitor setup` loads the job and the engine keeps it loaded at each start. With no setting it is on when the
+ * engine runs from a git checkout that holds the check; a Mac that is not a checkout runs no part of it; `false` turns it off.
  *
  * The job plants its own pairs (never a real item), writes through src/results.mjs, runs at the lowest priority
  * (Nice 15, background, low-priority disk) and is a separate process, so the engine's pass is not slowed and its memory
@@ -18,10 +18,17 @@ const logFileOf = (dir) => join(dir, "finds-finished.log");
 const script = (root) => join(root, "ops", "finds-finished.mjs");
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** The `findsFinished` setting of settings folder `dir`: null when off, `{ error }` when not usable, else `{}`. */
-export function findsFinishedConfig(dir) {
+/** True when `root` is a git checkout that holds the check: only such a Mac runs it. */
+export const isCheckout = (root) => existsSync(join(root, ".git")) && existsSync(script(root));
+
+/**
+ * The `findsFinished` setting of settings folder `dir`: null when off, `{ error }` when not usable, else `{}`.
+ * With no setting, the check is on exactly when `root` is a git checkout that holds ops/finds-finished.mjs; `false` turns it off.
+ */
+export function findsFinishedConfig(dir, root) {
 	const c = readSetting(dir, "findsFinished");
-	if (c === undefined || c === false) return null;
+	if (c === undefined) return root !== undefined && isCheckout(root) ? {} : null;
+	if (c === false) return null;
 	return c === true ? {} : { error: "findsFinished: must be true or false" };
 }
 

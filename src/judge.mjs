@@ -25,7 +25,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
 import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
-import { commitsMissingFromRemote, git, isHostRemote } from "./probes.mjs";
+import { commitsMissingFromRemote, git, isHostRemote, localRemote } from "./probes.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
 import { RELIEF, holdsBytes } from "./relief.mjs";
@@ -339,6 +339,28 @@ const worthRemoving = ({ path }) => (holdsBytes(path, RELIEF.backMinBytes) ? nul
 const DEV_CACHE_USED_MS = 60 * 60 * 1000;
 function usedLately({ path, now = Date.now() }) {
 	return changeAfter(path, now - DEV_CACHE_USED_MS, undefined, false) === null ? null : "a file in it changed within the last hour, or that could not be checked";
+}
+// A tool that makes its cache again as soon as it runs: a cache that ends in the path stays while a process of one of the programs runs.
+const DEV_CACHE_MAKERS = [
+	[".npm/_cacache", ["npm", "npx"]],
+	[".npm/_npx", ["npm", "npx"]],
+	[".cache/pre-commit", ["pre-commit"]],
+	[".cache/gh", ["gh"]],
+	["Library/Caches/go-build", ["go"]],
+	["pkg/mod", ["go"]],
+	["Library/Caches/org.swift.swiftpm", ["swift", "swift-build", "swift-package", "xcodebuild"]],
+	["Library/Developer/Xcode/DerivedData", ["xcodebuild", "swift-build"]],
+];
+/** True when the program, or the script it runs (`node .../npm-cli.js`), is one of `names`. */
+const runsOneOf = (command, names) =>
+	command
+		.split(/\s+/)
+		.slice(0, 2)
+		.some((t) => names.some((n) => [n, `${n}-cli`].includes(basename(t).replace(/\.m?js$/, ""))));
+function makerRuns({ path, look }) {
+	const makers = DEV_CACHE_MAKERS.find(([tail]) => path.endsWith(`/${tail}`))?.[1];
+	if (!makers || !Array.isArray(look.procs)) return null;
+	return look.procs.some((p) => runsOneOf(argsOf(p), makers)) ? "a program that makes it again is running" : null;
 }
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
 
@@ -1329,6 +1351,15 @@ const CLONE_QUIET_HOURS = 3;
 /** A folder of the factory's own: a clone kept there is the factory's, never a spare. */
 const FACTORY_FOLDER = ".outcome-factory";
 const GIT_LOCK = /\.lock$/;
+const SHA = /^[0-9a-f]{40,64}$/;
+/** The most tips of one clone asked of its source in one question. */
+const SOURCE_TIPS = 500;
+const SOURCE_KEEP = {
+	missing: "a commit of it is on no branch or tag of its source folder now, or git could not say",
+	unreadable: "its source folder is gone, cannot be read, or is no git repository",
+	temporary: "its source folder is itself temporary or a clone this pass may remove",
+	borrow: "its source folder borrows git objects from it",
+};
 
 /** A real directory of this user with a `.git` folder of its own: a clone, never a linked worktree (its `.git` is a file). */
 function cloneIsPlain({ path, uid }) {
@@ -1385,13 +1416,87 @@ async function cloneSaved(it) {
 	const files = filesThatKeep(await readStatus(path, run));
 	if (files) return files === DIRTY_REASON ? "a changed or untracked file" : "an ignored file that is not a known cache";
 	if (await git(["-C", path, "for-each-ref", "--count=1", "refs/stash"], run)) return "a stashed file";
-	const urls = await git(["-C", path, "config", "--local", "--get-regexp", "^remote\\..*\\.url$"], run).catch(() => "");
-	if (!urls.split("\n").some((l) => isHostRemote(l.slice(l.indexOf(" ") + 1).trim()))) return "it has no remote on a host";
-	if ((await commitsMissingFromRemote(path, run, { revs: ["--all", "HEAD"], anyOnly: true, hostOnly: true })) !== 0) return "a commit on a branch, tag or detached HEAD is on no branch of a host remote, or git could not say";
-	return null;
+	const urls = (await git(["-C", path, "config", "--local", "--get-regexp", "^remote\\..*\\.url$"], run).catch(() => "")).split("\n").map((l) => l.slice(l.indexOf(" ") + 1).trim()).filter(Boolean);
+	const hosted = urls.some(isHostRemote);
+	const sources = urls.filter((u) => !isHostRemote(u)).map((u) => localRemote(path, u));
+	if (!hosted && !sources.length) return "it has no remote on a host";
+	if (hosted && (await commitsMissingFromRemote(path, run, { revs: ["--all", "HEAD"], anyOnly: true, hostOnly: true })) === 0) return null;
+	if (!sources.length) return "a commit on a branch, tag or detached HEAD is on no branch of a host remote, or git could not say";
+	return await sourceHolds(it, run, sources);
 }
 
-const cloneGoes = () => ({ remove: "it is a clone whose every commit a host remote's branches hold, nothing in it is unsaved or in use, and it was quiet for the quiet hours" });
+/** Every commit of the clone is on a branch or tag of its source folder, asked of the source itself now; a keep reason, or null. */
+async function sourceHolds(it, run, sources) {
+	const { path, cloneRoots = [] } = it;
+	let tips;
+	try {
+		const hostShas = new Set();
+		for (const r of (await git(["-C", path, "remote"], run)).split("\n").filter(Boolean)) {
+			if (!isHostRemote(await git(["-C", path, "remote", "get-url", r], run))) continue;
+			for (const sha of (await git(["-C", path, "for-each-ref", "--format=%(objectname)", `refs/remotes/${r}/`], run)).split("\n")) hostShas.add(sha);
+		}
+		const refs = (await git(["-C", path, "for-each-ref", "--format=%(objectname)"], run)).split("\n");
+		const head = await git(["-C", path, "rev-parse", "HEAD"], run);
+		tips = [...new Set([...refs, head])].filter((sha) => SHA.test(sha) && !hostShas.has(sha));
+	} catch {
+		return SOURCE_KEEP.missing;
+	}
+	if (!tips.length || tips.length > SOURCE_TIPS) return SOURCE_KEEP.missing;
+	const reals = [];
+	for (const dir of sources) {
+		try {
+			reals.push(realpathSync(dir));
+		} catch {
+			reals.push(null);
+		}
+	}
+	// A source that borrows objects from this clone would lose them with it, whichever source holds the commits.
+	const clone = realpathSync(path);
+	if (reals.some((real) => real && [join(real, ".git"), real].some((g) => borrowsFrom(g, clone)))) return SOURCE_KEEP.borrow;
+	// One lasting source that holds every commit is enough: a source that is gone or temporary keeps the clone only when none does.
+	let why = null;
+	for (const real of reals) {
+		const r = real === null ? SOURCE_KEEP.unreadable : await askSource(real, clone, tips, run, cloneRoots);
+		if (r === null) return null;
+		why ??= r;
+	}
+	return why ?? SOURCE_KEEP.missing;
+}
+
+/** Why the source folder `real` does not hold every tip of `clone` now, asked of the source itself; null when it does. */
+async function askSource(real, clone, tips, run, cloneRoots) {
+	if (real === clone || clone.startsWith(real + sep) || real.split(sep).includes(FACTORY_FOLDER) || cloneRoots.some((r) => within(real, r))) return SOURCE_KEEP.temporary;
+	let gitDir;
+	try {
+		let bare;
+		[gitDir, bare] = (await git(["-C", real, "rev-parse", "--absolute-git-dir", "--is-bare-repository"], run)).split("\n");
+		if (!(bare === "true" ? realpathSync(gitDir) === real : realpathSync(resolve(gitDir, "..")) === real)) return SOURCE_KEEP.unreadable;
+		const keys = (await git(["-C", real, "config", "--list", "--show-scope", "--name-only"], run)).split("\n");
+		if (keys.some((line) => {
+			const [scope, key = ""] = line.split("\t");
+			return (scope === "local" || scope === "worktree") && UNSAFE_KEY.test(key);
+		})) return SOURCE_KEEP.unreadable;
+	} catch {
+		return SOURCE_KEEP.unreadable;
+	}
+	try {
+		return (await git(["-C", real, "rev-list", "--count", "--max-count=1", ...tips, "--not", "--branches", "--tags"], run)) === "0" ? null : SOURCE_KEEP.missing;
+	} catch {
+		return SOURCE_KEEP.missing;
+	}
+}
+
+/** True when the git folder `gitDir` lists objects of `clone` among its alternates. */
+function borrowsFrom(gitDir, clone) {
+	try {
+		const objects = join(gitDir, "objects");
+		return readFileSync(join(objects, "info", "alternates"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).some((l) => within(resolve(objects, l), clone));
+	} catch {
+		return false;
+	}
+}
+
+const cloneGoes = () => ({ remove: "it is a clone whose every commit a host remote's branches hold, or its source folder on this Mac holds on a branch or tag now, nothing in it is unsaved or in use, and it was quiet for the quiet hours" });
 
 // ── which checks each kind needs ────────────────────────────────────────────
 
@@ -1418,7 +1523,7 @@ const KINDS = {
 	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
-	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, usedLately],
+	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, makerRuns, usedLately],
 	uvEntry: [spaceIsLow, plainDir, notInUse, uvEntryFree],
 	moduleCache: [moduleListsKnown, noRepoLinks, noLockfileNeeds, noInstallRuns],
 	playwright: [openKnown, noPlaywrightNeeds, buildNotInUse],
