@@ -6,6 +6,7 @@
 
 import { tmpdir } from "node:os";
 import { isInside, platform } from "../platform/index.mjs";
+import { withoutLiveSession } from "../shapes.mjs";
 import { ruleFacts } from "../facts.mjs";
 
 // A Chromium-family browser's own program: its last path part, before the first option, ends in chrome or chromium
@@ -27,8 +28,8 @@ export function headlessProfile(command, roots) {
 
 export default {
 	...ruleFacts("orphan-headless-browser"),
-	find({ processes, tempRoots = [...(platform?.tempRoots?.() ?? []), tmpdir()] }) {
-		return processes.filter((p) => typeof p.command === "string" && headlessProfile(p.command, tempRoots));
+	find({ processes, tempRoots = [...(platform?.tempRoots?.() ?? []), tmpdir()], scratchRoot = platform?.scratchRoot?.() }) {
+		return withoutLiveSession(processes.filter((p) => typeof p.command === "string" && headlessProfile(p.command, tempRoots)), processes, scratchRoot, { whole: true });
 	},
 	idle({ started, now }, { graceMinutes }) {
 		return now - started >= graceMinutes * 60_000 ? null : `started less than ${graceMinutes} minutes ago`;
