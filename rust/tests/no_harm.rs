@@ -412,10 +412,18 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
     run_spells(&mut log, Some(1), Duration::ZERO, None, Some(job));
     let text = String::from_utf8(log.into_inner()).unwrap();
     assert!(
-        text.contains("\"event\":\"memorySpell\"") && text.contains("\"cut\":\"engine stopped\""),
+        text.contains("\"memorySpell\":{") && text.contains("\"cut\":\"engine stopped\""),
         "{text}"
     );
     assert!(!dir.join("rust-spell.json").exists());
+    // The full machine's line: the hand steps and what the spell tried, as the Node engine writes them.
+    assert!(
+        text.contains("\"handSteps\":[]") && text.contains("\"tried\":{"),
+        "{text}"
+    );
+    assert!(!std::fs::read_to_string("src/run.rs")
+        .unwrap()
+        .contains("crate::spell::"));
     assert!(!dir.join("spell.json").exists());
     fs::remove_dir_all(&dir).unwrap();
 }
