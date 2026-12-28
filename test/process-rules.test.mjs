@@ -250,7 +250,7 @@ test("unmatched: a process no rule matches is only named, largest first, and nev
 });
 
 test("tcpOf: a port it listens on and a live connection are told apart; no socket is none, a failed read is null", async () => {
-	const lsof = (err, out) => (_bin, _args, _opts, done) => done(err, out);
+	const lsof = (err, out) => async () => { if (err) throw Object.assign(err, { stdout: "" }); return { stdout: out }; };
 	assert.deepEqual(await tcpOf(7, { execImpl: lsof(null, "p7\nf5\nn*:3000\nf9\nn127.0.0.1:3000->127.0.0.1:50100\n") }), { listening: 1, connected: 1 });
 	assert.deepEqual(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("exit 1"), { code: 1 }), "") }), { listening: 0, connected: 0 });
 	assert.equal(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("no lsof"), { code: "ENOENT" }), "") }), null);
