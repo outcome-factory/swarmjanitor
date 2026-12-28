@@ -104,7 +104,7 @@ struct DashboardView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 SpaceGraph(bars: Dashboard.graph(snapshot), chosen: model.period)
-                if let note = Dashboard.periodNote(snapshot, model.period) { Text(note).font(.caption).foregroundStyle(.orange) }
+                if let note = Dashboard.periodNote(snapshot, model.period) { Text(note).font(.subheadline).foregroundStyle(.orange) }
                 ForEach(Dashboard.saved(snapshot, model.period), id: \.label) { RowView(row: $0) }
             }
             Divider()
