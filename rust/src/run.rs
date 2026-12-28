@@ -7,9 +7,10 @@
 
 use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
+use crate::candset::CandSet;
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::{find_found, plain_copies_walked, scratch_candidates, TopNames};
+use crate::find::{find_found, plain_copies_walked, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
 use crate::readings::Pressure;
@@ -351,7 +352,7 @@ struct Tally {
     would_remove: i64,
     kept: i64,
     /// The folders the judge kept, with the time, so a keep less than `KEEP_REUSE_MS` old is answered with no look.
-    kept_at: HashMap<String, i64>,
+    kept_at: HashMap<u64, i64>,
     reused: i64,
 }
 
@@ -378,7 +379,7 @@ impl Tally {
             return;
         };
         for path in &part.asked {
-            if self.kept_at.contains_key(path) {
+            if self.kept_at.contains_key(&crate::owners::fnv1a(path)) {
                 self.judged += 1;
                 self.reused += 1;
                 self.kept += 1;
@@ -402,7 +403,7 @@ impl Tally {
                 Verdict::Remove(_) => self.would_remove += 1,
                 Verdict::Keep(_) | Verdict::Pause(_) => {
                     self.kept += 1;
-                    self.kept_at.insert(path.clone(), now);
+                    self.kept_at.insert(crate::owners::fnv1a(path), now);
                 }
             }
         }
@@ -423,7 +424,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
-    kept_at: &mut HashMap<String, i64>,
+    kept_at: &mut HashMap<u64, i64>,
     choice: &mut Choice,
 ) {
     let cpu0 = crate::cpu_ms();
@@ -447,11 +448,10 @@ fn walk_once<W: Write>(
     let any_found = !found.is_empty();
     // Each candidate keeps the rule that found it, as Node's `item.rule` does: the rules load by file name, so a folder
     // two rules find is asked under the first (plain copies, then session scratch, then worktrees).
-    let mut tagged: Vec<(String, u8)> =
-        crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i)))
-            .into_iter()
-            .map(|p| (p, 2))
-            .collect();
+    let mut set = CandSet::default();
+    for p in crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i))) {
+        set.add_fixed(&p, 2);
+    }
     // A plain copy (a folder with no .git) is a candidate when its top-level names match a repository's remote default
     // branch; the names are read from each repository's .git folder, so no program starts. Only a loop given the
     // names reader looks, and it walks the folders once more, because the packed set above keeps no plain copy; no list of
@@ -459,19 +459,20 @@ fn walk_once<W: Write>(
     let mut plain_of: Vec<(String, String)> = Vec::new();
     if let Some(top) = job.top_names.as_deref_mut() {
         plain_of = plain_copies_walked(&job.roots, &found, top);
-        tagged.extend(plain_of.iter().map(|(p, _)| (p.clone(), 0)));
+        for (p, _) in &plain_of {
+            set.add_fixed(p, 0);
+        }
     }
     // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
     if let Some(j) = job.judge.as_deref_mut() {
         j.note_plain(plain_of);
     }
     drop(found);
+    // The session scratch folders are kept as hashes and listed again when they are asked.
     if let Some(root) = job.scratch_root.as_deref() {
-        tagged.extend(scratch_candidates(root).into_iter().map(|p| (p, 1)));
+        crate::find::scratch_each(root, &mut |p| set.add_listed(&p, 1));
     }
-    tagged.sort_unstable();
-    tagged.dedup_by(|b, a| a.0 == b.0);
-    let (cands, rule_tags): (Vec<String>, Vec<u8>) = tagged.into_iter().unzip();
+    set.finish();
     let owns = job.owns_cache && setting_names_rust(job.cache_file.as_deref());
     let cache = if owns {
         job.cache_file.as_deref().and_then(read_cache)
@@ -489,11 +490,7 @@ fn walk_once<W: Write>(
                     let named: HashSet<u32> = c
                         .verdicts
                         .iter()
-                        .filter(|(p, _)| {
-                            cands
-                                .binary_search_by(|x| x.as_str().cmp(p.as_str()))
-                                .is_ok()
-                        })
+                        .filter(|(p, _)| set.contains(p))
                         .filter_map(|(_, h)| match h {
                             crate::cache::Hit::Look(n) => Some(*n),
                             crate::cache::Hit::Held(h) => Some(h.number),
@@ -515,9 +512,7 @@ fn walk_once<W: Write>(
             .and_then(crate::cachefile::read_head);
         let named = match (head.as_ref(), job.cache_file.as_deref()) {
             (Some(h), Some(f)) if h.keeps_len() > MANY_KEEPS => {
-                Some(crate::cachefile::keeps_named_by(f, &|p| {
-                    cands.binary_search_by(|c| c.as_str().cmp(p)).is_ok()
-                }))
+                Some(crate::cachefile::keeps_named_by(f, &|p| set.contains(p)))
             }
             _ => None,
         };
@@ -565,12 +560,7 @@ fn walk_once<W: Write>(
             None => job.judge.as_deref_mut().and_then(|j| j.look_print()),
         },
     };
-    let rule_of = |p: &str| {
-        cands
-            .binary_search_by(|c| c.as_str().cmp(p))
-            .ok()
-            .map(|i| rule_name(rule_tags[i]).to_string())
-    };
+    let rule_of = |p: &str| set.tag_of(p).map(|t| rule_name(t).to_string());
     let look = print.as_deref().map(|p| SlowLook {
         look: p,
         keeps: &keep_list,
@@ -583,9 +573,9 @@ fn walk_once<W: Write>(
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
     let mut recorded = Verdicts::default();
     if !owns {
-        // The cache is read a line at a time. Each line answers the candidates it names and is dropped, and a folder
-        // is judged as soon as it is asked, so memory grows with neither the kept verdicts nor the asked paths.
-        let mut answered = vec![false; cands.len()];
+        // The cache is read a line at a time. Each line answers the candidates it names and is dropped, and the folders
+        // it names are judged as the line is read, so memory grows with neither the kept verdicts nor the asked paths.
+        let mut answered = vec![false; set.len()];
         kept_at.retain(|_, at| now - *at < KEEP_REUSE_MS);
         let mut tally = Tally {
             record: job.cache_file.is_some(),
@@ -593,46 +583,45 @@ fn walk_once<W: Write>(
             ..Tally::default()
         };
         let file = job.cache_file.clone();
-        // The cache is read first and judged after: a line of the file is held (megabytes, for a home folder) only while
-        // it is read, never beside the judge's look. What is kept from it is the entry of each candidate it names.
-        let mut named_by_line: Vec<(Vec<usize>, Verdicts)> = Vec::new();
         if let Some(file) = file.as_deref() {
-            each_chunk(file, |chunk| {
+            each_chunk(file, |mut chunk| {
                 known += chunk.len();
                 let mut named = Vec::new();
                 let mut kept = Verdicts::default();
                 for (path, hit) in chunk.iter() {
-                    if let Ok(i) = cands.binary_search_by(|c| c.as_str().cmp(path)) {
+                    if let Some(i) = set.index_of(path) {
                         if !answered[i] {
                             answered[i] = true;
-                            named.push(i);
+                            named.push(path.clone());
                             kept.put(path, hit.clone());
                         }
                     }
                 }
-                if !named.is_empty() {
-                    named_by_line.push((named, kept));
+                drop(std::mem::take(&mut chunk));
+                if named.is_empty() {
+                    return;
                 }
+                let candidates = named.into_iter().map(candidate);
+                let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
+                let part = slow_pass_with(candidates, &mut kept, now, &mut pacer, look.as_ref());
+                tally.take(
+                    (&mut job.judge, &mut *job.hot, &mut rest_c),
+                    part,
+                    &mut slow,
+                    &mut recorded,
+                    report,
+                    now,
+                    &rule_of,
+                );
             });
         }
-        for (named, mut chunk) in named_by_line {
-            let candidates = named.iter().map(|i| candidate(cands[*i].clone()));
-            let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
-            let part = slow_pass_with(candidates, &mut chunk, now, &mut pacer, look.as_ref());
-            tally.take(
-                (&mut job.judge, &mut *job.hot, &mut rest_c),
-                part,
-                &mut slow,
-                &mut recorded,
-                report,
-                now,
-                &rule_of,
-            );
-        }
-        // The candidates no cache line named are asked, a slice at a time.
-        let rest: Vec<usize> = (0..cands.len()).filter(|i| !answered[*i]).collect();
-        for slice in rest.chunks(CHUNK) {
-            let candidates = slice.iter().map(|i| candidate(cands[*i].clone()));
+        // The candidates no cache line named are listed again and asked, a slice at a time.
+        let mut batch: Vec<String> = Vec::new();
+        let mut flush = |batch: &mut Vec<String>| {
+            if batch.is_empty() {
+                return;
+            }
+            let candidates = std::mem::take(batch).into_iter().map(candidate);
             let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
             let part = slow_pass_with(
                 candidates,
@@ -650,16 +639,44 @@ fn walk_once<W: Write>(
                 now,
                 &rule_of,
             );
-        }
+        };
+        let scratch = job.scratch_root.clone();
+        set.each_unmarked(
+            &mut answered,
+            &mut |f| {
+                if let Some(root) = scratch.as_deref() {
+                    crate::find::scratch_each(root, f);
+                }
+            },
+            &mut |p| {
+                batch.push(p);
+                if batch.len() >= CHUNK {
+                    flush(&mut batch);
+                }
+            },
+        );
+        flush(&mut batch);
         judged = tally.judged;
         would_remove = tally.would_remove;
         kept_by_judge = tally.kept;
         reused = tally.reused;
         *kept_at = std::mem::take(&mut tally.kept_at);
     } else {
+        // The Rust engine owns the file: every folder is asked together against the verdicts it holds.
+        let mut all_paths = Vec::new();
+        let scratch = job.scratch_root.clone();
+        set.each_unmarked(
+            &mut vec![false; set.len()],
+            &mut |f| {
+                if let Some(root) = scratch.as_deref() {
+                    crate::find::scratch_each(root, f);
+                }
+            },
+            &mut |p| all_paths.push(p),
+        );
         let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
         slow = slow_pass_with(
-            (0..cands.len()).map(|i| candidate(cands[i].clone())),
+            all_paths.into_iter().map(candidate),
             &mut verdicts,
             now,
             &mut pacer,
@@ -700,10 +717,7 @@ fn walk_once<W: Write>(
                         && spec.is_some_and(|l| {
                             let note = LookNote {
                                 look: &l.print,
-                                rule: cands
-                                    .binary_search_by(|c| c.as_str().cmp(path))
-                                    .ok()
-                                    .map(|i| rule_name(rule_tags[i])),
+                                rule: set.tag_of(path).map(rule_name),
                                 low: l.low,
                             };
                             record_look_judged(&mut verdicts, &mut keeps, path, &answer, &note, now)
@@ -737,10 +751,7 @@ fn walk_once<W: Write>(
         }
         Some(file) if any_found => rewrite_keeping_with(
             file,
-            |p| {
-                cands.binary_search_by(|c| c.as_str().cmp(p)).is_ok()
-                    || std::fs::symlink_metadata(p).is_ok()
-            },
+            |p| set.contains(p) || std::fs::symlink_metadata(p).is_ok(),
             &recorded,
         ),
         _ => None,
@@ -983,7 +994,7 @@ fn run_inner<W: Write>(
     }
     let mut last_level = 1;
     let mut report = Report::default();
-    let mut kept_at: HashMap<String, i64> = HashMap::new();
+    let mut kept_at: HashMap<u64, i64> = HashMap::new();
     let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
     let mut choice = Choice {
         dir: report_file.and_then(Path::parent).map(Path::to_path_buf),
