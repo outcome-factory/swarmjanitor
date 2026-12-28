@@ -1,6 +1,0 @@
-rules:
-  dangerous-triggers:
-    # release.yml starts after the ci workflow ends, to release main. Its job runs only for the daily scheduled run of ci
-    # on main that succeeded, and the release code comes from that run's own commit of main, never from a pull request.
-    ignore:
-      - release.yml
