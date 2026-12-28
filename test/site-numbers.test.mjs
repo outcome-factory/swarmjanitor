@@ -59,7 +59,7 @@ async function page(file) {
 	const lines = [...html.matchAll(/<li[^>]*>(?=[^<]*<b data-n="(\w+)")/g)].map((m) => [m[1], el(m[0])]);
 	const line = Object.fromEntries(lines);
 	const cells = [...html.matchAll(/<(?:b|span)[^>]*data-n="(\w+)"[^>]*>/g)].map((m) => ({ ...el(m[0]), dataset: { n: m[1], unit: /data-unit="([^"]*)"/.exec(m[0])?.[1] }, closest: () => line[m[1]] ?? null }));
-	const parts = { ".na": el(), ".na-facts": el(/<ul class="facts na-facts"[^>]*>/.exec(html)[0]), ".na-all": el(/<span class="na-all"[^>]*>/.exec(html)?.[0]) };
+	const parts = { ".na": el(), ".na-facts": el(/<ul class="facts na-facts"[^>]*>/.exec(html)[0]) };
 	const sec = { querySelectorAll: () => cells, querySelector: (q) => parts[q] };
 	const root = { dataset: {} };
 	const ids = { numbers: sec, naBar: el(), naPose: el() };
@@ -70,18 +70,18 @@ async function page(file) {
 	const cards = cells.filter((c) => !line[c.dataset.n] && !c.classList.contains("nd"));
 	const words = Object.fromEntries([...cards, ...cells.filter((c) => listed.some(([k]) => k === c.dataset.n))].map((c) => [c.dataset.n, c.textContent]));
 	const boxSays = root.dataset.state === "empty" ? html.split(NOT_ENOUGH).length - 1 : 0;
-	return { words, state: root.dataset.state, said: boxSays + cells.filter((c) => c.textContent === NOT_ENOUGH).length, extra: !parts[".na-all"].hidden, rightmost: listed.find(([, li]) => li.classList.contains("na-reach"))?.[0] };
+	return { words, state: root.dataset.state, said: boxSays + cells.filter((c) => c.textContent === NOT_ENOUGH).length, rightmost: listed.find(([, li]) => li.classList.contains("na-reach"))?.[0] };
 }
 
-test("page with no data: the words show once, in the headline box; no number, no extra line", async () => {
+test("page with no data: the words show once, in the headline box; no number", async () => {
 	for (const file of [null, { status: "no data yet" }]) {
-		assert.deepEqual(await page(file), { words: {}, state: "empty", said: 1, extra: false, rightmost: undefined });
+		assert.deepEqual(await page(file), { words: {}, state: "empty", said: 1, rightmost: undefined });
 	}
 });
 
 test("page with part data: each number present shows, a missing one is hidden with its label", async () => {
 	const some = await page({ status: "ok", active_installs: 70, usage: { runs: 1200 }, impact: { gb_saved: 7350, hot_spells_ended: 915 } });
-	assert.deepEqual(some, { words: { gb: "7.4k GB", spells: "915", runs: "1.2k", active: "70" }, state: "ready", said: 0, extra: false, rightmost: "active" });
+	assert.deepEqual(some, { words: { gb: "7.4k GB", spells: "915", runs: "1.2k", active: "70" }, state: "ready", said: 0, rightmost: "active" });
 	const noHeadline = await page({ status: "ok", impact: { agents_run: 6400 } });
-	assert.deepEqual(noHeadline, { words: { agents: "6.4k" }, state: "empty", said: 1, extra: false, rightmost: undefined });
+	assert.deepEqual(noHeadline, { words: { agents: "6.4k" }, state: "empty", said: 1, rightmost: undefined });
 });

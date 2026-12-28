@@ -56,7 +56,6 @@ function show(words) {
 	}
 	const listed = ["runs", "fleet", ...reach].filter((k) => words[k] !== NOT_ENOUGH);
 	sec.querySelector(".na-facts").hidden = listed.length === 0;
-	sec.querySelector(".na-all").hidden = Object.values(words).includes(NOT_ENOUGH);
 	const lead = words.gb !== NOT_ENOUGH;
 	root.dataset.state = lead ? "ready" : "empty";
 	if (!lead) { fill(false); pose.src = "art/hide.webp"; return; }
