@@ -159,7 +159,7 @@ if (no) {
 	process.stdout.write("serving the examples of docs/api/openapi.json\n");
 	for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => standin.close().then(() => process.exit(0)));
 } else if (command === "setup" || command === "retire" || command === "update") {
-	const { ensureRustJob, refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
+	const { ensureRustJob, notifyProblems, refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	const { homedir } = await import("node:os");
 	const { fileURLToPath } = await import("node:url");
@@ -180,6 +180,7 @@ if (no) {
 					})();
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
+	if (command === "update" && args.includes("--auto")) await notifyProblems(problems, platform.notify);
 	if (problems.length) process.exitCode = 1;
 } else if (command === "engine") {
 	const { readEngine, setEngine, ENGINES } = await import("../src/engine-switch.mjs");
