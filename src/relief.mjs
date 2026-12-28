@@ -224,6 +224,8 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		save();
 	};
 
+	let resuming = null;
+
 	return {
 		/**
 		 * Marks as respawning what came back within `respawnMs` of its end: `processes` the fresh process list. Each removal
@@ -298,11 +300,17 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			return { acted, named, left, ...(waiting ? { waiting } : {}) };
 		},
 
-		/** Resumes every paused or slowed process once `pressed()` is false. */
-		async resume(pressed = () => false, { cpuHot = false } = {}) {
-			// A hold made for CPU heat ends with the CPU spell, whatever memory does.
-			const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
-			for (const p of [...list]) await unhold(p);
+		/** Resumes every paused or slowed process once `pressed()` is false. One runs at a time: a call while one runs gets that one. */
+		resume(pressed = () => false, { cpuHot = false } = {}) {
+			if (resuming) return resuming;
+			resuming = (async () => {
+				// A hold made for CPU heat ends with the CPU spell, whatever memory does.
+				const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
+				for (const p of [...list]) await unhold(p);
+			})().finally(() => {
+				resuming = null;
+			});
+			return resuming;
 		},
 
 		/** Undoes each hold `protects(held)` covers: a hold an earlier run left on a process this run now protects. */
