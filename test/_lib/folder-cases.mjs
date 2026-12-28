@@ -7,7 +7,8 @@
  *     alive?: [pid], openFiles?: [path], cwds?: [path], processes?: [{ pid, command }], lowSpace?: bool, boards?: [{ runs: { id: state } } | { tickets: { id: stage } }] (tickets: a board whose `work` folder is `work` under the root),
  *     expect: [{ path, verdict: "go", act } | { path, verdict: "keep", reason }], left: [path] }
  *
- * A git scene: a `repo` may have a `remote` (a bare clone at that path, which the repo then fetches, as after a push) and `worktrees`
+ * A git scene: a `repo` may have a `remote` (a bare clone at that path, which the repo then fetches, as after a push), a `hostRemote`
+ * (the address of a host, with the tracking branch holding the commit), an `extraCommit` that no remote holds, a `stash`, and `worktrees`
  * ([{ path, branch?, detached?, push?, locked?, changed?: { name: text }, untracked?: { name: text } }], each a linked worktree
  * with one commit of its own). `registry` ({ baseRepo, listed?: [path] }) is the desktop app's worktree registry and `sessions`
  * ([{ cwd, archived }]) its session records; with either, the owners read them. `uv` ({ cacheDir, holders?: [pid] }) is a uv
@@ -84,6 +85,20 @@ function plant(root, tree, now) {
 				execFileSync("git", ["clone", "-q", "--bare", path, remote]);
 				git(path, "remote", "add", "origin", remote);
 				git(path, "fetch", "-q", "origin");
+			}
+			// A remote that is a host (a made-up address): its tracking branch holds the commit, as after a push.
+			if (e.hostRemote) {
+				git(path, "remote", "add", "origin", e.hostRemote);
+				git(path, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+			}
+			if (e.extraCommit) {
+				writeFileSync(join(path, "more.txt"), "more\n");
+				git(path, "add", "more.txt");
+				git(path, "commit", "-q", "-m", "more");
+			}
+			if (e.stash) {
+				writeFileSync(join(path, "a.txt"), "stashed\n");
+				git(path, "stash", "-q");
 			}
 			if (e.worktrees) plantWorktrees(root, e, e.worktrees);
 		} else if (e.type === "file") writeFileSync(path, e.bytes ? "x".repeat(e.bytes) : (e.content ?? "x").replaceAll("$ROOT", root));

@@ -6,9 +6,9 @@ use swarmjanitor::lookprint::look_print_rules;
 use swarmjanitor::rules::{folder_entries, registry};
 
 #[test]
-fn the_registry_holds_the_thirty_one_rules_in_node_order() {
+fn the_registry_holds_the_thirty_two_rules_in_node_order() {
     let r = registry();
-    assert_eq!(r.len(), 31);
+    assert_eq!(r.len(), 32);
     assert_eq!(r[0].name, "chrome-copies");
     let names: Vec<&str> = r.iter().map(|x| x.name.as_str()).collect();
     let mut sorted = names.clone();
@@ -25,11 +25,11 @@ fn the_default_rules_print_equals_what_node_prints() {
     let (e, _) = folder_entries(None);
     assert_eq!(
         look_print_rules(true, true, &e, 12345, false),
-        "jcIdzw5Iq4Pu"
+        "aHuPND5RaHfk"
     );
     assert_eq!(
         look_print_rules(true, true, &e, 12345, true),
-        "aYT8UU_NWaXW"
+        "yoXEeXJmE5PU"
     );
 }
 
@@ -42,7 +42,7 @@ fn a_users_switches_and_marks_equal_node_and_what_fits_nothing_is_named() {
     let (e, refused) = folder_entries(Some(&user));
     assert_eq!(
         look_print_rules(true, true, &e, 12345, false),
-        "lKcN5ZSlAog4"
+        "5pwcYSXqJ-A2"
     );
     assert_eq!(
         refused,
