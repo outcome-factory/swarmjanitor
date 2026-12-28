@@ -11,9 +11,11 @@ import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
 import { fromLook, notPlainFolder, visited } from "../rebuildables.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 export default {
 	...ruleFacts("playwright-browsers"),
+	kind: KINDS.caches,
 	async find(ctx) {
 		const root = ctx.playwrightRoot === undefined ? platform.playwrightRoot : ctx.playwrightRoot;
 		if (!root || !existsSync(root)) return [];

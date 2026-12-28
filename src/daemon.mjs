@@ -99,7 +99,7 @@ import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
-import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
+import { RULES_DIR, createRegistry, folderFinders, plainKind, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
@@ -542,6 +542,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// memory, a lost look, the watch (hung) or a pause is not whole, so the proof never counts it. It is written once.
 			const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
 			let peakMb = rssMb();
+			const cpu0 = process.cpuUsage();
 			const peakTimer = setInterval(() => (peakMb = Math.max(peakMb, rssMb())), 1000);
 			peakTimer.unref();
 			let cutBy = null;
@@ -549,9 +550,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				clearInterval(peakTimer);
 				if (openPass !== finish) return;
 				openPass = null;
+				const used = process.cpuUsage(cpu0);
 				const afterUpdate = cache.data.passCommit !== commit;
 				cache.data.passCommit = commit;
-				appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), afterUpdate, whole: rest === null, rest });
+				appendResult(dir, { check: "full-pass", engine: "node", mb: Math.max(peakMb, rssMb()), cpuMs: Math.round((used.user + used.system) / 1000), afterUpdate, whole: rest === null, rest });
 			};
 			openPass = finish;
 			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass: (sofar) => ((cutBy = sofar.rest === "memory hot" ? "memory hot" : null), onPass(sofar)), paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
@@ -826,7 +828,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
 	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
 	const startedAt = new Date().toISOString();
-	const api = createApi({ dir, run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
+	const api = createApi({ dir, kindOf: (rule) => plainKind(registry.current(), rule), run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
 	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateLog(join(dir, "engine.log"));

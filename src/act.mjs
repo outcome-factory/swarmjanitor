@@ -292,8 +292,9 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 	const { act, rule, why } = entry;
 	let record;
 	if (act === "remove") {
+		const maker = makerOfFolder(entry);
 		const [r] = await freedBytes([entry], () => removeFolder(entry.item, entry.judged, { ...opts, size }).then((x) => [x]), { freeBytes, settleMs });
-		record = folderRecord(entry, r);
+		record = folderRecord(entry, r, maker);
 	}
 	else if (act === "end") {
 		const { proc } = entry;
@@ -375,7 +376,9 @@ const readFree = (freeBytes) => {
 };
 
 /** The act line of the removal `entry` (logAct's), from removeFolder's result `r`. */
-const folderRecord = ({ act, item, rule, why, verdict }, r) => ({ act, subject: "folder", target: item.path, rule, why, maker: makerOf({ subject: "folder", path: item.path, rule, agent: verdict?.agent, session: verdict?.session }), done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null, ...(r.listedBytes === undefined ? {} : { listedBytes: r.listedBytes }) } : r.gone ? { gone: true } : { refused: r.why, ...(r.changed ? { changed: true } : {}) }) });
+/** The maker of a folder entry, read from its git config: call it before the folder is removed, or the read finds nothing. */
+const makerOfFolder = ({ item, rule, verdict }) => makerOf({ subject: "folder", path: item.path, rule, agent: verdict?.agent, session: verdict?.session });
+const folderRecord = ({ act, item, rule, why }, r, maker) => ({ act, subject: "folder", target: item.path, rule, why, maker, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null, ...(r.listedBytes === undefined ? {} : { listedBytes: r.listedBytes }) } : r.gone ? { gone: true } : { refused: r.why, ...(r.changed ? { changed: true } : {}) }) });
 
 /** What relief reads from each act's record (src/relief.mjs). */
 const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed", lower: "lowered", resume: "resumed" };
@@ -410,11 +413,12 @@ export function realAct({ report, engineDir, ...deps }) {
 		return queue.run(() => gated(async () => {
 			// A test's own `remove` with no `removeMany` deletes each folder alone: nothing real is deleted by the batch.
 			const removeMany = deps.removeMany ?? (deps.remove ? async (paths) => paths : platform.removeTrees);
+			const makers = entries.map(makerOfFolder);
 			const results = await freedBytes(entries, () => removeFolders(entries, { size: platform.duBytes, ...deps, removeMany, touch: () => engineDir && touchLease(engineDir) }), { freeBytes: deps.freeBytes ?? (() => platform.diskSpace().freeBytes), settleMs: deps.settleMs ?? 1000 });
 			const records = [];
 			const out = results.map((r, i) => {
 				if (r.error) return r;
-				const record = folderRecord(entries[i], r);
+				const record = folderRecord(entries[i], r, makers[i]);
 				records.push(record);
 				return resultOf("remove", record);
 			});

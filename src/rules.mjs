@@ -9,6 +9,7 @@
  *               the process list alone) or "none" (no owner: only idle decides)
  *   idle(item, marks)   null when it counts as idle, else the reason it stays
  *   rebuildable true when it can be made again (it then goes only under pressure)
+ *   kind        optional on a folder rule: its plain kind for the dashboard, `[key, label]` (src/kinds.mjs); none shows as other
  *   inSessions  optional, true: its finds are an open session's spare parts, so while memory is hot it reaches under
  *               a session the protected list guards (never the session itself), and what it finds there is rebuildable
  *   act         what to do with it: "remove", "end", "pause", "lower", "resume" or "name"
@@ -36,6 +37,7 @@ import { lstatSync, opendirSync, readFileSync, readdirSync, statSync } from "nod
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
+import { KINDS, OTHER_KIND } from "./kinds.mjs";
 import { askOnce, jobKeep } from "./launchd.mjs";
 import { realMb } from "./memreader.mjs";
 import { commandName } from "./names.mjs";
@@ -75,6 +77,7 @@ function ruleFault(rule, file, taken = new Set()) {
 	if (rule.checks !== undefined && !(Array.isArray(rule.checks) && rule.checks.every((c) => typeof c === "function"))) return "checks are not functions";
 	if (rule.judge !== undefined && !Object.hasOwn(JUDGE_CHECKS, rule.judge)) return `judge is not one of ${Object.keys(JUDGE_CHECKS).join(", ")}`;
 	if (rule.ownChecks !== undefined && !(rule.ownChecks === true && rule.owner === "none")) return "ownChecks is set only to true, on a rule with no owner";
+	if (rule.kind !== undefined && !(Array.isArray(rule.kind) && rule.kind.length === 2 && rule.kind.every((t) => typeof t === "string" && t.trim()))) return "kind is not [key, label]";
 	if (rule.inSessions !== undefined && !(rule.inSessions === true && rule.subject === "process")) return "inSessions is set only to true, on a process rule";
 	return null;
 }
@@ -140,6 +143,12 @@ function applySettings(rules, user = {}) {
 		return { rule, on, marks };
 	});
 	return { active, refused, protected: [...DEFAULT_PROTECTED, ...added.entries] };
+}
+
+/** The plain kind `[key, label]` of the rule `name` in `view` (registry.current()): its own, the unruled folders' temp, else other. */
+export function plainKind(view, name) {
+	if (name === "no-rule-folder") return KINDS.temp;
+	return view?.rules.get(name)?.rule.kind ?? OTHER_KIND;
 }
 
 /**
