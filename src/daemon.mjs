@@ -111,6 +111,7 @@ import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
+import { checkHours, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
@@ -366,7 +367,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// What the walks left alone and never measured is sized a little at a time, at low priority, on a clock of its own and
 	// never while hot: a walk that is cut or held does not stop it.
 	const sizer = createSizer({ dir, store: folders, hot: () => stopped || engine.state.verdict === "hot", onEnd: () => packHeap?.() });
-	report ??= createReport({ onSizes: (by) => sizeStore(folders, by), log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
+	// The hourly totals (totals.mjs): the hours the log holds are filled first, then each act adds to its hour.
+	const totals = createTotals({ dir });
+	try {
+		checkHours(dir, { totals });
+	} catch {}
+	report ??= createReport({ onSizes: (by) => sizeStore(folders, by), log, notify, dir, onAct: (r) => (claims.claim(r), totals.add(r)), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and waits for a later run while `walkSince` names a running walk.
 	const record = (walk = {}) => writeJson(join(dir, "engine.json"), { pid: process.pid, code: tested, ...walk });
@@ -894,6 +900,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (claimed && !stopped) log({ claimHour: claimed });
 			rotateLog(join(dir, "engine.log"));
 			removals.hour();
+			try {
+				checkHours(dir, { totals });
+			} catch (e) {
+				log({ historyHour: "failed", error: String(e?.message ?? e) });
+			}
 			if (!stopped) await checkTickets();
 		});
 	const hourNext = () => {
@@ -931,6 +942,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const settle = async (what, p) => {
 		if ((await Promise.race([p, deadline])) === "late") log({ stop: "not waited for", what });
 	};
+	totals.stop();
 	const reported = report.stop?.() ?? report.settled();
 	await settle("loops", Promise.all([engine.settled(), guards.settled()]).then(() => {}));
 	// What a walk still running has judged is kept, and when it began: the next engine reuses its verdicts and does not
