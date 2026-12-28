@@ -1,112 +1,11 @@
-// `node ops/score-check.mjs [--dir <settings folder>] [--hours <n>]`: works out the 11 scorecard numbers for the last hours
-// straight from the engine log and the last walk, asks the app's scorecard for the same hours, and adds one line for each
-// number to results.jsonl: `{"at","check":"score","case":"<number>","ok":<true or false>}`. A number that is empty (null) in the
-// app or in this script is false. The rules of each number are in docs/api/scorecard.md. This file shares no code with
-// src/after.mjs on purpose: two ways of reading one log must agree.
-import { readFileSync } from "node:fs";
+// `node ops/score-check.mjs [--dir <settings folder>] [--hours <n>]`: runs the score check by hand (src/score-check.mjs
+// holds it; the engine runs it each hour on its own). Prints each number and exits 1 when one is false.
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createApi } from "../src/api.mjs";
-import { appendResult } from "../src/results.mjs";
+import { CASES, FIELD, scoreCheck } from "../src/score-check.mjs";
 
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
-export const CASES = ["right", "wrong", "missed", "left-alone", "disk-freed", "memory-used", "processor-used", "memory-cleared", "programs-stopped", "processor-recovered", "hot-times"];
-// The scorecard's own name for each case.
-const FIELD = { right: "right", wrong: "wrong", missed: "missed", "left-alone": "unclassifiedGb", "disk-freed": "diskFreedBytes", "memory-used": "ownMemoryMb", "processor-used": "ownCpuPct", "memory-cleared": "memoryFreedMb", "programs-stopped": "processesStopped", "processor-recovered": "cpuFreed", "hot-times": "hotTimes" };
-
-const jsonLines = (file) => {
-	try {
-		return readFileSync(file, "utf8").split("\n").flatMap((l) => {
-			try {
-				return l ? [JSON.parse(l)] : [];
-			} catch {
-				return [];
-			}
-		});
-	} catch {
-		return [];
-	}
-};
-const sum = (xs) => xs.reduce((n, x) => n + (Number.isFinite(x) ? x : 0), 0);
-const round = (x, k) => Math.round(x * 10 ** k) / 10 ** k;
-
-/** The 11 numbers for [from, to), read from the log lines and the status file. A number the log cannot give is null. */
-export function numbersFromLog(lines, status, from, to) {
-	const at = (l) => Date.parse(l.at);
-	const times = lines.map(at).filter(Number.isFinite);
-	const none = Object.fromEntries(CASES.map((c) => [c, null]));
-	if (!times.length || Math.min(...times) >= to || Math.max(...times) < from) return none;
-	const inside = lines.filter((l) => at(l) >= from && at(l) < to);
-	const doneActs = (list) => list.filter((l) => l.act?.done);
-	const cleared = (l) => l.act.act === "remove" || l.act.act === "end";
-	const procName = (a) => `${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}`;
-	const key = (a) => (a.subject === "process" ? `p:${procName(a)}` : `f:${a.target}`);
-	// A thing came back when the same folder or the same rule and program is cleared again within a day.
-	const all = doneActs(lines).filter(cleared).sort((a, b) => at(a) - at(b));
-	const comesBack = (l) => all.some((o) => o !== l && key(o.act) === key(l.act) && at(o) > at(l) && at(o) - at(l) <= DAY);
-	const respawn = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string");
-	const respawned = (l) => {
-		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
-		return respawn.some((r) => r.name === name && at(r) >= at(l) && at(r) - at(l) <= 10 * MIN);
-	};
-	const mine = doneActs(inside);
-	const removes = mine.filter((l) => l.act.act === "remove");
-	const ends = new Map();
-	for (const l of mine.filter((x) => x.act.act === "end")) if (!ends.has(l.act.target)) ends.set(l.act.target, l);
-	const stayed = (l) => !comesBack(l) && !(l.act.act === "end" && respawned(l));
-	const right = [...removes, ...ends.values()].filter(stayed);
-	const spells = lines.flatMap((l) => [l.memorySpell, l.cpuSpell].filter(Boolean)).filter((s) => Date.parse(s.start) < to && Date.parse(s.end) >= from);
-	const self = inside.map((l) => l.self).filter(Boolean);
-	const peaks = self.map((s) => s.peakMb ?? s.rssMb).filter(Number.isFinite);
-	const cpus = self.map((s) => s.cpuPct).filter(Number.isFinite);
-	const hasCpu = lines.some((l) => l.act?.act === "end" && Number.isFinite(l.act.freedCpuPct));
-	const rows = status?.rows ?? [];
-	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
-	const left = rows.flatMap((r) => ["kept", "never", "backstop"].map((s) => [r.bytes?.[s], r.sized?.[s]]));
-	return {
-		right: right.length,
-		wrong: removes.length + ends.size - right.length,
-		missed: walked ? sum(rows.map((r) => r.counts?.clearable)) : null,
-		"left-alone": walked && sum(left.map((x) => x[1])) ? round(sum(left.map((x) => x[0])) / 1e9, 2) : null,
-		"disk-freed": sum(right.filter((l) => l.act.act === "remove").map((l) => l.act.freedBytes)),
-		"memory-used": peaks.length ? Math.max(...peaks) : null,
-		"processor-used": cpus.length ? round(sum(cpus) / cpus.length, 2) : null,
-		"memory-cleared": sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedMb)),
-		"programs-stopped": ends.size,
-		"processor-recovered": hasCpu ? round(sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedCpuPct)), 1) : null,
-		"hot-times": spells.length,
-	};
-}
-
-/**
- * Compares the script's numbers with the app's for the last `hours` and adds the 11 lines. Gives `{ lines, app, script }`.
- * The app's window is the 6 hours, day, week or month that holds `hours` exactly; any other `hours` is refused.
- */
-export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}) }) {
-	const window = { 6: "6h", 24: "1d", 168: "1w", 720: "1mo" }[hours];
-	if (!window) throw new Error("--hours is 6, 24, 168 or 720");
-	// The app reads its minute floor of now; so does the script.
-	const to = Math.floor(now / MIN) * MIN;
-	const api = createApi({ dir, state, now: () => to });
-	const app = api.answer("/v1/scorecard", new URLSearchParams()).body.windows.find((w) => w.window === window).numbers;
-	const log = ["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f)));
-	let status = null;
-	try {
-		status = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
-	} catch {}
-	const script = numbersFromLog(log, status, to - hours * HOUR, to);
-	const lines = CASES.map((c) => {
-		const a = app[FIELD[c]];
-		const s = script[c];
-		const ok = a !== null && a !== undefined && s !== null && Math.abs(a - s) < 1e-6 * Math.max(1, Math.abs(s));
-		return { check: "score", case: c, ok };
-	});
-	for (const line of lines) appendResult(dir, line, { now: () => now });
-	return { lines, app, script };
-}
+export { CASES, scoreCheck };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const arg = (name, fallback) => {
