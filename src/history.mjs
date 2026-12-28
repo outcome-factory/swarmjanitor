@@ -5,23 +5,19 @@
  * and rule names only, never a path. At 5 MB it moves to `history.jsonl.1`, so two files at most are kept.
  */
 
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync } from "node:fs";
+import { copyFileSync, statSync, truncateSync } from "node:fs";
 import { join } from "node:path";
+import { jsonlLog } from "./jsonl-log.mjs";
 
 export const historyFile = (dir) => join(dir, "history.jsonl");
 const MAX_BYTES = 5 * 1024 * 1024;
 const DAY_MS = 86_400_000;
 
+const log = (dir, maxBytes = MAX_BYTES) => jsonlLog(historyFile(dir), { rollBytes: maxBytes });
+
 /** Appends one line `{ at, loop, rules: { [rule]: { candidates, goes } } }`. A line that cannot be written is lost, never an error. */
 export function appendHistory(dir, { loop, rules }, { now = Date.now(), maxBytes = MAX_BYTES } = {}) {
-	const file = historyFile(dir);
-	try {
-		mkdirSync(dir, { recursive: true });
-		try {
-			if (statSync(file).size >= maxBytes) renameSync(file, `${file}.1`);
-		} catch {}
-		appendFileSync(file, `${JSON.stringify({ at: new Date(now).toISOString(), loop, rules })}\n`);
-	} catch {}
+	log(dir, maxBytes).append({ at: new Date(now).toISOString(), loop, rules });
 }
 
 /**
@@ -41,24 +37,7 @@ export function rotateLog(file, { maxBytes = MAX_BYTES } = {}) {
 }
 
 /** Every readable line of both files, oldest first; a broken line is skipped. */
-export function readHistory(dir) {
-	const lines = [];
-	for (const file of [`${historyFile(dir)}.1`, historyFile(dir)]) {
-		let text = "";
-		try {
-			text = readFileSync(file, "utf8");
-		} catch {
-			continue;
-		}
-		for (const raw of text.split("\n")) {
-			try {
-				const line = JSON.parse(raw);
-				if (typeof line?.at === "string" && line.rules && typeof line.rules === "object") lines.push(line);
-			} catch {}
-		}
-	}
-	return lines;
-}
+export const readHistory = (dir) => log(dir).read().filter((line) => typeof line?.at === "string" && line.rules && typeof line.rules === "object");
 
 /**
  * The numbers of the last `days` days: passes per loop, and per rule the passes it had candidates in, the most
