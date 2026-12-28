@@ -44,33 +44,62 @@ const realClass = (c) => isClass(c) && (!/^E[A-Z0-9]+$/.test(c.split(":")[1]) ||
 export const marker = (cls) => `[sj-error ${cls}]`;
 const MARKER = /\[sj-error ([^\]\s]+)\]/;
 
+const TRIES = 3;
+const transient = (status) => status === 429 || status >= 500;
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * fetch with a bounded retry, so one network blip or one 429/5xx does not fail the whole pass (and so
+ * error-tickets:PassFailed). `safe` false (a Linear mutation) retries only a 429, which ran nothing, never a 5xx or a
+ * dropped connection, which may have created the ticket already.
+ */
+export async function fetchRetry(fetchImpl, url, init, { safe = true, sleep = pause } = {}) {
+	for (let i = 1; ; i++) {
+		let res;
+		try {
+			res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(init.timeoutMs ?? 30_000) });
+		} catch (e) {
+			if (!safe || i >= TRIES) throw e;
+			await sleep(1000 * i);
+			continue;
+		}
+		if (i >= TRIES || !(safe ? transient(res.status) : res.status === 429)) return res;
+		await sleep(1000 * i);
+	}
+}
+
 /** Every error class sent in the last 30 days, with when it was first and last seen: [{ cls, first, last }] (ms). */
-export async function errorClasses({ key, fetchImpl = fetch }) {
+export async function errorClasses({ key, fetchImpl = fetch, sleep }) {
 	const query =
 		"select properties.error_class as c, min(timestamp) as first, max(timestamp) as last from events " +
 		`where event = '$exception' and properties.product = '${PRODUCT}' and timestamp > now() - interval 30 day ` +
 		"group by c order by first";
-	const res = await fetchImpl(`${POSTHOG_HOST}/api/projects/${POSTHOG_PROJECT}/query/`, {
-		method: "POST",
-		headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-		// force_blocking: without it PostHog can answer from a cache up to an hour old and miss a new class.
-		body: JSON.stringify({ query: { kind: "HogQLQuery", query }, refresh: "force_blocking" }),
-		signal: AbortSignal.timeout(60_000),
-	});
+	const res = await fetchRetry(
+		fetchImpl,
+		`${POSTHOG_HOST}/api/projects/${POSTHOG_PROJECT}/query/`,
+		{
+			method: "POST",
+			headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+			// force_blocking: without it PostHog can answer from a cache up to an hour old and miss a new class.
+			body: JSON.stringify({ query: { kind: "HogQLQuery", query }, refresh: "force_blocking" }),
+			timeoutMs: 60_000,
+		},
+		{ sleep },
+	);
 	if (!res.ok) throw new Error(`PostHog query failed: ${res.status}`);
 	const body = await res.json();
 	return (body.results ?? []).filter(([c]) => realClass(c)).map(([cls, first, last]) => ({ cls, first: Date.parse(first), last: last ? Date.parse(last) : Date.parse(first) }));
 }
 
 /** One Linear GraphQL call; throws on an HTTP or GraphQL error, never with the key in the message. */
-export function linearClient({ key, fetchImpl = fetch }) {
+export function linearClient({ key, fetchImpl = fetch, sleep }) {
 	return async (query, variables = {}) => {
-		const res = await fetchImpl(LINEAR_URL, {
-			method: "POST",
-			headers: { authorization: key, "content-type": "application/json" },
-			body: JSON.stringify({ query, variables }),
-			signal: AbortSignal.timeout(30_000),
-		});
+		const res = await fetchRetry(
+			fetchImpl,
+			LINEAR_URL,
+			{ method: "POST", headers: { authorization: key, "content-type": "application/json" }, body: JSON.stringify({ query, variables }) },
+			{ safe: !/^\s*mutation\b/.test(query), sleep },
+		);
 		const body = await res.json().catch(() => ({}));
 		if (!res.ok || body.errors?.length) throw new Error(`Linear call failed: ${res.status} ${body.errors?.[0]?.message ?? ""}`.trim());
 		return body.data;
@@ -129,9 +158,9 @@ function description(cls) {
  * One pass. Returns { classes, ticketed, filed: [identifier], unticketedOverHour }: the last is the count of
  * classes first seen over an hour ago that still have no ticket after the pass (the proof's number, 0 when well).
  */
-export async function pass({ posthogKey, linearKey, parent, fetchImpl = fetch, now = Date.now, dryRun = false }) {
-	const classes = await errorClasses({ key: posthogKey, fetchImpl });
-	const linear = linearClient({ key: linearKey, fetchImpl });
+export async function pass({ posthogKey, linearKey, parent, fetchImpl = fetch, now = Date.now, dryRun = false, sleep }) {
+	const classes = await errorClasses({ key: posthogKey, fetchImpl, sleep });
+	const linear = linearClient({ key: linearKey, fetchImpl, sleep });
 	const ticketed = await ticketedClasses(linear);
 	const covered = ({ cls, last }) => (ticketed.get(cls) ?? -Infinity) >= last;
 	const fresh = classes.filter((c) => !covered(c));
