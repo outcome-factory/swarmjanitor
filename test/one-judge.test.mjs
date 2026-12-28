@@ -318,3 +318,37 @@ test("one-judge-lifts-at: the backstop keep names when it can lift, its change p
 	const at = Math.max(...[path, join(path, "file")].map((p) => { const st = statSync(p); return Math.max(st.mtimeMs, st.ctimeMs); }));
 	assert.ok(v.liftsAt >= at + 7 * DAY - 1 && v.liftsAt <= at + 7 * DAY + 1, String(v.liftsAt - at));
 });
+
+test("one-judge: a clean pushed clone in a code folder is kept at the first walk after a restart, however old it is", async () => {
+	const base = mkdtempSync(join(tmpdir(), "clone-keep-"));
+	const origin = join(base, "origin.git");
+	const code = join(base, "code");
+	const clone = join(code, "project");
+	mkdirSync(code);
+	const git = (...args) => execFileSync("git", args, { stdio: "pipe" });
+	git("init", "-q", "--bare", origin);
+	git("clone", "-q", origin, clone);
+	writeFileSync(join(clone, "file"), "x");
+	git("-C", clone, "add", "file");
+	git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-qm", "m");
+	git("-C", clone, "push", "-q", "origin", "HEAD");
+	const spare = join(code, "spare");
+	mkdirSync(spare);
+	writeFileSync(join(spare, "file"), "x");
+	withRules();
+	try {
+		const finders = folderFinders(withRules(), { ctx: { backstopRoots: [code] }, look: () => look("not mine") });
+		// A month on, a first walk after a restart: the idle mark is long past.
+		const realNow = Date.now;
+		Date.now = () => realNow() + 31 * DAY;
+		try {
+			const r = await slowPass({ finders, cache: openCache(mkdtempSync(join(tmpdir(), "cache-"))), openFiles: async () => [] });
+			assert.deepEqual(r.goes.map((g) => g.path), [spare], "only the spare folder goes");
+		} finally {
+			Date.now = realNow;
+		}
+		assert.equal((await ask("no-rule-folder", clone, look("not mine"), Date.now() + 31 * DAY)).keep, "it is a git checkout, not a spare folder");
+	} finally {
+		useRules(null);
+	}
+});
