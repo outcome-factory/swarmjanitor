@@ -28,6 +28,8 @@ Each full pass of the Node engine adds `{"at","check":"full-pass","engine":"node
 
 The check `update` adds one line after each update that builds the Rust engine: `{"at","check":"update","engine":"rust","commit","asked":false}`. The update reads the cached walk roots again with the new binary in place. When a root that was readable is refused (a permission question on the new ad-hoc signed binary shows as a refused read), the line has `"asked":true,"fault":true` and the update reports a problem. The line holds a commit and a flag, never a path.
 
+The check `space-view` (`swarmjanitor space-check`, `src/space-check.mjs`) adds three lines, one for each space view: `{"at","check":"space-view","case":"agent|session|kind","ok","unknownPct"}`. It reads `status.json`, sizes again the folders of the rows that list every folder with `du`, and walks nothing else. `ok` is true when the view's total and that measure agree within 5 percent and at most 10 percent of the bytes have an unknown key. `unknownPct` is the share of bytes with no agent, session or kind.
+
 ## Metrics
 
 Metrics are off until you turn them on. While they are off nothing is sent.
