@@ -11,7 +11,6 @@ final class Model: ObservableObject {
     @Published var snapshot: Dashboard.Snapshot?
     @Published var runMessage: String?
     @Published var period: Dashboard.Period = .day
-    @Published var card: ScorecardView.Reading?
     private let get: ApiTransport
     private let post: ApiPoster
 
@@ -21,8 +20,7 @@ final class Model: ObservableObject {
         let get = self.get
         Task.detached {
             let snapshot = Dashboard.readAll(get)
-            let card = ScorecardView.read(get)
-            await MainActor.run { self.snapshot = snapshot; self.card = card }
+            await MainActor.run { self.snapshot = snapshot }
         }
     }
 
@@ -49,6 +47,10 @@ struct RowView: View {
     }
 }
 
+/// Four columns of this width and three 10 pt gaps come to 286 pt, inside the 292 pt of a 320 pt window with 14 pt padding;
+/// "not measured" at 11 pt is 72 pt on one line, so it wraps to two lines here.
+let barColumnWidth: CGFloat = 64
+
 struct SpaceGraph: View {
     let bars: [Dashboard.Bar]
     let chosen: Dashboard.Period
@@ -63,8 +65,9 @@ struct SpaceGraph: View {
                         .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
                         .opacity(bar.bytes == nil ? 0.25 : 1)
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
-                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
+                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 }
+                .frame(width: barColumnWidth)
                 .accessibilityElement(children: .combine)
             }
         }
@@ -107,7 +110,7 @@ struct DashboardView: View {
             Divider()
             SpaceSection(model: space)
             Divider()
-            ScorecardSection(card: model.card, period: model.period)
+            ScorecardSection(card: model.snapshot.map(ScorecardView.reading(of:)), period: model.period)
             Divider()
             Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
@@ -158,15 +161,18 @@ struct HotGraph: View {
                 Canvas { ctx, size in
                     ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(.secondary))
                     for bar in bars {
-                        let h = bar.kind == "memory" ? size.height : size.height * 0.6
+                        let top: CGFloat = 14, full = size.height - top
+                        let h = bar.kind == "memory" ? full : full * 0.6
                         let x = min(bar.position * size.width, size.width - 3)
                         ctx.fill(Path(CGRect(x: x, y: size.height - 1 - h, width: 3, height: h)), with: .color(bar.kind == "memory" ? .orange : .blue))
+                        let tx = min(max(x + 1.5, 5), size.width - 5)
+                        ctx.draw(Text(bar.letter).font(.system(size: 11, weight: .bold)).foregroundStyle(bar.kind == "memory" ? Color.orange : Color.blue), at: CGPoint(x: tx, y: size.height - 1 - h - 7))
                     }
                 }
-                .frame(height: 36)
+                .frame(height: 48)
                 .accessibilityLabel(bars.isEmpty ? "No hot times in this period" : "Hot times: \(bars.map { "\($0.kind) \($0.seconds) seconds" }.joined(separator: ", "))")
                 HStack {
-                    Text(bars.isEmpty ? "No hot times" : "Orange: memory. Blue: CPU.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(bars.isEmpty ? "No hot times" : ScorecardView.hotLegend).font(.system(size: 11)).foregroundStyle(.secondary)
                     Spacer()
                     Text("Start → now").font(.system(size: 11)).foregroundStyle(.secondary)
                 }

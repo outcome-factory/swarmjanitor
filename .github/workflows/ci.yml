@@ -1,13 +1,13 @@
 # CI in four jobs. `linux` runs for every pull request: what gives the same answer on any system.
 # `mac` runs only for a change that can act differently on macOS (ops/ci-scope.mjs decides), and only after `linux` is green:
 # GitHub runs at most 5 Mac jobs at once for the account, so each one that is not needed holds up every other pull request.
-# `mac` (the Rust checks) and `node` (Swift and Node tests, only for scope all) run at the same time, each on its own Mac.
+# One `mac` job: the Mac queue is the scarce thing (5 slots for the account), and a second Mac job per run waited hours behind other pull requests. The Rust checks come first, then the Swift and Node tests for scope all.
 # `ci` is the one required check: green only when each job that had to run is green.
 # Read-only token, no secrets, no publish. Every action is pinned to the full commit of its release tag.
 name: ci
 
 # No run on a push to main: the pull request run already tested the change. Once a day main gets every check, so a change
-# that took too few shows within a day.
+# that took too few shows within a day. That daily run is a safety check only: it starts and holds no release (release.yml).
 on:
   pull_request:
   schedule: [{cron: "23 9 * * *"}]
@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       mac: ${{ steps.scope.outputs.mac }}
+      release: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -47,6 +48,12 @@ jobs:
           fi
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
           echo "Mac checks: $mac" >> "$GITHUB_STEP_SUMMARY"
+      # Whether the merge of this pull request makes a release (ops/release.mjs, the code release.yml runs on main): the
+      # version it would get, or nothing when only words, tests or CI files changed since the newest release.
+      - name: Is a release due
+        id: release
+        if: github.event_name == 'pull_request'
+        run: echo "version=$(node ops/release.mjs || true)" >> "$GITHUB_OUTPUT"
       # The tests that read words or pictures.
       - run: node --test test/ci-scope.test.mjs test/metrics.test.mjs test/scorecard-note.test.mjs
       - if: steps.scope.outputs.mac != 'none'
@@ -59,7 +66,7 @@ jobs:
       # The Node tests that read files of rust/.
       - if: steps.scope.outputs.mac != 'none'
         run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
-      # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `node` job runs on a Mac).
+      # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `mac` job runs).
       - if: steps.scope.outputs.mac == 'all'
         run: node ops/node-tests.mjs linux | xargs node --test --test-timeout=170000 --test-force-exit
 
@@ -67,7 +74,7 @@ jobs:
     needs: linux
     if: needs.linux.outputs.mac != 'none'
     runs-on: macos-26
-    # A green run takes under 6 minutes; a hung test ends the job here instead of holding the runner.
+    # A hung test ends the job here instead of holding the runner.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -93,26 +100,28 @@ jobs:
           peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
           echo "Rust loop peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
           test -n "$peak" && test "$peak" -le 5242880
-
-  # Swift tests and the Mac-bound Node tests, at the same time as `mac`. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
-  node:
-    needs: linux
-    if: needs.linux.outputs.mac == 'all'
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-      - run: swift test --package-path mac
+      # Swift tests and the Mac-bound Node tests, only for a change of scope all. The Swift step builds swarmjanitor-probe, which the Node engine tests start.
+      - if: needs.linux.outputs.mac == 'all'
+        run: swift test --package-path mac
       # Only the test files that need a Mac; the Linux job runs the rest.
-      - run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
+      - if: needs.linux.outputs.mac == 'all'
+        run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
+
+
+  # Shows on a pull request whose merge makes a release; skipped when it makes none. Not part of `ci`, so never required.
+  release-due:
+    name: release due
+    needs: linux
+    if: needs.linux.outputs.release != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          VERSION: ${{ needs.linux.outputs.release }}
+        run: echo "Merging this pull request releases $VERSION, because it changes what an installed copy runs." | tee -a "$GITHUB_STEP_SUMMARY"
 
   ci:
-    needs: [linux, mac, node]
+    needs: [linux, mac]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -120,14 +129,12 @@ jobs:
       - env:
           LINUX: ${{ needs.linux.result }}
           MAC: ${{ needs.mac.result }}
-          NODE: ${{ needs.node.result }}
           SCOPE: ${{ needs.linux.outputs.mac }}
         run: |
-          echo "linux: $LINUX, mac: $MAC, node: $NODE, Mac checks needed: $SCOPE"
+          echo "linux: $LINUX, mac: $MAC, Mac checks needed: $SCOPE"
           test "$LINUX" = success
           case "$SCOPE" in
-            none) test "$MAC" = skipped && test "$NODE" = skipped ;;
-            rust) test "$MAC" = success && test "$NODE" = skipped ;;
-            all) test "$MAC" = success && test "$NODE" = success ;;
+            none) test "$MAC" = skipped ;;
+            rust | all) test "$MAC" = success ;;
             *) exit 1 ;;
           esac

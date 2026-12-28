@@ -24,12 +24,13 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
+import { NODE_ENGINE } from "../ops/release.mjs";
 import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
@@ -81,7 +82,13 @@ const readText = (file) => {
 function writeIfChanged(file, text) {
 	if (readText(file) === text) return false;
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, text);
+	let target = file;
+	try {
+		target = realpathSync(file);
+	} catch {}
+	const tmp = `${target}.tmp-${process.pid}`;
+	writeFileSync(tmp, text);
+	renameSync(tmp, target);
 	return true;
 }
 
@@ -483,6 +490,14 @@ const installedVersion = (root) => JSON.parse(readFileSync(join(root, "package.j
  * The code the running engine started from (`engine.json` beside its lock, written by daemon.mjs), `null` when its
  * record is missing or names another process, or `undefined` when no engine runs (no lock held by a live process).
  */
+/** True when a file the Node engine runs (NODE_ENGINE in ops/release.mjs) differs between the commits `from` and `to`, or when that cannot be read. */
+function nodeFilesChanged(root, from, to, git) {
+	try {
+		return git(["-C", root, "diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").some((p) => NODE_ENGINE.test(p));
+	} catch {
+		return true;
+	}
+}
 function engineCode(dir, alive = isAlive) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	if (!pid || !alive(pid)) return undefined;
@@ -550,14 +565,24 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			// the release already (a clone of a later main) waits for the next. A local edit the release changes stops the
 			// checkout and is named.
 			const before = git(["-C", root, "rev-parse", "HEAD"]).trim();
-			git(["-C", root, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v*:refs/tags/v*"]);
+			git(["-C", root, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v*:refs/tags/v*", "+refs/heads/main:refs/remotes/origin/main"]);
 			const release = git(["-C", root, "tag", "-l", "v*.*.*", "--sort=-v:refname"]).split("\n")[0].trim();
 			const candidate = release ? git(["-C", root, "rev-parse", `${release}^{commit}`]).trim() : before;
 			installed = before;
 			const newer = candidate !== before && Number(git(["-C", root, "rev-list", "--count", `HEAD..${candidate}`])) > 0;
 			if (newer && candidate !== state.bad && candidate !== state.rejected) {
-				const fault = dry(root, candidate);
-				if (fault) {
+				// A tag is not reviewed: only a commit that reached main (through review and CI) is installed.
+				let onMain = true;
+				try {
+					git(["-C", root, "merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]);
+				} catch {
+					onMain = false;
+				}
+				const fault = onMain ? dry(root, candidate) : "";
+				if (!onMain) {
+					state.rejected = candidate;
+					early.push(`not installed ${release} (${candidate}): its commit is not on origin/main; the installed copy keeps running`);
+				} else if (fault) {
 					state.rejected = candidate;
 					early.push(`not installed ${candidate}: its engine does not load (${fault}); the installed copy keeps running`);
 				} else {
@@ -612,6 +637,14 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			} catch {}
 			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] }, false);
 		}
+	}
+	// The Node engine restarts only when a file it runs changed between the code it started from and the installed copy: a
+	// release that changes only rust/ (or only words) leaves it running. The record of its code stays as it is, so a later
+	// release that does change its files compares with the commit it really runs. A diff that cannot be read restarts it.
+	if (typeof running === "string" && running !== installed && !nodeFilesChanged(root, running, installed, git)) {
+		state.good = installed;
+		state.fails = 0;
+		return out({ changes: moved ? ["updated the installed copy; the files of the Node engine did not change, so it keeps running"] : [], problems: [] });
 	}
 	const stale = running !== undefined && running !== installed;
 	if (!moved && !stale) {

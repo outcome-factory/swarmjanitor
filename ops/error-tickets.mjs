@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * ops/error-tickets.mjs — the maintainer's hourly loop: each new Swarm Janitor error class in PostHog opens one fix
- * ticket on Linear, and a class already ticketed is not filed again. It runs on the maintainer's own machine (the
+ * ticket on Linear, and a class already ticketed is not filed again (unless its ticket was completed before the class was last seen). It runs on the maintainer's own machine (the
  * one that runs the board), never on a user's Mac, and holds no key: both keys are read at run time.
  *
  *   node ops/error-tickets.mjs run --parent <issue> [--posthog-key-ref <op ref>] [--linear-key-file <path>]
@@ -26,7 +26,7 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { constants, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRODUCT, isClass } from "../src/metrics.mjs";
@@ -36,14 +36,18 @@ export const POSTHOG_PROJECT = 673207;
 export const LINEAR_URL = "https://api.linear.app/graphql";
 export const LABEL = "dev.swarmjanitor.error-tickets";
 const HOUR_MS = 60 * 60_000;
+/** The most tickets one pass files: the write key is public, so anyone can post made-up classes. The rest wait for the next pass. */
+export const MAX_FILED_PER_PASS = 5;
+/** A class is real only when an E-code kind is an errno name of this platform (ENOENT yes, EFORGED no). */
+const realClass = (c) => isClass(c) && (!/^E[A-Z0-9]+$/.test(c.split(":")[1]) || Object.hasOwn(constants.errno, c.split(":")[1]));
 
 export const marker = (cls) => `[sj-error ${cls}]`;
 const MARKER = /\[sj-error ([^\]\s]+)\]/;
 
-/** Every error class sent in the last 30 days, with when it was first seen: [{ cls, first }] (first in ms). */
+/** Every error class sent in the last 30 days, with when it was first and last seen: [{ cls, first, last }] (ms). */
 export async function errorClasses({ key, fetchImpl = fetch }) {
 	const query =
-		"select properties.error_class as c, min(timestamp) as first from events " +
+		"select properties.error_class as c, min(timestamp) as first, max(timestamp) as last from events " +
 		`where event = '$exception' and properties.product = '${PRODUCT}' and timestamp > now() - interval 30 day ` +
 		"group by c order by first";
 	const res = await fetchImpl(`${POSTHOG_HOST}/api/projects/${POSTHOG_PROJECT}/query/`, {
@@ -55,7 +59,7 @@ export async function errorClasses({ key, fetchImpl = fetch }) {
 	});
 	if (!res.ok) throw new Error(`PostHog query failed: ${res.status}`);
 	const body = await res.json();
-	return (body.results ?? []).filter(([c]) => isClass(c)).map(([cls, first]) => ({ cls, first: Date.parse(first) }));
+	return (body.results ?? []).filter(([c]) => realClass(c)).map(([cls, first, last]) => ({ cls, first: Date.parse(first), last: last ? Date.parse(last) : Date.parse(first) }));
 }
 
 /** One Linear GraphQL call; throws on an HTTP or GraphQL error, never with the key in the message. */
@@ -85,18 +89,24 @@ async function parentOf(linear, parent) {
 	return { id: issue.id, teamId: issue.team.id, labelIds: issue.labels.nodes.map((l) => l.id), stateId: state?.id };
 }
 
-/** Every class that has a ticket, in any state, archived too. */
+/**
+ * Every class that has a ticket, in any state, archived too: Map class -> when its tickets stop covering it.
+ * An open or canceled ticket covers it for good (Infinity); a completed one covers only what was last seen before it
+ * was completed, so a class that returns after its fix is filed again.
+ */
 async function ticketedClasses(linear) {
-	const found = new Set();
+	const found = new Map();
 	let after = null;
 	for (let page = 0; page < 20; page++) {
 		const data = await linear(
-			"query($after: String) { issues(first: 250, after: $after, includeArchived: true, filter: { title: { contains: \"[sj-error \" } }) { nodes { title } pageInfo { hasNextPage endCursor } } }",
+			"query($after: String) { issues(first: 250, after: $after, includeArchived: true, filter: { title: { contains: \"[sj-error \" } }) { nodes { title completedAt } pageInfo { hasNextPage endCursor } } }",
 			{ after },
 		);
-		for (const { title } of data.issues.nodes) {
+		for (const { title, completedAt } of data.issues.nodes) {
 			const m = title.match(MARKER);
-			if (m) found.add(m[1]);
+			if (!m) continue;
+			const until = completedAt ? Date.parse(completedAt) : Infinity;
+			found.set(m[1], Math.max(found.get(m[1]) ?? -Infinity, until));
 		}
 		if (!data.issues.pageInfo.hasNextPage) break;
 		after = data.issues.pageInfo.endCursor;
@@ -123,27 +133,28 @@ export async function pass({ posthogKey, linearKey, parent, fetchImpl = fetch, n
 	const classes = await errorClasses({ key: posthogKey, fetchImpl });
 	const linear = linearClient({ key: linearKey, fetchImpl });
 	const ticketed = await ticketedClasses(linear);
-	const fresh = classes.filter(({ cls }) => !ticketed.has(cls));
+	const covered = ({ cls, last }) => (ticketed.get(cls) ?? -Infinity) >= last;
+	const fresh = classes.filter((c) => !covered(c));
 	const filed = [];
 	let failed = 0;
 	let reason;
 	if (fresh.length && !dryRun) {
 		const p = await parentOf(linear, parent);
-		for (const { cls } of fresh) {
+		for (const { cls } of fresh.slice(0, MAX_FILED_PER_PASS)) {
 			try {
 				const data = await linear("mutation($i: IssueCreateInput!) { issueCreate(input: $i) { success issue { identifier } } }", {
 					i: { teamId: p.teamId, parentId: p.id, stateId: p.stateId, labelIds: p.labelIds, title: `Fix the Swarm Janitor error ${marker(cls)}`, description: description(cls) },
 				});
 				if (!data.issueCreate.success) throw new Error("not created");
 				filed.push(data.issueCreate.issue.identifier);
-				ticketed.add(cls);
+				ticketed.set(cls, Infinity);
 			} catch (e) {
 				failed++;
 				reason ??= String(e?.message ?? e);
 			}
 		}
 	}
-	const unticketedOverHour = classes.filter(({ cls, first }) => !ticketed.has(cls) && now() - first > HOUR_MS).length;
+	const unticketedOverHour = classes.filter((c) => !covered(c) && now() - c.first > HOUR_MS).length;
 	return { classes: classes.length, ticketed: classes.length - fresh.length, filed, failed, ...(reason ? { reason } : {}), unticketedOverHour };
 }
 
