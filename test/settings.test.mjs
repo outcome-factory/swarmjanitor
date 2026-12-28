@@ -48,7 +48,7 @@ test("settings write: a setup write beside a setEngine flip loses neither key", 
 	const { readSetting, writeSettings } = await import("../src/settings.mjs");
 	const dir = mkdtempSync(join(tmpdir(), "settings-write-"));
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ boards: [] }));
-	await Promise.all([setEngine(dir, "rust"), writeSettings(dir, (o) => void (o.autoUpdate = true)), setEngine(dir, "node"), writeSettings(dir, (o) => void (o.errorTickets = { parent: "p" }))]);
+	await Promise.all([setEngine(dir, "rust", { rustActsWired: true }), writeSettings(dir, (o) => void (o.autoUpdate = true)), setEngine(dir, "node"), writeSettings(dir, (o) => void (o.errorTickets = { parent: "p" }))]);
 	const got = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
 	assert.deepEqual(got.boards, []);
 	assert.equal(got.autoUpdate, true);

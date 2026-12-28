@@ -4,65 +4,17 @@
 //! owner command is kept as named (`commands`); the look runs it for each folder it judges.
 
 use crate::json::{parse, Json};
+use crate::settings::{BoardSetting, OwnerSettingsReader};
 use std::path::Path;
-
-/// One board as `settings.json` names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardSpec {
-    pub db: String,
-    pub worktrees: String,
-    pub work: Option<String>,
-}
 
 /// The settings that reach the look.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LookConf {
-    pub boards: Vec<BoardSpec>,
+    pub boards: Vec<BoardSetting>,
     /// The owner commands named (valid ones only): each a program path first, then its arguments.
     pub commands: Vec<Vec<String>>,
     /// The apps the user added to the protected list; `None` when `rules.json` is there and cannot be read.
     pub protected: Option<Vec<String>>,
-}
-
-fn absolute(v: Option<&Json>) -> Option<String> {
-    v.and_then(Json::as_str)
-        .filter(|s| s.starts_with('/'))
-        .map(str::to_string)
-}
-
-/// The boards in a parsed `settings.json`; an entry that is not two absolute paths is left out (Node names it).
-pub fn boards_of(parsed: &Json) -> Vec<BoardSpec> {
-    let Some(Json::Arr(list)) = parsed.get("boards") else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|b| {
-            Some(BoardSpec {
-                db: absolute(b.get("db"))?,
-                worktrees: absolute(b.get("worktrees"))?,
-                work: absolute(b.get("work")),
-            })
-        })
-        .collect()
-}
-
-/// The owner commands in a parsed `settings.json`: each a list of strings with an absolute program first.
-pub fn commands_of(parsed: &Json) -> Vec<Vec<String>> {
-    let Some(Json::Arr(list)) = parsed.get("ownerCommands") else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|c| {
-            let Json::Arr(a) = c else { return None };
-            let argv: Vec<String> = a
-                .iter()
-                .map(|x| x.as_str().map(str::to_string))
-                .collect::<Option<_>>()?;
-            argv.first()
-                .is_some_and(|p| p.starts_with('/'))
-                .then_some(argv)
-        })
-        .collect()
 }
 
 /// The shipped protected list of the Node engine, the one file both engines read.
@@ -122,19 +74,20 @@ pub(crate) fn read_json(file: &Path) -> Result<Option<Json>, ()> {
     }
 }
 
-/// Reads `settings.json` and `rules.json` of the settings folder `dir`. A missing file adds nothing; a `settings.json`
-/// that cannot be read names no board (the Node engine holds its last good one, which a new start does not have); a
+/// Reads `settings.json` through the loop's reader (`settings::OwnerSettingsReader`) and `rules.json` of the settings
+/// folder `dir`. A missing file adds nothing; a `settings.json` that cannot be read names no board (the reader holds its
+/// last good one, which a new start does not have); a
 /// `rules.json` that cannot be read leaves the protected list unread, which keeps everything.
 pub fn read_conf(dir: &Path) -> LookConf {
-    let settings = read_json(&dir.join("settings.json")).ok().flatten();
+    let owners = OwnerSettingsReader::default().current(dir).clone();
     let protected = match read_json(&dir.join("rules.json")) {
         Ok(Some(j)) if j.is_object() => Some(protected_of(&j)),
         Ok(Some(_)) | Err(()) => None,
         Ok(None) => Some(Vec::new()),
     };
     LookConf {
-        boards: settings.as_ref().map(boards_of).unwrap_or_default(),
-        commands: settings.as_ref().map(commands_of).unwrap_or_default(),
+        boards: owners.boards,
+        commands: owners.owner_commands,
         protected,
     }
 }
@@ -185,6 +138,24 @@ mod tests {
         let c = conf_in(None, None);
         assert!(c.boards.is_empty() && c.commands.is_empty());
         assert_eq!(c.protected, Some(vec![]));
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_gives_the_look_the_boards_of_the_loop() {
+        for text in [
+            "{torn",
+            r#"{"boards":[{"db":"/b/x.db","worktrees":"/b/wt"},{"db":"rel"},3],"ownerCommands":[["/x"],["y"]]}"#,
+        ] {
+            let c = conf_in(Some(text), None);
+            let d = std::env::temp_dir().join(format!("sj-conf-same-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("settings.json"), text).unwrap();
+            let mut r = OwnerSettingsReader::default();
+            let loop_view = r.current(&d).clone();
+            let _ = std::fs::remove_dir_all(&d);
+            assert_eq!(c.boards, loop_view.boards);
+            assert_eq!(c.commands, loop_view.owner_commands);
+        }
     }
 
     #[test]
