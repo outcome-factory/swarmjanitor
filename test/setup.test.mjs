@@ -10,7 +10,8 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
+import { MARKS } from "../src/engine.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const dry = () => null;
@@ -474,7 +475,7 @@ test("update-waits-for-walk: an engine that walks is left alone and a later run 
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - 60_000 });
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now }).changes, ["the engine walks: a later run restarts it on c2"]);
 	assert.deepEqual(restarts, []);
-	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - WALK_HOLD_MS });
+	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - MARKS.slowEveryMs });
 	update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now });
 	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 });
