@@ -1,20 +1,30 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fill, makeRepo, realLook } from "../rebuildables-fixtures.mjs";
+import { CACHEDIR_SIGNATURE } from "../../../src/deepfolders.mjs";
+import { makeRepo, realLook } from "../rebuildables-fixtures.mjs";
 
-// A worktree the app owns, clean, with a committed lockfile, goes; one whose lockfile is changed stays.
+// A folder with a valid cache mark, three levels deep in a separate clone, goes while space is low; a Python
+// environment that carries the same mark stays.
 let repo;
 
 export default {
-	ctx: () => repo.ctx(),
-	look: () => realLook(),
+	// The clone is one the app does not work in; the pretended restart is after every change, so its checkout is quiet.
+	ctx: () => ({ ...repo.ctx({ bootMs: Date.now() + 60_000 }), repos: repo.repos().map((r) => ({ ...r, worked: false })) }),
+	look: () => realLook({ lowSpace: true }),
 	plant(root) {
 		repo = makeRepo({ root });
-		const finished = repo.addWt("finished");
-		const keep = repo.addWt("keep");
-		fill(join(finished, "node_modules"));
-		fill(join(keep, "node_modules"));
-		appendFileSync(join(keep, "package-lock.json"), "\n");
-		return { finished: { path: join(finished, "node_modules") }, keep: { path: join(keep, "node_modules") } };
+		const exclude = join(repo.repo, ".git", "info", "exclude");
+		const made = (rel) => {
+			const dir = join(realpathSync(repo.repo), rel);
+			mkdirSync(join(dir, "x"), { recursive: true });
+			writeFileSync(join(dir, "CACHEDIR.TAG"), `${CACHEDIR_SIGNATURE}\n# made by a tool\n`);
+			writeFileSync(join(dir, "x", "o"), "x".repeat(2048));
+			appendFileSync(exclude, `${rel}/\n`);
+			return dir;
+		};
+		const finished = made("a/b/out-cache");
+		const keep = made("a/b/venv");
+		writeFileSync(join(keep, "pyvenv.cfg"), "home = /usr/bin\n");
+		return { finished: { path: finished }, keep: { path: keep } };
 	},
 };
