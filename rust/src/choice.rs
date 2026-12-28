@@ -151,12 +151,33 @@ impl Clock {
     }
 }
 
+/// Wall time one pass may spend, so a start with a big backlog catches up over a few passes and never holds a walk.
+pub const PASS_MS: u128 = 1500;
+
+fn append(dir: &Path, lines: &str) {
+    let out = dir.join(OUT);
+    if fs::metadata(&out).is_ok_and(|m| m.len() >= ROLL_BYTES) {
+        let _ = fs::rename(&out, dir.join(OUT_OLD));
+    }
+    if let Ok(mut f) = OpenOptions::new().append(true).create(true).open(&out) {
+        let _ = f.write_all(lines.as_bytes());
+    }
+}
+
 /// Judges the facts in `dir` that have no verdict yet and appends each verdict to `choice-rust.jsonl`. Gives how many.
 pub fn pass(dir: &Path) -> usize {
+    pass_within(dir, PASS_MS)
+}
+
+/// As `pass`, drains the backlog: the facts are read once and the verdicts are written `PER_PASS` at a time, so one
+/// write holds at most `PER_PASS` lines, until no unjudged fact is left or `budget_ms` of wall time is spent (the rest
+/// waits for the next call, which goes on from the last verdict written).
+pub fn pass_within(dir: &Path, budget_ms: u128) -> usize {
     let out = dir.join(OUT);
     let last = last_id(&out).or_else(|| last_id(&dir.join(OUT_OLD)));
+    let started = std::time::Instant::now();
     let mut lines = String::new();
-    let mut n = 0;
+    let (mut n, mut batch) = (0, 0);
     'files: for name in [FACTS_OLD, FACTS] {
         let Ok(file) = File::open(dir.join(name)) else {
             continue;
@@ -169,19 +190,19 @@ pub fn pass(dir: &Path) -> usize {
             }
             lines.push_str(&out_line(&f.id, &judge_fact(&f)));
             n += 1;
-            if n >= PER_PASS {
-                break 'files;
+            batch += 1;
+            if batch >= PER_PASS {
+                append(dir, &lines);
+                lines.clear();
+                batch = 0;
+                if started.elapsed().as_millis() >= budget_ms {
+                    break 'files;
+                }
             }
         }
     }
-    if n == 0 {
-        return 0;
-    }
-    if fs::metadata(&out).is_ok_and(|m| m.len() >= ROLL_BYTES) {
-        let _ = fs::rename(&out, dir.join(OUT_OLD));
-    }
-    if let Ok(mut f) = OpenOptions::new().append(true).create(true).open(&out) {
-        let _ = f.write_all(lines.as_bytes());
+    if batch > 0 {
+        append(dir, &lines);
     }
     n
 }
@@ -280,6 +301,49 @@ mod tests {
             .nth(1)
             .unwrap()
             .contains("\"verdict\":\"keep\""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backlog_above_one_write_is_judged_in_full() {
+        let dir = std::env::temp_dir().join(format!("sj-choice-drain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let total = PER_PASS * 2 + 37;
+        let mut text = String::new();
+        for i in 0..total {
+            text.push_str(&format!(
+                "{{\"id\":\"{i:08}\",\"kind\":\"folder\",\"name\":\"b\",\"read\":true,\"owner\":\"over\",\"stop\":0}}\n"
+            ));
+        }
+        fs::write(dir.join(FACTS), text).unwrap();
+        assert_eq!(pass(&dir), total);
+        let written = fs::read_to_string(dir.join(OUT)).unwrap();
+        assert_eq!(written.lines().count(), total);
+        assert_eq!(pass(&dir), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spent_budget_stops_after_a_batch_and_the_next_call_goes_on() {
+        let dir = std::env::temp_dir().join(format!("sj-choice-budget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let total = PER_PASS * 3;
+        let mut text = String::new();
+        for i in 0..total {
+            text.push_str(&format!(
+                "{{\"id\":\"{i:08}\",\"kind\":\"folder\",\"name\":\"b\",\"read\":true,\"owner\":\"over\",\"stop\":0}}\n"
+            ));
+        }
+        fs::write(dir.join(FACTS), text).unwrap();
+        assert_eq!(pass_within(&dir, 0), PER_PASS);
+        assert_eq!(pass_within(&dir, 0), PER_PASS);
+        assert_eq!(pass_within(&dir, u128::MAX), PER_PASS);
+        assert_eq!(
+            fs::read_to_string(dir.join(OUT)).unwrap().lines().count(),
+            total
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

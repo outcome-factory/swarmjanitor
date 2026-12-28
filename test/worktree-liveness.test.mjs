@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { LSOF_BIN, dirHasLiveCwd, liveCwds, parseLsofCwds } from "../src/worktree-liveness.mjs";
+import { platform } from "../src/platform/index.mjs";
+import { dirHasLiveCwd, liveCwds, parseLsofCwds } from "../src/worktree-liveness.mjs";
 
 const execFileP = promisify(execFile);
 
@@ -24,7 +25,7 @@ test("a path that lsof prints as escaped bytes is read back", () => {
 	assert.equal(dirHasLiveCwd(cwds, "/x/caf\\xc3\\xa9/wt"), true);
 });
 
-test("the real lsof sees a process inside a folder with a space and a non-ASCII name", { skip: existsSync(LSOF_BIN) ? false : `no ${LSOF_BIN}` }, async () => {
+test("the real lsof sees a process inside a folder with a space and a non-ASCII name", { skip: existsSync(platform.LSOF_BIN) ? false : `no ${platform.LSOF_BIN}` }, async () => {
 	const dir = join(realpathSync(mkdtempSync(join(tmpdir(), "liveness-"))), "café work");
 	mkdirSync(dir);
 	const child = spawn(process.execPath, ["-e", "process.stdout.write('up'); setInterval(() => {}, 1000)"], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
