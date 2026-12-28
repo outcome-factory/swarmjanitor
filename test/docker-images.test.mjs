@@ -187,7 +187,7 @@ test("docker-images: the registry question sends the name and digest only, follo
 	const headers = new Map([["www-authenticate", 'Bearer realm="https://auth.example/token",service="reg"']]);
 	const fetchImpl = async (url, opts) => {
 		seen.push({ url, headers: opts.headers, method: opts.method });
-		if (url.startsWith("https://auth.example")) return { status: 200, headers: new Map(), json: async () => ({ token: "t" }) };
+		if (new URL(url).hostname === "auth.example") return { status: 200, headers: new Map(), json: async () => ({ token: "t" }) };
 		return opts.headers.Authorization ? { status: 200, headers: new Map() } : { status: 401, headers };
 	};
 	assert.equal(await checkRegistry(`app@${HEX("a")}`, { fetchImpl }), "same");
