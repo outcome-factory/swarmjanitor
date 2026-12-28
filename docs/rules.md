@@ -145,6 +145,8 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
 
 ## The judge
 
+<img alt="Every folder and program faces five questions in order: protected, owner alive, in use, unsaved work, idle enough. A yes keeps it, and only an item that passes all five is cleared." src="images/judge.svg" width="900">
+
 One judge decides every candidate, folder or process, by the same questions in order. The first keep wins, and a
 check that fails or cannot run keeps. Each verdict carries its reason and the number of the question that kept it.
 

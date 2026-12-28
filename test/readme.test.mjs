@@ -21,11 +21,11 @@ test("the README opens with the tagline, picture, features, fit and security, in
 	const headings = [...readme.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
 	assert.deepEqual(headings, ["Features", "Fit", "Security and limits"]);
 	assert.match(readme.split("## ")[0], /Keeps a Mac fast and its disk free while many coding agents work/);
-	assert.match(readme.split("## ")[0], /docs\/images\/judge\.svg/);
+	assert.match(readme.split("## ")[0], /assets\/readme\/window-light\.png/);
 	assert.ok(!existsSync(join(root, "docs/images/menu-bar-window.png")), "the drawn window picture is gone");
 });
 
-test("the README picture is the one its spec draws", () => {
+test("the judge picture in the rules guide is the one its spec draws", () => {
 	assert.equal(draw(JSON.parse(read("docs/images/judge.json"))), read("docs/images/judge.svg"));
 });
 

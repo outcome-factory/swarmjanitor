@@ -4,7 +4,7 @@
   <b>Keeps a Mac fast and its disk free while many coding agents work.</b>
 </p>
 
-<p align="center"><img alt="Every folder and program faces five questions in order: protected, owner alive, in use, unsaved work, idle enough. A yes keeps it, and only an item that passes all five is cleared." src="docs/images/judge.svg" width="900"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/window-dark.png"><img alt="The Swarm Janitor menu bar window, shown with made-up data: what Run now would delete, counts of agents and items, the space saved, and why each item is kept or cleared" src="assets/readme/window-light.png" width="320"></picture></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-2f6f4e?logo=opensourceinitiative&logoColor=white"></a>
