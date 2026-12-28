@@ -205,7 +205,7 @@ function plantedAgents() {
 	// The history lines hold per-pass candidates: they must never be counted. The engine log holds the real acts.
 	writeFileSync(join(dir, "history.jsonl"), [line(10, 3), line(30, 0), line(50, 2), line(60 * 5, 4), line(60 * 24 * 3, 1), line(60 * 24 * 30, 9)].join("\n") + "\n");
 	const act = (minutesAgo, kind, target, done = true) => JSON.stringify({ at: at(minutesAgo), act: { act: kind, target, rule: "r", done } });
-	writeFileSync(join(dir, "engine.log"), [act(10, "remove", "/a"), act(20, "end", "1 (x)"), act(25, "end", "1 (x)"), act(40, "pause", "2 (y)"), act(45, "remove", "/b", false), act(60 * 5, "remove", "/c"), act(60 * 24 * 3, "remove", "/d"), act(60 * 24 * 30, "remove", "/e")].join("\n") + "\n");
+	writeFileSync(join(dir, "engine.log"), [act(10, "remove", "/a"), act(20, "end", "1 (x)"), act(25, "end", "1 (x)"), act(40, "pause", "2 (y)"), act(45, "remove", "/b", false), act(60 * 5, "remove", "/c"), act(60 * 24 * 3, "remove", "/d"), act(60 * 24 * 29, "remove", "/e")].join("\n") + "\n");
 	return dir;
 }
 
