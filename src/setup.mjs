@@ -24,16 +24,20 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { MARKS } from "./engine.mjs";
+import { FINDS_FINISHED_LABEL, ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
+import { NODE_ENGINE } from "../ops/release.mjs";
 import { updateCheck } from "./results.mjs";
-import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
+import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
 import { readSetting, writeSettings } from "./settings.mjs";
+import { writeJson, writeText } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
 
 /** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
@@ -85,9 +89,7 @@ function writeIfChanged(file, text) {
 	try {
 		target = realpathSync(file);
 	} catch {}
-	const tmp = `${target}.tmp-${process.pid}`;
-	writeFileSync(tmp, text);
-	renameSync(tmp, target);
+	writeText(target, text);
 	return true;
 }
 
@@ -378,6 +380,13 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		else if (r.changed || r.reloaded) changes.push(`loaded the job ${ERROR_TICKETS_LABEL}`);
 	}
 
+	const finds = findsFinishedConfig(dir);
+	if (finds) {
+		const r = await ensureFindsFinishedJob({ home, root: dirname(dirname(scriptPath)), config: finds, nodePath, ...opts });
+		if (r.error) problems.push(r.error);
+		else if (r.changed || r.reloaded) changes.push(`loaded the job ${FINDS_FINISHED_LABEL}`);
+	}
+
 	const command = hookCommand(nodePath, scriptPath);
 	const hook = editClaudeSettings(home, (s) => {
 		const list = s.hooks?.SessionEnd;
@@ -489,6 +498,14 @@ const installedVersion = (root) => JSON.parse(readFileSync(join(root, "package.j
  * The code the running engine started from (`engine.json` beside its lock, written by daemon.mjs), `null` when its
  * record is missing or names another process, or `undefined` when no engine runs (no lock held by a live process).
  */
+/** True when a file the Node engine runs (NODE_ENGINE in ops/release.mjs) differs between the commits `from` and `to`, or when that cannot be read. */
+function nodeFilesChanged(root, from, to, git) {
+	try {
+		return git(["-C", root, "diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").some((p) => NODE_ENGINE.test(p));
+	} catch {
+		return true;
+	}
+}
 function engineCode(dir, alive = isAlive) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	if (!pid || !alive(pid)) return undefined;
@@ -496,14 +513,11 @@ function engineCode(dir, alive = isAlive) {
 	return rec?.pid === pid && typeof rec.code === "string" ? rec.code : null;
 }
 
-/** How long a walk the engine records (`walkSince` in engine.json) holds a restart: the slow loop's 15-minute mark. */
-export const WALK_HOLD_MS = 15 * 60_000;
-
-/** True while the running engine records a walk that began under WALK_HOLD_MS ago. */
+/** True while the running engine records a walk (`walkSince` in engine.json) that began under the slow loop's mark ago. */
 function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	const rec = readJson(join(dir, "engine.json")).value;
-	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < WALK_HOLD_MS);
+	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < MARKS.slowEveryMs);
 }
 
 export const FAILS_BEFORE_ROLLBACK = 3;
@@ -526,6 +540,15 @@ function defaultDry(root, commit) {
 	}
 }
 
+/** The unattended update tells the owner about each problem line, one notice each: stderr alone reaches only update.log. */
+export async function notifyProblems(problems, notify) {
+	for (const p of problems) {
+		try {
+			await notify({ title: "Swarm Janitor", body: p });
+		} catch {}
+	}
+}
+
 /**
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
  * unless settings.json holds `"autoUpdate": true`. A git checkout moves only to a release (the newest version tag), never
@@ -544,7 +567,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		if (JSON.stringify(state) === before0) return;
 		try {
 			mkdirSync(dir, { recursive: true });
-			writeFileSync(stateFile, `${JSON.stringify(state)}\n`);
+			writeJson(stateFile, state);
 		} catch {}
 	};
 	const early = [];
@@ -556,14 +579,24 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			// the release already (a clone of a later main) waits for the next. A local edit the release changes stops the
 			// checkout and is named.
 			const before = git(["-C", root, "rev-parse", "HEAD"]).trim();
-			git(["-C", root, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v*:refs/tags/v*"]);
+			git(["-C", root, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v*:refs/tags/v*", "+refs/heads/main:refs/remotes/origin/main"]);
 			const release = git(["-C", root, "tag", "-l", "v*.*.*", "--sort=-v:refname"]).split("\n")[0].trim();
 			const candidate = release ? git(["-C", root, "rev-parse", `${release}^{commit}`]).trim() : before;
 			installed = before;
 			const newer = candidate !== before && Number(git(["-C", root, "rev-list", "--count", `HEAD..${candidate}`])) > 0;
 			if (newer && candidate !== state.bad && candidate !== state.rejected) {
-				const fault = dry(root, candidate);
-				if (fault) {
+				// A tag is not reviewed: only a commit that reached main (through review and CI) is installed.
+				let onMain = true;
+				try {
+					git(["-C", root, "merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]);
+				} catch {
+					onMain = false;
+				}
+				const fault = onMain ? dry(root, candidate) : "";
+				if (!onMain) {
+					state.rejected = candidate;
+					early.push(`not installed ${release} (${candidate}): its commit is not on origin/main; the installed copy keeps running`);
+				} else if (fault) {
 					state.rejected = candidate;
 					early.push(`not installed ${candidate}: its engine does not load (${fault}); the installed copy keeps running`);
 				} else {
@@ -583,9 +616,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		if (rust.built) {
 			changes.push("built the Rust engine");
 			// Its own job, never the Node engine's: a new binary starts under the same label.
-			const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 			try {
-				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${RUST_LABEL}`]);
+				kickstart(RUST_LABEL, { launchctl, uid, restart: true });
 			} catch {}
 			// One line in results.jsonl for each update of the Rust engine: did the new binary still read the same folders?
 			let commit = installed ?? "unknown";
@@ -612,12 +644,19 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			}
 			state.bad = bad;
 			state.fails = 0;
-			const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 			try {
-				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
+				kickstart(LABEL, { launchctl, uid, restart: true });
 			} catch {}
 			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] }, false);
 		}
+	}
+	// The Node engine restarts only when a file it runs changed between the code it started from and the installed copy: a
+	// release that changes only rust/ (or only words) leaves it running. The record of its code stays as it is, so a later
+	// release that does change its files compares with the commit it really runs. A diff that cannot be read restarts it.
+	if (typeof running === "string" && running !== installed && !nodeFilesChanged(root, running, installed, git)) {
+		state.good = installed;
+		state.fails = 0;
+		return out({ changes: moved ? ["updated the installed copy; the files of the Node engine did not change, so it keeps running"] : [], problems: [] });
 	}
 	const stale = running !== undefined && running !== installed;
 	if (!moved && !stale) {
@@ -632,9 +671,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 	const built = buildProbe(root, swift);
 	if (built.error) problems.push(`probe not rebuilt: ${built.error}`);
 	if (existsSync(join(root, ".git")) && engineWalking(dir, { alive, now })) return out({ changes: [`the engine walks: a later run restarts it on ${installed}`], problems });
-	const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 	try {
-		loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
+		kickstart(LABEL, { launchctl, uid, restart: true });
 	} catch {
 		// the engine job is not loaded: nothing to restart
 	}

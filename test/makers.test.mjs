@@ -148,3 +148,17 @@ test("makers: an app from a rule never replaces the app a reader named", () => {
 		return makerOf({ rule, path }, { source: noSource });
 	}
 });
+
+test("makers: of-own, pack-filler and Adobe temp folders have a known app, other temp folders stay unknown", () => {
+	const PACK = ["shast", "ra-pack"].join("");
+	const at = (path) => makerOf({ rule: "no-rule-folder", path }, { source: noSource });
+	const own = at("/var/folders/ab/xyz/T/of-own-k3j9s2");
+	assert.deepEqual([own.app, own.company], ["Outcome Factory", "Outcome Factory"]);
+	const pack = at(`/var/folders/ab/xyz/T/${PACK}-q81f0`);
+	assert.deepEqual([pack.app, pack.company], ["Pack filler", "Outcome Factory"]);
+	const adobe = at("/var/folders/ab/xyz/T/Adobe Premiere Temp");
+	assert.deepEqual([adobe.app, adobe.company], ["Adobe", "Adobe"]);
+	for (const p of ["/var/folders/ab/xyz/T/tmp.Ab12Cd", "/var/folders/ab/xyz/T/other-own-1", `/var/folders/ab/xyz/T/my-${PACK}`]) {
+		assert.equal(at(p).app, UNKNOWN, p);
+	}
+});

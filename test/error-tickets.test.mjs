@@ -1,7 +1,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LINEAR_URL, marker, pass, plist } from "../ops/error-tickets.mjs";
+import { LINEAR_URL, MAX_FILED_PER_PASS, marker, pass, plist } from "../ops/error-tickets.mjs";
 import { PLACES, errorClass } from "../src/metrics.mjs";
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
@@ -34,7 +34,7 @@ function fakes({ rows, titles = [], failCreate = false }) {
 				},
 			});
 		}
-		return json({ data: { issues: { nodes: titles.map((title) => ({ title })), pageInfo: { hasNextPage: false, endCursor: null } } } });
+		return json({ data: { issues: { nodes: titles.map((t) => (typeof t === 'string' ? { title: t } : t)), pageInfo: { hasNextPage: false, endCursor: null } } } });
 	};
 	return { fetchImpl, created, calls, titles };
 }
@@ -79,8 +79,9 @@ test("every class errorClass can make is filed", async () => {
 	const rows = [];
 	for (const place of [...PLACES, "nowhere"]) for (const e of [{ code: "ENOENT" }, { code: "ERR_INVALID_ARG_TYPE" }, new TypeError("x"), {}]) rows.push([errorClass(place, e), ago(10)]);
 	const unique = [...new Map(rows.map((r) => [r[0], r])).values()];
-	const r = await run(fakes({ rows: unique }));
-	assert.equal(r.filed.length, unique.length);
+	const f = fakes({ rows: unique });
+	for (let i = 0; i < Math.ceil(unique.length / MAX_FILED_PER_PASS); i++) await run(f);
+	assert.equal(f.created.length, unique.length);
 });
 
 test("the proof's count: a class over an hour old with no ticket after the pass", async () => {
@@ -120,4 +121,29 @@ test("install --env gives the agent one variable its login shell needs to reach 
 	assert.match(p, /<key>EnvironmentVariables<\/key><dict><key>KEYS_UNLOCK<\/key><string>1<\/string><\/dict>/);
 	assert.doesNotMatch(plist(base), /EnvironmentVariables/);
 	assert.throws(() => plist({ ...base, env: "no equals" }), /NAME=value/);
+});
+
+test("a class whose only ticket was completed before it was last seen is filed again and counted; an open ticket still covers", async () => {
+	const t = (cls, completedAt) => ({ title: `Fix the Swarm Janitor error ${marker(cls)}`, completedAt });
+	const rows = [["probe:ENOENT", ago(500), ago(10)], ["verdict:Error", ago(500), ago(10)], ["slow-loop:TypeError", ago(500), ago(300)]];
+	const titles = [t("probe:ENOENT", ago(100)), t("verdict:Error", null), t("slow-loop:TypeError", ago(100))];
+	const dry = await run(fakes({ rows, titles: [...titles] }), { dryRun: true });
+	assert.equal(dry.unticketedOverHour, 1);
+	const f = fakes({ rows, titles: [...titles] });
+	const r = await run(f);
+	assert.deepEqual(r.filed, ["T-1"]);
+	assert.equal(f.created[0].title, `Fix the Swarm Janitor error ${marker("probe:ENOENT")}`);
+	assert.deepEqual((await run(f)).filed, []);
+});
+
+test("a pass files at most the cap of 50 fresh classes, and an E-code that is no errno name is never filed", async () => {
+	const names = Object.keys((await import("node:os")).constants.errno).slice(0, 50);
+	const real = names.map((n) => [`probe:${n}`, ago(120)]);
+	const forged = Array.from({ length: 50 }, (_, i) => [`probe:EZQ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`, ago(120)]);
+	const f = fakes({ rows: [...forged, ...real] });
+	const r = await run(f);
+	assert.equal(f.created.length, MAX_FILED_PER_PASS);
+	assert.equal(r.filed.length, MAX_FILED_PER_PASS);
+	assert.equal(r.classes, real.length);
+	assert.ok(f.created.every((i) => !/EZQ/.test(i.title)));
 });

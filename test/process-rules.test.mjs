@@ -70,6 +70,20 @@ test("gone-session-leftover: a tree a gone session started ends at its root; one
 	]);
 });
 
+test("gone-session-leftover: a respawning program stays while another process of its session is alive, and is a candidate once none is", async () => {
+	const dir = "/private/tmp/claude-501/-code-app/s1";
+	const loop = proc(100, 1, `sh dev-page.sh sync ${dir}/scratchpad`);
+	// A live process of the same session, started under a live parent.
+	const live = proc(901, 950, `claude --session-dir ${dir}`);
+	const parent = proc(950, 1, "claude");
+	const kept = await pass([loop, live, parent]);
+	assert.deepEqual(goes(kept, "gone-session-leftover"), []);
+	const other = await pass([loop, proc(902, 950, "claude --session-dir /private/tmp/claude-501/-code-app/s2"), parent]);
+	assert.deepEqual(goes(other, "gone-session-leftover"), [[100, "end"]]);
+	const alone = await pass([loop]);
+	assert.deepEqual(goes(alone, "gone-session-leftover"), [[100, "end"]]);
+});
+
 test("unconnected-tool-server: a tool server whose client is gone ends; one under a live client stays", async () => {
 	assert.ok(toolServerShaped("npx -y @acme/files-server /code"));
 	assert.ok(toolServerShaped("/Users/foo/.local/bin/uvx acme-fetch-server"));
@@ -250,7 +264,7 @@ test("unmatched: a process no rule matches is only named, largest first, and nev
 });
 
 test("tcpOf: a port it listens on and a live connection are told apart; no socket is none, a failed read is null", async () => {
-	const lsof = (err, out) => (_bin, _args, _opts, done) => done(err, out);
+	const lsof = (err, out) => async () => { if (err) throw Object.assign(err, { stdout: "" }); return { stdout: out }; };
 	assert.deepEqual(await tcpOf(7, { execImpl: lsof(null, "p7\nf5\nn*:3000\nf9\nn127.0.0.1:3000->127.0.0.1:50100\n") }), { listening: 1, connected: 1 });
 	assert.deepEqual(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("exit 1"), { code: 1 }), "") }), { listening: 0, connected: 0 });
 	assert.equal(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("no lsof"), { code: "ENOENT" }), "") }), null);

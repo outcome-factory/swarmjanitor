@@ -15,8 +15,23 @@ test("Rust code, with or without its document, takes the Rust checks only", () =
 	assert.equal(scope(["docs/rust.md", "rust/Cargo.lock", "rust/tests/fixtures/walk-50k.json"]), "rust");
 });
 
+test("Node code and its tests take the probe and the Mac-bound Node tests only", () => {
+	for (const path of ["src/facts.json", "bin/swarmjanitor.mjs", "ops/ci-scope.mjs", "test/act.test.mjs", "test/_lib/engine-child.mjs"]) {
+		assert.equal(scope([path]), "node", path);
+		assert.equal(scope([path, "README.md", "docs/rust.md"]), "node", path);
+		assert.equal(scope(["rust/src/walk.rs", path]), "all", path);
+	}
+});
+
+test("a test file the Linux job runs takes no Mac, a Mac-bound one does", () => {
+	assert.equal(scope(["test/walk.test.mjs", "README.md"]), "none");
+	assert.equal(scope(["test/walk.test.mjs", "src/walk.mjs"]), "node");
+	assert.equal(scope(["test/act.test.mjs"]), "node");
+	assert.equal(scope(["test/sub/walk.test.mjs"]), "node");
+});
+
 test("everything else, and any path no rule names, takes every check", () => {
-	for (const path of ["src/facts.json", "bin/swarmjanitor.mjs", "mac/Package.swift", "test/walk.test.mjs", "ops/ci-scope.mjs", "package.json", "docs/api/openapi.json", ".github/workflows/ci.yml", "scripts/new.md", "rusty/a.rs", "new-folder/a"]) {
+	for (const path of ["mac/Package.swift", "package.json", "docs/api/openapi.json", ".github/workflows/ci.yml", "scripts/new.md", "rusty/a.rs", "new-folder/a"]) {
 		assert.equal(scope([path]), "all", path);
 		assert.equal(scope(["rust/src/walk.rs", "README.md", path]), "all", path);
 	}
@@ -25,23 +40,25 @@ test("everything else, and any path no rule names, takes every check", () => {
 test("the command reads NUL-separated paths, a path with a line break or quote included", () => {
 	const run = (input) => spawnSync(process.execPath, [fileURLToPath(new URL("../ops/ci-scope.mjs", import.meta.url))], { input, encoding: "utf8" }).stdout;
 	assert.equal(run("rust/src/a.rs\0docs/rust.md\0"), "rust\n");
-	assert.equal(run("docs/a\nb.md\0src/\"x\".mjs\0"), "all\n");
+	assert.equal(run("docs/a\nb.md\0src/\"x\".mjs\0"), "node\n");
+	assert.equal(run("docs/a\nb.md\0new/\"x\".mjs\0"), "all\n");
 	assert.equal(run(""), "none\n");
 });
 
-// The jobs of ci.yml: the Mac checks run as two jobs at once, and the cheap Rust checks come before the release build.
+// The jobs of ci.yml: one Mac job (a second one waited hours in the Mac queue), and the cheap Rust checks come before the release build.
 const ci = readFileSync(fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)), "utf8");
 const job = (name) => ci.split(/^  (?=[a-z]+:\n)/m).find((part) => part.startsWith(`${name}:`)) ?? "";
 
-test("the Mac checks run as a Rust job and a Node and Swift job, and the ci job needs both", () => {
-	const mac = job("mac"), node = job("node"), gate = job("ci");
-	assert.match(node, /runs-on: macos-26/);
-	assert.match(node, /needs\.linux\.outputs\.mac == 'all'/);
-	assert.match(node, /swift test --package-path mac/);
-	assert.match(node, /node --test/);
-	assert.doesNotMatch(mac, /npm test|swift test/);
-	assert.match(gate, /needs: \[linux, mac, node\]/);
-	assert.match(gate, /NODE: \$\{\{ needs\.node\.result \}\}/);
+test("the Mac checks run as one Mac job, Swift tests only for scope all, Rust checks never for scope node, and ci needs it", () => {
+	const mac = job("mac"), gate = job("ci");
+	assert.match(mac, /if: needs\.linux\.outputs\.mac != 'node'\n\s+run: cargo test --locked/);
+	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'node'\n\s+run: swift build --package-path mac --product swarmjanitor-probe/);
+	assert.equal(job("node"), "");
+	assert.equal((ci.match(/runs-on: macos/g) ?? []).length, 1);
+	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'all'\n\s+run: swift test --package-path mac/);
+	assert.match(mac, /node --test/);
+	assert.match(gate, /needs: \[linux, mac\]/);
+	assert.doesNotMatch(gate, /needs\.node/);
 });
 
 test("cargo test and clippy run before the release build and the memory bar", () => {
@@ -64,8 +81,8 @@ test("every Node test file runs on exactly one system, and the Mac list names re
 	assert.ok(linux.length > mac.length);
 });
 
-test("the Linux job runs the Node tests that need no Mac, and the node job only the Mac-bound ones", () => {
+test("the Linux job runs the Node tests that need no Mac, and the mac job only the Mac-bound ones", () => {
 	assert.match(job("linux"), /node ops\/node-tests\.mjs linux/);
-	assert.match(job("node"), /node ops\/node-tests\.mjs mac/);
-	assert.doesNotMatch(job("node"), /npm test/);
+	assert.match(job("mac"), /node ops\/node-tests\.mjs mac/);
+	assert.doesNotMatch(job("mac"), /npm test/);
 });

@@ -95,7 +95,7 @@ test("the window shows the API's clearable, backstop and never groups, each item
 	const names = contract.paths["/v1/items"].get.parameters.find((p) => p.name === "group").schema.enum;
 	for (const g of ["clearable", "backstop", "never"]) assert.ok(names.includes(g) && groups.includes(`("${g}",`), g);
 	assert.ok(groups.includes("/v1/items?group="));
-	assert.ok(read("Sources/App/ItemGroupsView.swift").includes("ItemGroups.lines"), "its view is its own file and shows every item's reason line");
+	assert.ok(read("Sources/App/ItemGroupsView.swift").includes("ItemGroups.windowLines"), "its view is its own file and shows each item's reason line, capped");
 	assert.ok(read("Sources/App/Window.swift").includes("ItemGroupsView(model: groups)"));
 	// the made-up answers hold every field the contract requires of an item, and every field the app decodes
 	const required = contract.components.schemas.Items.properties.items.items.required;
@@ -109,7 +109,19 @@ test("the window shows the API's clearable, backstop and never groups, each item
 test("no text in the app is smaller than 11 pt", () => {
 	for (const [file, text] of front) {
 		if (!file.startsWith("Sources/App/")) continue;
-		assert.ok(!/\.caption2\b/.test(text), `${file} uses caption2`);
+		for (const style of ["caption", "caption2", "footnote"]) assert.ok(!new RegExp(`\\.font\\(\\.${style}\\b`).test(text), `${file} uses the ${style} text style, which is 10 pt`);
 		for (const m of text.matchAll(/\.system\(\s*size:\s*(\d+(?:\.\d+)?)/g)) assert.ok(Number(m[1]) >= 11, `${file} has a font of size ${m[1]}`);
 	}
+});
+
+test("four graph columns and their gaps fit the 320 pt window with the 'not measured' label wrapped", () => {
+	const win = front.find(([f]) => f === "Sources/App/Window.swift")[1];
+	const col = Number(/let barColumnWidth: CGFloat = (\d+)/.exec(win)?.[1]);
+	const gap = Number(/HStack\(alignment: \.bottom, spacing: (\d+)\)/.exec(win)?.[1]);
+	assert.ok(col > 0 && gap > 0, "column width and gap are named in Window.swift");
+	const usable = 320 - 2 * 14;
+	assert.ok(4 * col + 3 * gap <= usable, `${4 * col + 3 * gap} pt of columns exceeds ${usable} pt`);
+	assert.ok(col < 72, "a column narrower than 'not measured' on one line forces it to wrap");
+	assert.match(win, /\.lineLimit\(2\)\.multilineTextAlignment\(\.center\)/);
+	assert.match(win, /\.frame\(width: barColumnWidth\)/);
 });

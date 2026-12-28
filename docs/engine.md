@@ -121,7 +121,7 @@ warn or critical and ends when it is back to normal. Its line,
 `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"heavy":false,"tried":{...}}}`, gives the highest level, `heavy` (true when one command of an agent held over 40 percent of the memory in any pass of the spell), the memory of the
 processes ended in it, what its passes tried (`tried`: process lists read, most candidates, acts, folders removed) and, when `freedMb` is 0, `why` no act was possible, and each hand step the engine can see: an app of the owner's that quit during the spell
 (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
-is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
+is kept in `~/.swarmjanitor/spell.json` (the Rust engine: `rust-spell.json`) and goes on in the next engine; when that one starts cool, the line ends at
 the stop and says `"cut":"engine stopped"`.
 
 ## Memory heat ends within 5 minutes
@@ -184,3 +184,15 @@ owner reader that knew the folder: `desktop`, `headless`, `board`, `command 1`; 
 ## Session end
 
 The session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
+
+## The hourly totals
+
+The engine log is cut at 5 MB and holds about seven hours, so a window cannot read it each time. `src/totals.mjs` keeps a small history beside it: `totals/<day>.json.gz` in `~/.swarmjanitor`, one file for each UTC day. For each hour and each combination of app, company, type, source, agent, session and rule it keeps what the acts did: `count` (acts that took), `bytes` (space won), `mb` (memory won) and `kept` (acts that did not take, the item was kept). It keeps the five largest single items of each hour by space and by memory too. Acts are added as they happen. At the first start the hours the log still holds are filled from it. A year stays a few MB (the test sets 20 MB as the limit), and a read of 30 days (`readTotals`) takes a few tens of milliseconds. Files older than 400 days go.
+
+At the end of each hour the kept totals of that hour are added up again from the log and compared. One line `{ "at", "check": "history-hour", "case": "<hour in UTC>", "ok" }` goes to `results.jsonl` (the writer in `src/results.mjs`). The first run writes a line for each full hour the log holds, including hours with no act; the hour the log starts in is partial and gets no line. `history.jsonl` is separate: it holds only how many items each rule looked at.
+
+### How much it helped
+
+`GET /v1/help` and the "How much it helped" panel of the window give the numbers an owner can repeat, each opening the words that say how it is worked out (`src/help.mjs`, read from the engine log like `report --since`): space won and per day; when the disk would have been full without it (the free space at each reading less all that was cleared since the start of the period; it assumes the leftovers would have stayed, and the line is followed to zero when it has not reached it, marked "about"); memory won; how long the Mac was hot (memory and CPU spells joined); and the share each company and source made of the space won. A number the log does not hold shows as not measured, never 0. The panel makes no claim about agents or tokens: the logs cannot show them, because the number of agents changes for many other reasons, and that needs a trial with Swarm Janitor on and off.
+
+`node scripts/help-check.mjs` works the same five numbers out again from the raw log with sums of its own, compares them with what the panel gets, and adds one line for each to `results.jsonl` (append only, through `src/results.mjs`): `{ "at", "check": "help", "case": "space|disk-full-date|memory|hot-time|maker-share", "ok" }`. A number that is empty is false.

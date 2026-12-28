@@ -11,6 +11,7 @@ import { relative, sep } from "node:path";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { fromLook, listEntries, tempSeams } from "../temp-rules.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 /** The absolute roots a person lists that are at least two levels below `home`. */
 export function runRoots(text, home) {
@@ -25,6 +26,7 @@ export function runRoots(text, home) {
 
 export default {
 	...ruleFacts("listed-run-folders"),
+	kind: KINDS.leftovers,
 	// roots: parent folders joined with ":", each at least two levels below the home folder; none by default.
 	checks: [fromLook, ...JUDGE_CHECKS.temp],
 	find(ctx, marks) {

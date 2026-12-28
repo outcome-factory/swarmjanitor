@@ -128,3 +128,87 @@ fn the_planted_folder_of_a_closed_ticket_goes_and_the_one_of_an_open_ticket_is_k
     assert!(kept.is_keep(), "{kept:?}");
     println!("planted-pass closed-ticket-folders");
 }
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git runs in the test");
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// A clone whose every commit a host branch holds.
+fn plant_clone(dir: &Path, name: &str, unpushed: bool) -> String {
+    let p = dir.join(name);
+    fs::create_dir_all(&p).unwrap();
+    git_in(&p, &["init", "-q", "-b", "main"]);
+    fs::write(p.join("a.txt"), "a\n").unwrap();
+    git_in(&p, &["add", "a.txt"]);
+    git_in(&p, &["commit", "-q", "-m", "init"]);
+    git_in(
+        &p,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.test/acme/gadgets.git",
+        ],
+    );
+    git_in(&p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    if unpushed {
+        fs::write(p.join("b.txt"), "b\n").unwrap();
+        git_in(&p, &["add", "b.txt"]);
+        git_in(&p, &["commit", "-q", "-m", "more"]);
+    }
+    p.to_string_lossy().to_string()
+}
+
+/// The finished clone (every commit on a host branch, quiet) goes; the one with a commit no host branch holds stays.
+#[test]
+fn the_planted_finished_clone_goes_and_the_one_with_an_unpushed_commit_is_kept() {
+    let dir = root("tempclones");
+    let scratch = dir.join("scratch");
+    let (done, live) = (
+        plant_clone(&scratch.join("one"), "gadgets", false),
+        plant_clone(&scratch.join("two"), "gadgets", true),
+    );
+    let uid = fs::metadata(&dir).unwrap().uid();
+    let roots = vec![scratch.to_string_lossy().to_string()];
+    let mut l = look(Vec::new(), Vec::new());
+    l.user_id = uid;
+    l.now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 86_400_000;
+    let found = swarmjanitor::clones::find_clones(&roots, uid);
+    assert_eq!(found.len(), 2);
+    let judge = |p: &str| {
+        let c = found.iter().find(|c| c.path == p).expect("found");
+        swarmjanitor::clones::judge_clone(c, &l, 0, &|f| {
+            swarmjanitor::gitcli::GitCli::new(&f.path).clone_keep(f.lent)
+        })
+    };
+    let (fin, kept) = (judge(&done), judge(&live));
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        matches!(&fin, Verdict::Remove(w) if w.contains("temp-clones")),
+        "{fin:?}"
+    );
+    assert!(kept.is_keep(), "{kept:?}");
+    println!("planted-pass temp-clones");
+}

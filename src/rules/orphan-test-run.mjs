@@ -4,8 +4,10 @@
  * collects its result. Only the root of each tree is a candidate.
  */
 
-import { isScriptHost, roots } from "../shapes.mjs";
+import { platform } from "../platform/index.mjs";
+import { isScriptHost, withoutLiveSession } from "../shapes.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 // A test by its shape: the --test flag, a test or spec file, a `test` command word, or a test runner's worker file.
 // One name character before `.test.` or `_test.` is enough: a `[^\s/]+` there is tried again at every place of a long
@@ -20,8 +22,9 @@ export function testShaped(command) {
 
 export default {
 	...ruleFacts("orphan-test-run"),
-	find({ processes }) {
-		return roots(processes.filter((p) => testShaped(p.command)));
+	kind: KINDS.tests,
+	find({ processes, scratchRoot = platform?.scratchRoot?.() }) {
+		return withoutLiveSession(processes.filter((p) => testShaped(p.command)), processes, scratchRoot);
 	},
 	idle({ started, now }, { graceMinutes }) {
 		return now - started >= graceMinutes * 60_000 ? null : `started less than ${graceMinutes} minutes ago`;

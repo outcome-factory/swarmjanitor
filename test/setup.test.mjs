@@ -10,7 +10,8 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
+import { MARKS } from "../src/engine.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const dry = () => null;
@@ -293,13 +294,30 @@ function fakeGit(state, calls = []) {
 		calls.push(`git ${cmd.join(" ")}`);
 		if (cmd[0] === "tag") return state.release ? "v0.1.1\nv0.1.0\n" : "";
 		if (cmd[0] === "rev-list") return state.held ? "0\n" : "1\n";
-		if (cmd[0] === "rev-parse") return `${cmd[1] === "HEAD" ? state.head : state.release}\n`;
+		if (cmd[0] === "rev-parse") return `${cmd[1] === "HEAD" ? state.head : cmd[1] === "HEAD:rust" ? (state.tree ?? state.head) : state.release}\n`;
+		if (cmd[0] === "merge-base" && state.unmerged) throw new Error("exit 1");
 		if (cmd[0] === "checkout") state.head = cmd.at(-1);
+		// The files that differ between the code the engine runs and the installed copy: a Node file unless the test names others.
+		if (cmd[0] === "diff") return state.diff ?? "src/a.mjs\0";
 		return "";
 	};
 }
 
-const LOOK = ["git rev-parse HEAD", "git fetch -q --no-tags origin +refs/tags/v*:refs/tags/v*", "git tag -l v*.*.* --sort=-v:refname", "git rev-parse v0.1.1^{commit}"];
+const LOOK = ["git rev-parse HEAD", "git fetch -q --no-tags origin +refs/tags/v*:refs/tags/v* +refs/heads/main:refs/remotes/origin/main", "git tag -l v*.*.* --sort=-v:refname", "git rev-parse v0.1.1^{commit}"];
+
+test("update-auto: a release tag on a commit that is not on origin/main leaves the copy in place", () => {
+	const dir = newHome();
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const calls = [];
+	const state = { head: "c1", release: "c2", unmerged: true };
+	const r = update({ dir, root, auto: true, git: fakeGit(state, calls), launchctl: () => {}, uid: 501, dry });
+	assert.deepEqual(r.changes, []);
+	assert.match(r.problems[0], /not on origin\/main/);
+	assert.equal(state.head, "c1");
+	assert.ok(!calls.some((c) => c.includes("checkout")));
+}, );
 
 test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
 	const dir = newHome();
@@ -312,7 +330,7 @@ test("update-auto: does nothing while auto-update is off; pulls a checkout and r
 	assert.deepEqual(calls, []);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
-	assert.deepEqual(calls, [...LOOK, "git rev-list --count HEAD..c2", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	assert.deepEqual(calls, [...LOOK, "git rev-list --count HEAD..c2", "git merge-base --is-ancestor c2 refs/remotes/origin/main", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	// Already up to date: no checkout, no restart.
 	calls.length = 0;
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
@@ -457,7 +475,7 @@ test("update-waits-for-walk: an engine that walks is left alone and a later run 
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - 60_000 });
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now }).changes, ["the engine walks: a later run restarts it on c2"]);
 	assert.deepEqual(restarts, []);
-	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - WALK_HOLD_MS });
+	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - MARKS.slowEveryMs });
 	update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now });
 	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 });
@@ -720,6 +738,75 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 	const again = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok });
 	assert.ok(again.changes.includes("loaded the job io.github.swarmjanitor.rust"));
 	assert.equal((await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok })).changes.length, 0);
+});
+
+test("update-auto: each problem line goes to platform.notify once, and a failing notify stops nothing", async () => {
+	const sent = [];
+	await notifyProblems(["update failed: a", "rolled back: b"], async (n) => {
+		sent.push(n);
+		throw new Error("no notifier");
+	});
+	assert.deepEqual(sent, [
+		{ title: "Swarm Janitor", body: "update failed: a" },
+		{ title: "Swarm Janitor", body: "rolled back: b" },
+	]);
+	await notifyProblems([], () => assert.fail("no problem, no notice"));
+});
+
+test("update-restarts-only-the-engine-that-changed: a release of rust/ alone leaves the Node engine running; a release of Node files alone builds no Rust", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	write(join(root, "rust", "Cargo.toml"), "# made-up crate");
+	const restarts = [];
+	const launchctl = (args) => restarts.push(args.join(" "));
+	let builds = 0;
+	const cargo = () => {
+		builds++;
+		write(join(root, "rust", "target", "release", "swarmjanitor-rs"), "binary");
+	};
+	const NODE_JOB = "kickstart -k gui/501/io.github.swarmjanitor.engine";
+	const RUST_JOB = "kickstart -k gui/501/io.github.swarmjanitor.rust";
+	// Rust files only: the Rust engine is built and restarted, the Node engine is not.
+	const rustOnly = { head: "c1", release: "c2", diff: "rust/src/walk.rs\0README.md\0", tree: "rust-tree-1" };
+	runningOn(dir, "c1");
+	const r = update({ dir, root, auto: true, git: fakeGit(rustOnly), cargo, launchctl, uid: 501, dry });
+	assert.deepEqual(r.problems, []);
+	assert.equal(builds, 1);
+	assert.equal(restarts.filter((x) => x === NODE_JOB).length, 0);
+	assert.equal(restarts.filter((x) => x === RUST_JOB).length, 1);
+	// Node files only: the Node engine restarts once and the Rust engine is not built or restarted again.
+	restarts.length = 0;
+	runningOn(dir, "c2");
+	const nodeOnly = { head: "c2", release: "c3", diff: "src/setup.mjs\0", tree: "rust-tree-1" };
+	const git = fakeGit(nodeOnly);
+	const r2 = update({ dir, root, auto: true, git, cargo, launchctl, uid: 501, dry });
+	assert.deepEqual(r2.problems, []);
+	assert.equal(builds, 1);
+	assert.deepEqual(restarts, [NODE_JOB]);
+});
+
+test("update-rust-only-then-node: the engine keeps its recorded code, so a later Node change restarts it, and a walk still holds the restart", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	const restarts = [];
+	const launchctl = (args) => restarts.push(args.join(" "));
+	runningOn(dir, "c1");
+	// A words-only release: nothing restarts, and the record of the copy that works moves on.
+	const words = { head: "c1", release: "c2", diff: "README.md\0" };
+	assert.equal(update({ dir, root, auto: true, git: fakeGit(words), launchctl, uid: 501, dry }).changes.length, 1);
+	assert.deepEqual(restarts, []);
+	// The next release changes Node files: the diff is read between the engine's own code (c1) and the new release (c3), and the walk holds the restart.
+	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: Date.now() });
+	const nodeFiles = { head: "c2", release: "c3", diff: "bin/swarmjanitor.mjs\0" };
+	assert.match(update({ dir, root, auto: true, git: fakeGit(nodeFiles), launchctl, uid: 501, dry }).changes[0], /the engine walks/);
+	assert.deepEqual(restarts, []);
+	write(join(dir, "engine.json"), { pid: process.pid, code: "c1" });
+	assert.equal(update({ dir, root, auto: true, git: fakeGit({ head: "c3", release: "c3", diff: "bin/swarmjanitor.mjs\0" }), launchctl, uid: 501, dry }).changes.length, 1);
+	assert.equal(restarts.length, 1);
 });
 
 test("setup-writes-claude-settings-by-rename: the hook is written to a temp file renamed over the settings, through a link, leaving no temp file", async () => {

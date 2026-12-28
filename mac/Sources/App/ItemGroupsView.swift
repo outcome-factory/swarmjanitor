@@ -28,7 +28,11 @@ struct ItemGroupsView: View {
             ForEach(model.groups, id: \.name) { group in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ItemGroups.heading(group)).font(.subheadline.bold())
-                    ForEach(ItemGroups.lines(group), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                    let shown = ItemGroups.windowLines(group)
+                    ForEach(shown.rows, id: \.self) { Text($0).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                    if shown.more > 0 {
+                        Button("and \(shown.more) more") { DashboardWindow.shared.show() }.buttonStyle(.link).font(.subheadline)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }

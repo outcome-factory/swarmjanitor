@@ -138,3 +138,27 @@ test("compare-old-report: a report of a binary that predates own and programs st
 	m.sample("rust", rustSample(r), { acts: 0, differs: 0 });
 	assert.equal(m.line({ floorMb: 1.2 }).compare.compare.differs, 0, "a report read and agreeing is 0");
 });
+
+test("compare-report-age: a report older than two probe asks is no sample", () => {
+	const dir = mkdtempSync(join(tmpdir(), "sj-compare-age-"));
+	try {
+		const body = (atMs) => ({ at: new Date(atMs).toISOString(), engine: "rust", own: { mb: 1, cpuMs: 1 }, programs: { mb: 0, cpuMs: 0, started: 0 }, differs: 0, acts: 0 });
+		const t = Date.UTC(2026, 11, 27, 12, 0, 0);
+		writeFileSync(join(dir, "rust-report.json"), JSON.stringify(body(t - 60_000)));
+		assert.notEqual(readRustReport(dir, { now: () => t }), null, "a minute old is fresh");
+		writeFileSync(join(dir, "rust-report.json"), JSON.stringify(body(t - 121_000)));
+		assert.equal(readRustReport(dir, { now: () => t }), null, "a dead preview reads as no report");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("compare-unread: one reading in the hour gives a null CPU time, never 0; a restarted counter gives its change since the restart", () => {
+	const one = computeHour({ at, node, rust: [s([1.2, 5], [0, 0, 0])] });
+	assert.equal(one.compare.compare.rust.cpuMs, null);
+	assert.equal(one.compare.compare.rust.memMb, 1.2);
+	assert.equal(one.parts.compareParts.rust.own.cpuMs, null);
+	const restarted = computeHour({ at, node, rust: [s([1.2, 900], [0, 0, 0]), s([1.2, 4], [0, 0, 0])] });
+	assert.equal(restarted.compare.compare.rust.cpuMs, 4);
+	assert.equal(computeHour({ at, node, rust: [] }).compare.compare.rust.cpuMs, null);
+});

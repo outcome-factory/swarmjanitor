@@ -25,14 +25,16 @@
 import { execFile } from "node:child_process";
 import { judgeService } from "./judge.mjs";
 import { parseJobs } from "./launchd.mjs";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { launchctlJob, launchctlList } from "./platform/darwin.mjs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { readJson, writeJson } from "./state-file.mjs";
+import { withEngineLease } from "./engine-switch.mjs";
 import { errorClass } from "./metrics.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
 export const SERVICE_MARKS = { actCpuPct: 65, actCpuMs: 30_000, coolMs: 5 * 60_000, minGapMs: 5 * 60_000, reapplyEveryMs: 30_000, busyCpuPct: 5 };
 
-const LAUNCHCTL = "/bin/launchctl";
 const PS = "/bin/ps";
 const TASKPOLICY = "/usr/sbin/taskpolicy";
 
@@ -112,17 +114,11 @@ export const serviceList = ({ contactsOff = false, keep = [] } = {}) => SERVICES
 export const recordFile = (dir) => join(dir, "services-acted.json");
 
 export function readRecord(dir) {
-	try {
-		return JSON.parse(readFileSync(recordFile(dir), "utf8"));
-	} catch {
-		return null;
-	}
+	return readJson(recordFile(dir));
 }
 
 function writeRecord(dir, record) {
-	const tmp = `${recordFile(dir)}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(record)}\n`);
-	renameSync(tmp, recordFile(dir));
+	writeJson(recordFile(dir), record);
 }
 
 /** `ps -o pid=,%cpu=`: pid to its CPU in percent of one core. */
@@ -159,7 +155,17 @@ const signal = (pid, sig) => {
 };
 
 /** The parts the switch reaches; each one injected in tests. */
-const defaults = (o) => ({ uid: process.getuid?.(), run: exec, kill: signal, app: findApp(), judge: judgeService, ...o });
+const defaults = (o) => ({ uid: process.getuid?.(), run: exec, launchctl: undefined, list: launchctlList, kill: signal, app: findApp(), judge: judgeService, ...o });
+
+/** One launchctl verb on a job through the launchd module: its exit code (0, or 1 when launchctl refused). */
+function ctlCode(d, verb, label) {
+	try {
+		launchctlJob(verb, label, d);
+		return 0;
+	} catch {
+		return 1;
+	}
+}
 
 /** True when the one judge lets the guard end or pause this service (a keep, or a judge that failed, stops it). */
 const allowed = async (d, s, pid) => {
@@ -180,7 +186,7 @@ async function helper(dirn, labels, d) {
  */
 export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.busyCpuPct) {
 	const d = defaults(deps);
-	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.list()) ?? "");
 	const busy = await busyPids(list.map((s) => pids.get(s.label)).filter(Boolean), busyPct, d);
 	const rec = { at: new Date(d.now?.() ?? Date.now()).toISOString(), off: [], paused: [], slowed: [], system: list.filter((s) => s.system).map((s) => s.label), helper: null };
 	writeRecord(dir, rec);
@@ -192,9 +198,9 @@ export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.bu
 			// Recorded first, so a timeout or crash during disable still restores it; kept when disable fails.
 			rec.off.push({ label: s.label, ran: Boolean(pid) });
 			writeRecord(dir, rec);
-			const r = await d.run([LAUNCHCTL, "disable", `gui/${d.uid}/${s.label}`]);
+			const r = ctlCode(d, "disable", s.label);
 			// macOS refused to keep it off: it is paused instead.
-			if (r.code !== 0) {
+			if (r !== 0) {
 				if (busy.has(pid)) await hold(dir, rec, { ...s, how: "pause" }, pid, d);
 				continue;
 			}
@@ -226,7 +232,7 @@ export async function reapply(dir, list, deps = {}, busyPct = SERVICE_MARKS.busy
 	const d = defaults(deps);
 	const rec = readRecord(dir);
 	if (!rec) return null;
-	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.list()) ?? "");
 	const user = list.filter((x) => !x.system);
 	const busy = await busyPids(user.map((s) => pids.get(s.label)).filter(Boolean), busyPct, d);
 	for (const s of user) {
@@ -246,11 +252,11 @@ export async function restoreAll(dir, deps = {}) {
 	const d = defaults(deps);
 	const rec = readRecord(dir);
 	if (!rec) return { restored: 0 };
-	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.list()) ?? "");
 	let n = 0;
 	for (const { label, ran } of rec.off ?? []) {
-		if ((await d.run([LAUNCHCTL, "enable", `gui/${d.uid}/${label}`])).code === 0) n++;
-		if (ran) await d.run([LAUNCHCTL, "kickstart", `gui/${d.uid}/${label}`]);
+		if (ctlCode(d, "enable", label) === 0) n++;
+		if (ran) ctlCode(d, "kickstart", label);
 	}
 	for (const { label, pid } of rec.paused ?? []) if (pids.get(label) === pid && d.kill(pid, "SIGCONT")) n++;
 	for (const { label, pid } of rec.slowed ?? []) if (pids.get(label) === pid && (await d.run([TASKPOLICY, "-B", "-p", String(pid)])).code === 0) n++;
@@ -276,6 +282,8 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 	let coolSince = null;
 	let lastReapplyAt = -Infinity;
 	let running = null;
+	// Every signal and launchctl change runs under the engine lease: acts only while the setting names node; a restore only takes the lease (it undoes, so it runs whatever the setting says).
+	const lease = (engine, fn) => withEngineLease(dir, engine, fn);
 	const start = (what, job) => {
 		running = job()
 			.then((line) => line && log({ guard: "services", [what]: line }))
@@ -298,7 +306,7 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 			if (leftover) {
 				leftover = acted = false;
 				lastSwitchAt = t;
-				return start("restored", async () => ({ why: "engine start", ...(await restoreAll(dir, deps)) }));
+				return start("restored", async () => ({ why: "engine start", ...(await lease(null, () => restoreAll(dir, deps))) }));
 			}
 			const list = serviceList(s);
 			if (!acted && warm && s.on && t - lastSwitchAt >= m.minGapMs) {
@@ -306,18 +314,24 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 				lastSwitchAt = lastReapplyAt = t;
 				const why = pressed ? `memory ${reading.pressure}` : `CPU over ${m.actCpuPct} percent for ${m.actCpuMs / 1000} seconds`;
 				start("off", async () => {
-					const r = await switchOff(dir, list, { now, ...deps }, m.busyCpuPct);
+					const r = await lease("node", () => switchOff(dir, list, { now, ...deps }, m.busyCpuPct));
+					if (r.refused) {
+						acted = false;
+						return { why, refused: r.why };
+					}
 					return { why, off: r.off.map((x) => x.label), paused: r.paused.map((x) => x.label), slowed: r.slowed.map((x) => x.label), system: r.system, helper: r.helper };
 				});
 			} else if (acted && coolSince !== null && t - coolSince >= m.coolMs && t - lastSwitchAt >= m.minGapMs) {
 				acted = false;
 				lastSwitchAt = t;
-				start("restored", async () => ({ why: `cool for ${m.coolMs / 60_000} minutes`, ...(await restoreAll(dir, deps)) }));
+				start("restored", async () => ({ why: `cool for ${m.coolMs / 60_000} minutes`, ...(await lease(null, () => restoreAll(dir, deps))) }));
 			} else if (acted && t - lastReapplyAt >= m.reapplyEveryMs) {
 				lastReapplyAt = t;
 				start("reapplied", async () => {
 					// No record: `swarmjanitor services restore` restored all; the gap holds the next act.
-					if (!(await reapply(dir, list, deps, m.busyCpuPct))) {
+					const r = await lease("node", () => reapply(dir, list, deps, m.busyCpuPct));
+					if (r?.refused) return { refused: r.why };
+					if (!r) {
 						acted = false;
 						lastSwitchAt = now();
 					}
@@ -335,7 +349,7 @@ export function servicesGuard({ dir, now = Date.now, log = () => {}, settings = 
 			leftover = acted = false;
 			if (!readRecord(dir)) return;
 			try {
-				log({ guard: "services", restored: { why: "engine stop", ...(await restoreAll(dir, deps)) } });
+				log({ guard: "services", restored: { why: "engine stop", ...(await lease(null, () => restoreAll(dir, deps))) } });
 			} catch (e) {
 				log({ guard: "services", error: String(e?.message ?? e), class: errorClass("guard-services", e) });
 			}
