@@ -76,6 +76,8 @@ export const MARKS = {
 	fastDeadlineMs: 2 * 60_000,
 	slowDeadlineMs: 10 * 60_000,
 	clearDeadlineMs: 90 * 60_000,
+	// The most a walk waits for its look (the process list, the owner records): past it the walk ends with the rest "look".
+	lookMaxMs: 5 * 60_000,
 };
 
 const MB = 1048576;

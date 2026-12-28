@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { platform } from "./platform/index.mjs";
 import { workSaved } from "./judge.mjs";
 import { isAlive } from "./proc.mjs";
+import { writeText } from "./state-file.mjs";
 import { errorClass } from "./metrics.mjs";
 
 export const CANARY_EVERY_MS = 60 * 60_000;
@@ -132,7 +133,7 @@ export function createCanary({ dir, commit = null, now = Date.now, log = () => {
 			if (!lost.length) return;
 			onLost(lost);
 			const body = `Canary lost: ${lost.join(", ")}. Removals are stopped until you look and run swarmjanitor resume.`;
-			writeFileSync(haltFile(dir), `${new Date(now()).toISOString()}${commit ? ` on ${commit}` : ""} ${body}\n`);
+			writeText(haltFile(dir), `${new Date(now()).toISOString()}${commit ? ` on ${commit}` : ""} ${body}\n`);
 			await notify({ title: "Swarm Janitor", body });
 		},
 		stop: cleanup,
