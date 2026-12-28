@@ -256,12 +256,18 @@ pub fn is_scratch_group(name: &str) -> bool {
 
 /// Every session scratch folder under `root`: the folders and links inside each group folder.
 pub fn scratch_candidates(root: &str) -> Vec<String> {
-    let Ok(real) = fs::canonicalize(root) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
+    scratch_each(root, &mut |p| out.push(p));
+    out
+}
+
+/// As `scratch_candidates`, naming each folder to `f` as it is read, so none is held.
+pub fn scratch_each(root: &str, f: &mut dyn FnMut(String)) {
+    let Ok(real) = fs::canonicalize(root) else {
+        return;
+    };
     let Ok(top) = fs::read_dir(&real) else {
-        return out;
+        return;
     };
     for t in top.flatten() {
         let Some(name) = t.file_name().to_str().map(String::from) else {
@@ -275,11 +281,10 @@ pub fn scratch_candidates(root: &str) -> Vec<String> {
         };
         for e in inner.flatten() {
             if e.file_type().is_ok_and(|ft| ft.is_dir() || ft.is_symlink()) {
-                out.push(e.path().to_string_lossy().into_owned());
+                f(e.path().to_string_lossy().into_owned());
             }
         }
     }
-    out
 }
 
 /// The top-level names of a known repository's remote default branch, or `None` when it has none or cannot be read.
