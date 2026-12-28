@@ -150,6 +150,10 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 
 	const save = () => {
 		if (!files) return;
+		// An entry leaves once its window is over, not only when its own key is looked up again; a kept folder stays.
+		for (const [k, at] of respawning) if (!keptFolders.has(k) && now() - at >= marks.respawnHoldMs) respawning.delete(k);
+		for (const [k, at] of endedDay) if (now() - at >= marks.respawnHoldMs) endedDay.delete(k);
+		for (const [k, at] of denied) if (now() - at >= marks.deniedMs) denied.delete(k);
 		writeList(files.paused, paused);
 		writeList(files.respawning, [...respawning].map(([k, at]) => (keptFolders.has(k) ? [k, at, 1] : [k, at])));
 		writeList(files.denied, [...denied]);

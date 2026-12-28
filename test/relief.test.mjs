@@ -333,3 +333,19 @@ test("a resume that is still running is returned, never started again, so one pa
 	// Once done, a later resume runs again.
 	assert.notEqual(relief.resume(() => false), calls[0]);
 });
+
+test("expired-hold-list: a save drops entries older than their window and keeps a kept folder", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "expired-"));
+	const c = clock();
+	const old = c.now();
+	writeFileSync(join(dir, "denied.json"), JSON.stringify([["/t/old-denied", old], ["/t/new-denied", old + RELIEF.deniedMs]]));
+	writeFileSync(join(dir, "respawning.json"), JSON.stringify([["/t/old-back", old], ["/t/kept", old, 1]]));
+	writeFileSync(join(dir, "ended-day.json"), JSON.stringify([["/opt/old-cmd", old]]));
+	c.add(RELIEF.respawnHoldMs + 1);
+	const r = createRelief({ now: c.now, dir, act: async () => ({ ended: "stopped" }) });
+	await r.run([proc(1, "/opt/fresh", 50)], { pressed: () => true });
+	const read = (f) => JSON.parse(readFileSync(join(dir, f), "utf8")).map((e) => e[0]);
+	assert.deepEqual(read("denied.json"), ["/t/new-denied"]);
+	assert.deepEqual(read("respawning.json"), ["/t/kept"]);
+	assert.deepEqual(read("ended-day.json"), ["/opt/fresh"]);
+});
