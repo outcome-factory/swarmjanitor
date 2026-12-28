@@ -16,11 +16,12 @@
  * still holds that nothing kept yet, from the log. The folder holds paths and session names of this Mac only.
  */
 
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { listDir } from "./walk.mjs";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { UNKNOWN } from "./makers.mjs";
+import { writeAtomic } from "./state-file.mjs";
 import { appendResult, readResults } from "./results.mjs";
 
 const TOTALS_DIR = "totals";
@@ -149,9 +150,8 @@ function saveDay(dir, day, hours) {
 	}
 	try {
 		mkdirSync(totalsDir(dir), { recursive: true });
-		const tmp = `${dayFile(dir, day)}.${process.pid}.tmp`;
-		writeFileSync(tmp, gzipSync(JSON.stringify({ v: 1, d, h, b })));
-		renameSync(tmp, dayFile(dir, day));
+		const body = gzipSync(JSON.stringify({ v: 1, d, h, b }));
+		writeAtomic(dayFile(dir, day), (fd) => writeFileSync(fd, body));
 		return true;
 	} catch {
 		return false;
