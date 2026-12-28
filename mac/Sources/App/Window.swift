@@ -60,19 +60,63 @@ struct SpaceGraph: View {
         HStack(alignment: .bottom, spacing: 10) {
             ForEach(bars, id: \.period) { bar in
                 VStack(spacing: 3) {
-                    Capsule()
-                        .fill(bar.period == chosen ? Color.accentColor : Color.secondary.opacity(0.4))
-                        .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
-                        .opacity(bar.bytes == nil ? 0.25 : 1)
+                    ShortBar(chosen: bar.period == chosen, short: bar.history != nil, measured: bar.bytes != nil,
+                             height: top > 0 ? max(8, 44 * CGFloat((bar.bytes ?? 0) / top)) : 8)
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
-                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                    if let history = bar.history { Text(history).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.orange) }
+                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let history = bar.history { Text(history).font(.system(size: 11, weight: .semibold)).multilineTextAlignment(.center).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 }
                 .frame(width: barColumnWidth)
                 .accessibilityElement(children: .combine)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 80, alignment: .bottom)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .bottom)
+        .padding(.top, 10)
+        if bars.contains(where: { $0.history != nil }) {
+            HStack(spacing: 6) {
+                ShortBar(chosen: false, short: true, measured: true, height: 10)
+                Text("Hatched bar: less history than its period").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// One bar of the graph. A period that reaches back less than its length is outlined and hatched, so the shape and not the colour alone says it is not whole.
+struct ShortBar: View {
+    let chosen: Bool
+    let short: Bool
+    let measured: Bool
+    let height: CGFloat
+
+    var body: some View {
+        let tint: Color = chosen ? .accentColor : .secondary
+        ZStack {
+            if short {
+                Capsule().strokeBorder(tint, lineWidth: 1.5)
+                Capsule().inset(by: 2).fill(tint.opacity(0.35)).mask(Hatch())
+            } else {
+                Capsule().fill(chosen ? Color.accentColor : Color.secondary.opacity(0.4))
+            }
+        }
+        .frame(width: 22, height: height)
+        .opacity(measured ? 1 : 0.25)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Diagonal stripes, a mask for the hatched bar.
+struct Hatch: View {
+    var body: some View {
+        Canvas { ctx, size in
+            var path = Path()
+            var x: CGFloat = -size.height
+            while x < size.width {
+                path.move(to: CGPoint(x: x, y: size.height))
+                path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                x += 5
+            }
+            ctx.stroke(path, with: .color(.black), lineWidth: 2)
+        }
     }
 }
 
