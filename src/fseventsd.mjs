@@ -7,6 +7,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { rotateLog } from "./history.mjs";
 import { judgeService } from "./judge.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
@@ -55,6 +56,7 @@ export function createFseventsd(cfg, { sys, log, readMb, judge = judgeService, r
 			onExit: () => {
 				const kept = text(rawLog).split("\n").filter((l) => CLIENT_LINE.test(l));
 				rmSync(rawLog, { force: true });
+				rotateLog(savedPath);
 				appendFileSync(savedPath, `--- ${new Date(now()).toISOString()} fseventsd ${before} MB\n${kept.map((l) => `${l}\n`).join("")}`);
 				log({ action: "fseventsd-log", result: "saved", mb: before, lines: kept.length, file: savedPath });
 				then();
