@@ -5,7 +5,8 @@
  * connect to it. Only the root of each tree is a candidate: a server under a live runner is kept by its runner.
  */
 
-import { isScriptHost, programOf, roots } from "../shapes.mjs";
+import { platform } from "../platform/index.mjs";
+import { isScriptHost, programOf, withoutLiveSession } from "../shapes.mjs";
 import { ruleFacts } from "../facts.mjs";
 
 // A runner that fetches a package and runs it, and the caches those runners run packages from.
@@ -23,8 +24,8 @@ export function toolServerShaped(command) {
 
 export default {
 	...ruleFacts("unconnected-tool-server"),
-	find({ processes }) {
-		return roots(processes.filter((p) => toolServerShaped(p.command)));
+	find({ processes, scratchRoot = platform?.scratchRoot?.() }) {
+		return withoutLiveSession(processes.filter((p) => toolServerShaped(p.command)), processes, scratchRoot);
 	},
 	idle({ started, now }, { graceMinutes }) {
 		return now - started >= graceMinutes * 60_000 ? null : `started less than ${graceMinutes} minutes ago`;
