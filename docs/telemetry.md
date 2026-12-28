@@ -24,6 +24,8 @@ else a standard error name (`TypeError`), else `Error`; the error-ticket watch a
 
 `results.jsonl` in the settings folder holds the engine's own checks, one JSON line for each reading, append only, kept 60 days. It holds counts and rule names, never a path. The check `removals` asks, ten minutes after each removal or stop, whether the item was used again. Each hour adds `{"at","check":"removals","engine":"node","n","stops"}`: `n` the removals and stops checked, `stops` how many were programs. Each item that came back, and each lost planted item, adds `{"at","check":"removals","engine":"node","fault":true,"rule","item"}`. A folder that is there again and newer than its removal is a fault. A program that runs again is a fault when its parent is a live process other than launchd; a start with launchd as its parent is a scheduled job and no fault.
 
+The check `finds-finished` runs on demand with `node ops/finds-finished.mjs` (on a Mac, at least 100 finished things): it plants finished things of each kind from `test/_lib/planted/`, beside items that must be kept, runs the engine's own pass and adds `{"at","check":"finds-finished","engine":"node","cleared","missed"}`. A planted item that must be kept and was lost adds `"fault":true`. The command exits 1 on a lost item or when misses are above 5 percent; the misses by kind go to the screen, not to the file.
+
 Each pass of the Node engine adds one line `{"at","check":"full-pass","engine":"node","mb","afterUpdate","whole","rest"}` when it ends: `mb` the highest memory read during the pass, `afterUpdate` true for the first pass of a new engine commit, `whole` true when the pass ran whole, `rest` why it was cut short (`memory hot`, `look`, `hung`, `paused`) and null when whole. Count only lines with `whole` true.
 
 The check `update` adds one line after each update that builds the Rust engine: `{"at","check":"update","engine":"rust","commit","asked":false}`. The update reads the cached walk roots again with the new binary in place. When a root that was readable is refused (a permission question on the new ad-hoc signed binary shows as a refused read), the line has `"asked":true,"fault":true` and the update reports a problem. The line holds a commit and a flag, never a path.
@@ -90,6 +92,20 @@ Once a hour, and at a stop. Every value is a count or a time in whole numbers.
 | `rss_mb_peak` | the engine's highest memory, in MB |
 | `acts_known` | acts done whose item has a known app (a yes or no only: never the app, its company, source, session or path) |
 | `acts_unknown` | acts done whose item has no known app |
+
+#### `usage_daily`
+
+Once a day. Every value is a count, a yes or no, or a version.
+
+| Property | Value |
+|---|---|
+| `version` | the swarmjanitor version |
+| `new_install` | whether this install made its id within the day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
+| `days` | the days the counts cover |
+| `runs` | fast and slow loop runs |
+| `hot_spells_ended` | times the verdict went from hot to cool |
+| `agents_run` | acts done on items an agent left (a count only: never the app, source, session or path) |
+| `fleet_size_max` | the most processes the engine read in one fast run |
 
 #### `$exception`
 
