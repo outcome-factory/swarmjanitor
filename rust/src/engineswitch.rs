@@ -166,13 +166,9 @@ pub fn set_engine(dir: &Path, to: Engine, wait: Duration) -> Result<bool, String
             Some(slot) => slot.1 = value,
             None => members.push(("engine".to_string(), value)),
         }
-        let tmp = dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
-        std::fs::write(&tmp, format!("{}\n", Json::Obj(members).render()))
-            .and_then(|()| std::fs::rename(&tmp, &file))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                e.to_string()
-            })?;
+        let text = format!("{}\n", Json::Obj(members).render());
+        crate::replace::replace(&file, |w| std::io::Write::write_all(w, text.as_bytes()))
+            .map_err(|e| e.to_string())?;
         Ok(before != to)
     })
     .map_err(|r| r.why())?

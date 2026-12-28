@@ -67,6 +67,15 @@ public enum ItemGroups {
         return out
     }
 
+    /// The most rows the small window shows for one group; the dashboard shows them all.
+    public static let windowRows = 5
+
+    /// The rows the small window shows for a group, and how many items it leaves for the dashboard.
+    public static func windowLines(_ group: Group, cap: Int = windowRows) -> (rows: [String], more: Int) {
+        if group.items.isEmpty { return (group.read ? ["Nothing here"] : [], 0) }
+        return (group.items.prefix(cap).map(line), max(group.total, group.items.count) - min(cap, group.items.count))
+    }
+
     public static let madeUp: [String: Data] = [
         "clearable": Data(#"{"apiVersion":"1.2.0","changed":true,"at":"2026-12-24T10:00:00.000Z","cursor":"1-1","group":"clearable","omitted":0,"walkedAt":null,"items":[{"path":"/tmp/example-build-1","agent":"desktop","session":"s-1","kind":"session-scratch","reason":"the judge lets it go now"}],"next":null,"total":1}"#.utf8),
         "backstop": Data(#"{"apiVersion":"1.2.0","changed":true,"at":"2026-12-24T10:00:00.000Z","cursor":"1-2","group":"backstop","omitted":0,"walkedAt":null,"items":[{"path":"/tmp/example-build-2","agent":null,"session":null,"kind":"build-cache","reason":"it is cleared when the disk runs low"}],"next":null,"total":3}"#.utf8),

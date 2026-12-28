@@ -17,6 +17,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "preview": "node scripts/preview.mjs",
     "test": "node --test --test-timeout=170000 --test-force-exit \"test/*.test.mjs\""
   }
 }

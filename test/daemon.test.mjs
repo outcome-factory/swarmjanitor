@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,7 +15,7 @@ import { JUDGE_KINDS } from "../src/judge.mjs";
 import { RULES_DIR, loadRules, rulesFile } from "../src/rules.mjs";
 import { statusFile } from "../src/status.mjs";
 import { historyFile, readHistory } from "../src/history.mjs";
-import { OVER_CODE, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
+import { OVER_CODE, backstopRoots, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 import { get } from "./_lib/openapi.mjs";
 
@@ -32,6 +32,35 @@ test("lock: one holder; a live holder refuses a second, a dead one's lock is tak
 	assert.equal(takeLock(dir, 200, isAlive), true);
 	assert.equal(holdsLock(dir, 100), false);
 	assert.equal(holdsLock(dir, 200), true);
+});
+
+test("lock: a pid reused by another process, or one that answers EPERM, does not hold the lock", () => {
+	const dir = mkdtempSync(join(tmpdir(), "lock-"));
+	const live = () => true;
+	assert.equal(takeLock(dir, 100, live), true);
+	const wrote = statSync(join(dir, "engine.pid")).mtimeMs;
+	assert.equal(takeLock(dir, 200, live, { start: () => wrote - 60000, own: () => true }), false, "same process keeps it");
+	assert.equal(takeLock(dir, 200, live, { start: () => wrote + 3600000, own: () => true }), true, "started after the lock: reused");
+	assert.equal(holdsLock(dir, 200), true);
+	assert.equal(takeLock(dir, 300, live, { start: () => null, own: () => false }), true, "EPERM: not ours");
+	assert.equal(holdsLock(dir, 300), true);
+});
+
+test("backstopRoots: a symlinked temp root is listed once, by its real path", async () => {
+	const real = mkdtempSync(join(tmpdir(), "real-"));
+	const link = join(mkdtempSync(join(tmpdir(), "links-")), "t");
+	symlinkSync(real, link);
+	const was = process.env.TMPDIR;
+	process.env.TMPDIR = link;
+	try {
+		const roots = await backstopRoots(mkdtempSync(join(tmpdir(), "home-")));
+		assert.ok(roots.includes(realpathSync(real)));
+		assert.ok(!roots.includes(link));
+		assert.equal(new Set(roots).size, roots.length);
+	} finally {
+		if (was === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = was;
+	}
 });
 
 test("session-end: a notice becomes an ended session only once its process has exited", () => {
@@ -1019,4 +1048,34 @@ test("full-pass-line: a full pass adds one results line with its highest memory,
 	assert.ok(Number.isFinite(first.cpuMs) && first.cpuMs >= 0, JSON.stringify(first));
 	assert.equal(first.afterUpdate, true);
 	assert.ok(!Number.isNaN(Date.parse(first.at)));
+});
+
+test("full-pass-ends: a pass whose look never returns ends by its look limit, is not called hung, and writes one line that says it was not whole", async () => {
+	const scene = boardScene();
+	const never = () => new Promise(() => {});
+	const marks = { ...TEST_MARKS, passEndMs: 300, passMs: 200, lookMaxMs: 500 };
+	const lines = await runScene(scene, (l) => l.some((o) => o.loop === "clear" && o.ms !== undefined), { look: never, marks, actDeps: { kill: () => {} } });
+	assert.equal(lines.filter((l) => l.pass === "hung").length, 0, "the watch never had to end it");
+	const [, clear] = passAndClear(lines);
+	assert.equal(clear.rest, "look", JSON.stringify(clear));
+	const results = readFileSync(join(scene.dir, "results.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.check === "full-pass");
+	assert.equal(results.length, 1, JSON.stringify(results));
+	assert.deepEqual([results[0].whole, results[0].rest, results[0].engine], [false, "look", "node"]);
+	assert.ok(Number.isFinite(results[0].mb) && results[0].mb > 0);
+});
+
+test("full-pass-ends: a pass cut short by hot memory writes a line with whole false and the rest memory hot", async () => {
+	const scene = boardScene();
+	const text = readFileSync(scene.probe, "utf8");
+	writeFileSync(scene.probe, text.replace("say({ pressure: 1 });", "say({ pressure: 2 });\nsetTimeout(() => say({ pressure: 1 }), 3000);"));
+	const read = () => {
+		try {
+			return readFileSync(join(scene.dir, "results.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.check === "full-pass");
+		} catch {
+			return [];
+		}
+	};
+	await runScene(scene, () => read().length >= 1, { marks: TEST_MARKS, actDeps: { kill: () => {} } });
+	const [first] = read();
+	assert.deepEqual([first.whole, first.rest], [false, "memory hot"], JSON.stringify(first));
 });

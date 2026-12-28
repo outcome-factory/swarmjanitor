@@ -60,6 +60,7 @@ pub mod protected;
 pub mod readings;
 pub mod registry;
 pub mod relief;
+pub mod replace;
 pub mod repofolders;
 pub mod report;
 pub mod rulejudge;
