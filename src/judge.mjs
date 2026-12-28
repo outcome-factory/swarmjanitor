@@ -1099,6 +1099,9 @@ const PRESSURE = { folder: ["lowSpace", "space is not low"], process: ["memHot",
 
 /** True when `entry` of the protected list covers the item: a path holds it or sits in it, a name is in its command. */
 function protects(entry, it, folder) {
+	// A live entry (src/facts.json, userProtected) is an object: the process itself matches it as the protected list does.
+	// What is only under one is the tree rule's (untouchable), so the process list is not walked here.
+	if (entry && typeof entry === "object") return !folder && protectedBy(it, [], [entry]) !== null;
 	if (typeof entry !== "string" || !entry) return false;
 	if (folder) return entry.startsWith("/") && (within(it.path, entry) || within(entry, it.path));
 	return typeof it.command === "string" && it.command.includes(entry);
@@ -1166,7 +1169,7 @@ function questions(kind, { rule, marks }) {
 			const list = it.look.protected ?? ruleView()?.protected ?? DEFAULT_PROTECTED;
 			if (!Array.isArray(list)) return "the protected list cannot be read";
 			const hit = list.find((e) => protects(e, it, folder));
-			return hit ? `it is protected (${hit})` : null;
+			return hit ? `it is protected (${hit.name ?? hit})` : null;
 		}),
 		ask(6, "safe to touch", (it) => {
 			const uid = it.uid ?? platform.userId();
