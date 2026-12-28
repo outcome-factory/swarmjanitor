@@ -26,6 +26,8 @@ else a standard error name (`TypeError`), else `Error`; the error-ticket watch a
 
 The check `finds-finished` runs on demand with `node ops/finds-finished.mjs` (on a Mac, at least 100 finished things): it plants finished things of each kind from `test/_lib/planted/`, beside items that must be kept, runs the engine's own pass and adds `{"at","check":"finds-finished","engine":"node","cleared","missed"}`. A planted item that must be kept and was lost adds `"fault":true`. The command exits 1 on a lost item or when misses are above 5 percent; the misses by kind go to the screen, not to the file.
 
+The check `score` runs on demand with `node ops/score-check.mjs` and adds one line for each of the 11 scorecard numbers: `{"at","check":"score","case","ok"}`. `ok` is true when the app and the script give the same number; an empty number is false. See docs/api/scorecard.md.
+
 Each pass of the Node engine adds one line `{"at","check":"full-pass","engine":"node","mb","afterUpdate","whole","rest"}` when it ends: `mb` the highest memory read during the pass, `afterUpdate` true for the first pass of a new engine commit, `whole` true when the pass ran whole, `rest` why it was cut short (`memory hot`, `look`, `hung`, `paused`) and null when whole. Count only lines with `whole` true.
 
 The check `update` adds one line after each update that builds the Rust engine: `{"at","check":"update","engine":"rust","commit","asked":false}`. The update reads the cached walk roots again with the new binary in place. When a root that was readable is refused (a permission question on the new ad-hoc signed binary shows as a refused read), the line has `"asked":true,"fault":true` and the update reports a problem. The line holds a commit and a flag, never a path.

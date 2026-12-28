@@ -28,15 +28,34 @@ export const apiSocket = (dir) => join(dir, "api.sock");
 const MINUTE_MS = 60_000;
 // The scorecard's windows, each ending now.
 const WINDOWS = [["6h", 6 * HOUR_MS], ["1d", 24 * HOUR_MS], ["1w", 7 * 24 * HOUR_MS], ["1mo", 30 * 24 * HOUR_MS]];
-// What the engine does not record yet: each is null, never zero, until a line for it exists in the log.
-const NOT_MEASURED = { right: null, wrong: null, missed: null, unclassifiedGb: null };
-const MEASURED = ["diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
+// A number that was not measured is null, never zero: it stays null until the log or the last walk holds what it needs.
+const MEASURED = ["right", "wrong", "missed", "unclassifiedGb", "diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
 const WHY = {
 	clearable: "the judge lets it go now",
 	backstop: "no owner is known and it changed lately: it goes once unchanged since the last restart or for the idle days",
 	never: "protected, or not safe to touch: no rule clears it",
 	kept: "kept for now: its owner is alive or unread, it is in use, it holds unsaved work, or its rule is off",
 };
+
+/**
+ * The two numbers of a walk: `missed` (things the judge lets go now that are still there) and `unclassifiedGb` (the
+ * measured size of what it left alone, in gigabytes, each folder counted once). A size none was measured for is null.
+ */
+function walkNumbers(status) {
+	const rows = status?.rows ?? [];
+	const LEFT = STATES.filter((s) => s !== "clearable");
+	let missed = 0;
+	let bytes = 0;
+	let sized = 0;
+	for (const row of rows) {
+		missed += row.counts?.clearable ?? 0;
+		for (const st of LEFT) {
+			bytes += num(row.bytes?.[st]) ?? 0;
+			sized += num(row.sized?.[st]) ?? 0;
+		}
+	}
+	return { missed, unclassifiedGb: sized ? Math.round((bytes / 1e9) * 100) / 100 : null };
+}
 
 /** The plain kind of each rule that clears folders, for a dashboard that shows what a run would do. A rule not listed is "other". */
 const PLAIN_KINDS = {
@@ -313,6 +332,9 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			const to = Math.floor(now() / MINUTE_MS) * MINUTE_MS;
 			const lines = engineLog();
 			const kept = keptHours(to);
+			// missed and unclassifiedGb come from the last walk (status.json), and only when that walk falls inside the window.
+			const status = readJson(statusFile(dir));
+			const walkedAt = Date.parse(status?.at);
 			const windows = WINDOWS.map(([window, ms]) => {
 				const range = { from: to - ms, to };
 				const c = coverage(lines, kept, range.from, to);
@@ -320,8 +342,8 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 				// The acts of the log's own hours; the hours before them are the kept history's.
 				const own = c.logFrom > range.from ? afterNumbers(lines, { from: c.logFrom, to }) : n;
 				const hot = n.covered ? [...spellPoints(lines, "memory", range), ...spellPoints(lines, "cpu", range)].sort((a, b) => a.at - b.at).map(({ at, ...p }) => p) : null;
-				const numbers = { ...NOT_MEASURED, ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
-				if (n.covered) Object.assign(numbers, { ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, hotTimes: n.memory.count + n.cpu.count });
+				const numbers = { ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
+				if (n.covered) Object.assign(numbers, { right: n.right, wrong: n.wrong, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, hotTimes: n.memory.count + n.cpu.count });
 				// Space, memory and steps: the log's hours plus the history's. Its CPU and ended processes come from the log alone.
 				if (own.covered || c.hist.any) {
 					const log = own.covered ? own : null;
@@ -333,6 +355,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 						stepIns: (log ? log.ended + log.paused + log.removed.total : 0) + c.hist.count,
 					});
 				}
+				if (n.covered && walkedAt >= range.from && walkedAt <= to) Object.assign(numbers, walkNumbers(status));
 				return { window, from: new Date(range.from).toISOString(), to: new Date(to).toISOString(), coveredFrom: c.coveredFrom, coveredHours: c.coveredHours, numbers, hot };
 			});
 			return { data: { windows } };
