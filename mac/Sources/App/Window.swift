@@ -61,23 +61,17 @@ struct SpaceGraph: View {
             ForEach(bars, id: \.period) { bar in
                 VStack(spacing: 3) {
                     ShortBar(chosen: bar.period == chosen, short: bar.history != nil, measured: bar.bytes != nil,
-                             height: top > 0 ? max(8, 44 * CGFloat((bar.bytes ?? 0) / top)) : 8)
+                             height: top > 0 ? max(22, 56 * CGFloat((bar.bytes ?? 0) / top)) : 8)
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                     Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let history = bar.history { Text(history).font(.system(size: 11, weight: .semibold)).multilineTextAlignment(.center).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                    if let history = bar.history { Text(history).font(.system(size: 11, weight: .semibold)).multilineTextAlignment(.center).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true) }
                 }
                 .frame(width: barColumnWidth)
                 .accessibilityElement(children: .combine)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .bottom)
+        .frame(maxWidth: .infinity, minHeight: 124, alignment: .bottom)
         .padding(.top, 10)
-        if bars.contains(where: { $0.history != nil }) {
-            HStack(spacing: 6) {
-                ShortBar(chosen: false, short: true, measured: true, height: 10)
-                Text("Hatched bar: less history than its period").font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-        }
     }
 }
 
@@ -92,8 +86,8 @@ struct ShortBar: View {
         let tint: Color = chosen ? .accentColor : .secondary
         ZStack {
             if short {
-                Capsule().strokeBorder(tint, lineWidth: 1.5)
-                Capsule().inset(by: 2).fill(tint.opacity(0.35)).mask(Hatch())
+                Hatch().foregroundStyle(tint.opacity(0.55)).clipShape(Capsule())
+                Capsule().strokeBorder(tint, lineWidth: 1)
             } else {
                 Capsule().fill(chosen ? Color.accentColor : Color.secondary.opacity(0.4))
             }
@@ -115,7 +109,7 @@ struct Hatch: View {
                 path.addLine(to: CGPoint(x: x + size.height, y: 0))
                 x += 5
             }
-            ctx.stroke(path, with: .color(.black), lineWidth: 2)
+            ctx.stroke(path, with: .foreground, lineWidth: 2)
         }
     }
 }
@@ -148,7 +142,7 @@ struct DashboardView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 SpaceGraph(bars: Dashboard.graph(snapshot), chosen: model.period)
-                if let note = Dashboard.periodNote(snapshot, model.period) { Text(note).font(.subheadline).foregroundStyle(.orange) }
+                Text(Dashboard.periodNote(snapshot, model.period) ?? " ").font(.subheadline).foregroundStyle(.primary).accessibilityHidden(Dashboard.periodNote(snapshot, model.period) == nil)
                 ForEach(Dashboard.saved(snapshot, model.period), id: \.label) { RowView(row: $0) }
             }
             Divider()
