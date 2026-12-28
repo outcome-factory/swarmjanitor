@@ -53,5 +53,5 @@ test("state-file: renameSync appears only in the state-file module and the log r
 	const hits = readdirSync(src, { recursive: true })
 		.filter((f) => f.endsWith(".mjs") && /\brenameSync\(/.test(readFileSync(join(src, f), "utf8")))
 		.sort();
-	assert.deepEqual(hits, ["choices.mjs", "history.mjs", "state-file.mjs"]);
+	assert.deepEqual(hits, ["jsonl-log.mjs", "state-file.mjs"]);
 });
