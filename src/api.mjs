@@ -19,6 +19,7 @@ import { readHistory } from "./history.mjs";
 import { HOUR_MS } from "./hourly.mjs";
 import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
+import { clearedLines } from "./totals.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
 const API_VERSION = "1.4.0";
@@ -286,9 +287,10 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			return { data: { windows } };
 		},
 		cleared(q) {
-			// The line-by-line history is OSS-5020's: until it is kept the list is empty, which the dashboard shows as nothing yet.
+			// From the kept hourly totals (src/totals.mjs), never the engine log.
 			const period = oneOf(q, "period", ["today", "7d", "30d", "all"], "7d");
-			return { page: [], data: { period, disk: [] } };
+			const { items, disk } = clearedLines(dir, { period, now: now() });
+			return { page: items, data: { period, disk } };
 		},
 		totals() {
 			const saved = readJson(reportFile(dir));
