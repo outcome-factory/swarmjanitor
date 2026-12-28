@@ -259,7 +259,7 @@ test("daily: usage_daily carries each listed number once a day, and nothing else
 	assert.equal(daily.length, 1);
 	assertAllowed(daily[0]);
 	assert.deepEqual(Object.keys(daily[0].properties).sort(), [...Object.keys(EVENTS.usage_daily), ...Object.keys(COMMON)].sort(), "a number is missing or unlisted");
-	assert.deepEqual({ ...daily[0].properties }, { ...COMMON, version: "0.0.0", new_install: true, days: 1, runs: 3, hot_spells_ended: 1, agents_run: 1, fleet_size_max: 120 });
+	assert.deepEqual({ ...daily[0].properties }, { ...COMMON, version: "0.0.0", new_install: true, diag_schema: 1, days: 1, runs: 3, hot_spells_ended: 1, agents_run: 1, fleet_size_max: 120 });
 	assert.deepEqual(clean("usage_daily", { runs: 1, path: PRIVATE, new_install: "yes" }), { runs: 1 });
 });
 
@@ -272,4 +272,35 @@ test("daily: off sends no usage_daily", async () => {
 	m.tick();
 	await m.flush();
 	assert.equal(called, 0);
+});
+
+test("fault: a fault event holds only its listed fields, a class and its place, and never a message, path or name", async () => {
+	const { m, posts, advance, events } = rig();
+	const hostile = { path: PRIVATE, message: `cannot read ${PRIVATE}`, name: "jane", stack: PRIVATE, command: PRIVATE };
+	m.see({ error: `cannot read ${PRIVATE}`, class: "slow-loop:EACCES", ...hostile });
+	m.see({ error: PRIVATE, class: `slow-loop:${PRIVATE}`, ...hostile });
+	m.see({ error: PRIVATE, class: PRIVATE });
+	m.see({ error: PRIVATE });
+	advance(60_000);
+	m.tick();
+	await m.sent();
+	const faults = events().filter((e) => e.event === "$exception");
+	assert.equal(faults.length, 1, "only the line with a well-formed class is a fault event");
+	const f = faults[0].properties;
+	assert.deepEqual(Object.keys(f).sort(), [...Object.keys(EVENTS.$exception), ...Object.keys(COMMON)].sort(), "a field outside the list");
+	assert.equal(f.error_class, "slow-loop:EACCES");
+	assert.equal(f.place, "slow-loop");
+	assert.match(f.error_class, /^[a-z-]+:[A-Za-z0-9_]+$/);
+	for (const word of ["alice", "secret-repo", "jane", "cannot read", "/Users"]) assert.ok(!JSON.stringify(posts).includes(word), `${word} left the machine`);
+	// clean refuses a field outside the list and any message, path or name in a listed one.
+	assert.deepEqual(clean("$exception", { version: "1.0.0", error_class: "probe:Exited", place: "probe", message: PRIVATE, path: PRIVATE }), { version: "1.0.0", error_class: "probe:Exited", place: "probe" });
+	assert.deepEqual(clean("$exception", { error_class: `probe:${PRIVATE}`, place: PRIVATE }), {});
+});
+
+test("docs: the telemetry page lists the fault event and diag_schema", () => {
+	assert.ok(DOC.includes("#### `$exception`"), "the fault event is not listed");
+	const daily = DOC.slice(DOC.indexOf("#### `usage_daily`"), DOC.indexOf("#### `$exception`"));
+	assert.match(daily, /^\| `diag_schema` \| `1`/m);
+	assert.equal(EVENTS.usage_daily.diag_schema(1), true);
+	assert.equal(EVENTS.usage_daily.diag_schema(2), false);
 });
