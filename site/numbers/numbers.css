@@ -53,7 +53,6 @@ html[data-state="empty"] .na-gauge i, html[data-state="empty"] .na-gauge em, htm
   .na-facts .na-reach { margin-left: 0; }
 }
 
-/* a number that is not read yet: one muted line, smaller than a number */
-.na .nd { font: 600 15px var(--mono); letter-spacing: 0; color: var(--mute); }
-.na .trig > b.nd { display: block; font-size: 17px; line-height: 1.2; padding: 12px 0; }
-.na-lead .ok.nd { display: none; }
+/* a number that is not read: hidden with its label; a card keeps its label */
+#numbers [hidden], .na .trig > b.nd { display: none; }
+.na .trig > b.nd + span { font-size: 22px; font-weight: 700; color: var(--ink); }

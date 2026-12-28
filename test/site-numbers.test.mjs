@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { short, readNumbers, NOT_ENOUGH } from "../site/numbers.mjs";
 
 test("short numbers use k and m", () => {
@@ -45,4 +46,42 @@ test("a file in the documented shape fills each number it holds", () => {
 		impact: { agents_run: 6400, hot_spells_ended: 915 },
 	});
 	assert.deepEqual(n, { gb: NOT_ENOUGH, agents: "6.4k", spells: "915", fleet: NOT_ENOUGH, installs: "96", active: "70", users: "140", runs: "182k" });
+});
+
+// Runs the block's page script on stand-ins built from the block's own markup, and gives what a reader sees.
+let runs = 0;
+async function page(file) {
+	const html = readFileSync(new URL("../site/index.html", import.meta.url), "utf8").split("<!-- numbers -->")[1].split("<!-- /numbers -->")[0];
+	const el = (tag = "") => {
+		const classes = new Set((/class="([^"]*)"/.exec(tag)?.[1] ?? "").split(" "));
+		return { hidden: / hidden\b/.test(tag), textContent: "", style: {}, dataset: {}, appendChild() {}, classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c), toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } };
+	};
+	const lines = [...html.matchAll(/<li[^>]*>(?=[^<]*<b data-n="(\w+)")/g)].map((m) => [m[1], el(m[0])]);
+	const line = Object.fromEntries(lines);
+	const cells = [...html.matchAll(/<(?:b|span)[^>]*data-n="(\w+)"[^>]*>/g)].map((m) => ({ ...el(m[0]), dataset: { n: m[1], unit: /data-unit="([^"]*)"/.exec(m[0])?.[1] }, closest: () => line[m[1]] ?? null }));
+	const parts = { ".na": el(), ".na-facts": el(/<ul class="facts na-facts"[^>]*>/.exec(html)[0]), ".na-all": el(/<span class="na-all"[^>]*>/.exec(html)?.[0]) };
+	const sec = { querySelectorAll: () => cells, querySelector: (q) => parts[q] };
+	const root = { dataset: {} };
+	const ids = { numbers: sec, naBar: el(), naPose: el() };
+	Object.assign(globalThis, { window: {}, matchMedia: () => ({ matches: true }), document: { documentElement: root, getElementById: (id) => ids[id], createElement: () => el() }, fetch: async () => ({ ok: !!file, json: async () => file }) });
+	await import(`../site/numbers/numbers.js?run=${++runs}`);
+	await new Promise((r) => setImmediate(r));
+	const listed = parts[".na-facts"].hidden ? [] : lines.filter(([, li]) => !li.hidden);
+	const cards = cells.filter((c) => !line[c.dataset.n] && !c.classList.contains("nd"));
+	const words = Object.fromEntries([...cards, ...cells.filter((c) => listed.some(([k]) => k === c.dataset.n))].map((c) => [c.dataset.n, c.textContent]));
+	const boxSays = root.dataset.state === "empty" ? html.split(NOT_ENOUGH).length - 1 : 0;
+	return { words, state: root.dataset.state, said: boxSays + cells.filter((c) => c.textContent === NOT_ENOUGH).length, extra: !parts[".na-all"].hidden, rightmost: listed.find(([, li]) => li.classList.contains("na-reach"))?.[0] };
+}
+
+test("page with no data: the words show once, in the headline box; no number, no extra line", async () => {
+	for (const file of [null, { status: "no data yet" }]) {
+		assert.deepEqual(await page(file), { words: {}, state: "empty", said: 1, extra: false, rightmost: undefined });
+	}
+});
+
+test("page with part data: each number present shows, a missing one is hidden with its label", async () => {
+	const some = await page({ status: "ok", active_installs: 70, usage: { runs: 1200 }, impact: { gb_saved: 7350, hot_spells_ended: 915 } });
+	assert.deepEqual(some, { words: { gb: "7.4k GB", spells: "915", runs: "1.2k", active: "70" }, state: "ready", said: 0, extra: false, rightmost: "active" });
+	const noHeadline = await page({ status: "ok", impact: { agents_run: 6400 } });
+	assert.deepEqual(noHeadline, { words: { agents: "6.4k" }, state: "empty", said: 1, extra: false, rightmost: undefined });
 });

@@ -1,4 +1,5 @@
-// Reads the totals file and makes the words the page shows. A number that is not read is "not enough data yet", never 0.
+// Reads the totals file and makes the words the page shows. A number that is not read is "not enough data yet", never 0;
+// the page does not print those words for it (site/numbers/numbers.js).
 export const NOT_ENOUGH = "not enough data yet";
 // The Footfall repository by its number, so no owner name is written here. The file is public; the site holds no key.
 export const FILE_URL = "https://api.github.com/repositories/1486719858/contents/products/swarmjanitor.json?ref=footfall";
