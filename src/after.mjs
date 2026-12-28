@@ -68,6 +68,22 @@ function cameBack(lines) {
 }
 
 /**
+ * The act lines of `inside` (lines of the log in a window) that won something: done, not a thing that came back within
+ * a day, and not an ended process that respawned within BACK_MS (it freed nothing). `lines` is the whole log.
+ */
+export function wonLines(lines, inside) {
+	const back = cameBack(lines);
+	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
+	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
+	const respawned = (l) => {
+		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
+		const t = timeOf(l);
+		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
+	};
+	return inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l)));
+}
+
+/**
  * The after numbers for the window [from, to) in ms. Every number is null when the log does not reach into the
  * window; the lowest free disk is null also when no disk line is in it (an engine from before disk lines).
  * `partial` is the log's first time when it starts after the window does.
@@ -93,16 +109,8 @@ export function afterNumbers(lines, { from, to }) {
 	});
 
 	const free = inside.map((l) => l.disk?.lowestBytes).filter(Number.isFinite);
-	const back = cameBack(lines);
 	const acts = inside.map((l) => l.act).filter((a) => a?.done);
-	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
-	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
-	const respawned = (l) => {
-		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
-		const t = timeOf(l);
-		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
-	};
-	const won = inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l))).map((l) => l.act);
+	const won = wonLines(lines, inside).map((l) => l.act);
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
