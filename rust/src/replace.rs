@@ -45,7 +45,7 @@ fn replace_with_mode<T>(
         let mut out = BufWriter::new(f);
         let kept = write(&mut out)?;
         out.flush()?;
-        fs::rename(&tmp, path)?;
+        move_over(&tmp, path)?;
         Ok(kept)
     });
     if done.is_err() {
@@ -57,7 +57,12 @@ fn replace_with_mode<T>(
 /// Moves the log `path` to `old`, replacing any file there, so the next append starts a new log. A failed move leaves
 /// the log where it was.
 pub fn roll(path: &Path, old: &Path) {
-    let _ = fs::rename(path, old);
+    let _ = move_over(path, old);
+}
+
+/// The one rename of the engine: `from` takes the place of `to`.
+fn move_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
 }
 
 #[cfg(test)]
