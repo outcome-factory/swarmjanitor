@@ -44,6 +44,64 @@ fn fill(s: &str, root: &str) -> String {
     s.replace("$ROOT", root)
 }
 
+/// A clone of another planted repository, as git makes it.
+fn plant_clone_of(root: &Path, e: &Json, of: &str) {
+    let path = root.join(e.get("path").and_then(Json::as_str).unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let ok = Command::new("git")
+        .args(["clone", "-q"])
+        .arg(root.join(of))
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    if let Some(extra) = e.get("extraRemote").and_then(Json::as_str) {
+        git(
+            &path,
+            &[
+                "remote",
+                "add",
+                "lasting",
+                root.join(extra).to_str().unwrap(),
+            ],
+        );
+    }
+    if e.get("extraCommit").and_then(Json::as_bool) == Some(true) {
+        fs::write(path.join("more.txt"), "more\n").unwrap();
+        git(&path, &["add", "more.txt"]);
+        git(&path, &["commit", "-q", "-m", "more"]);
+    }
+}
+
+/// What the source of a clone does once its clones exist.
+fn after_clones(root: &Path, tree: &[Json]) {
+    for e in tree {
+        let at = root.join(e.get("path").and_then(Json::as_str).unwrap());
+        let after = e.get("afterClones").and_then(Json::as_str);
+        if matches!(after, Some("dropBranch" | "dropBranchKeepTag")) {
+            if after == Some("dropBranchKeepTag") {
+                git(&at, &["tag", "v1"]);
+            }
+            git(&at, &["checkout", "-q", "--detach"]);
+            git(&at, &["branch", "-q", "-D", "trunk"]);
+        }
+        if after == Some("notGit") {
+            fs::remove_dir_all(at.join(".git")).unwrap();
+        }
+        if let Some(from) = e.get("borrowsFrom").and_then(Json::as_str) {
+            let info = at.join(".git/objects/info");
+            fs::create_dir_all(&info).unwrap();
+            let objects = root.join(from).join(".git/objects");
+            fs::write(info.join("alternates"), format!("{}\n", objects.display())).unwrap();
+        }
+    }
+    for e in tree {
+        if e.get("afterClones").and_then(Json::as_str) == Some("gone") {
+            fs::remove_dir_all(root.join(e.get("path").and_then(Json::as_str).unwrap())).unwrap();
+        }
+    }
+}
+
 fn plant_repo(root: &Path, e: &Json) {
     let path = root.join(e.get("path").and_then(Json::as_str).unwrap());
     fs::create_dir_all(&path).unwrap();
@@ -116,7 +174,10 @@ fn plant(root: &Path, tree: &[Json]) {
     for e in tree {
         let p = root.join(e.get("path").and_then(Json::as_str).unwrap());
         match e.get("type").and_then(Json::as_str) {
-            Some("repo") => plant_repo(root, e),
+            Some("repo") => match e.get("cloneOf").and_then(Json::as_str) {
+                Some(of) => plant_clone_of(root, e, of),
+                None => plant_repo(root, e),
+            },
             Some("file") => {
                 fs::create_dir_all(p.parent().unwrap()).unwrap();
                 match e.get("content").and_then(Json::as_str) {
@@ -131,8 +192,12 @@ fn plant(root: &Path, tree: &[Json]) {
             _ => fs::create_dir_all(&p).unwrap(),
         }
     }
+    after_clones(root, tree);
     // Ages last, deepest first, as the Node planter sets them.
     for e in tree.iter().rev() {
+        if e.get("afterClones").and_then(Json::as_str) == Some("gone") {
+            continue;
+        }
         let days = e.get("ageDays").and_then(Json::as_f64).unwrap_or(60.0);
         let at = std::time::UNIX_EPOCH
             + std::time::Duration::from_millis((NOW_MS - (days * DAY_MS as f64) as i64) as u64);
@@ -184,7 +249,7 @@ fn look(c: &Json, root: &Path) -> Look {
 
 fn judge(c: &CloneFound, l: &Look) -> Verdict {
     judge_clone(c, l, QUIET_HOURS, &|f| {
-        GitCli::new(&f.path).clone_keep(f.lent)
+        GitCli::new(&f.path).clone_keep(f.lent, &f.roots)
     })
 }
 
