@@ -439,7 +439,7 @@ At the end of each hour the kept totals of that hour are added up again from the
 
 ## The scorecard in the app
 
-The menu bar window of the Mac app has a Scorecard section. A picker sets the period (last 6 hours, day, week or month). Rows show what was right, wrong and missed, the disk, memory and CPU freed, the engine's own memory and CPU, and the times it stepped in. A graph below them draws each hot spell, memory and CPU apart. A number the engine does not record yet reads "Not measured yet", and with the engine off the section says so. The app reads it from `/v1/scorecard`.
+The menu bar window of the Mac app has a Scorecard section. A picker sets the period (last 6 hours, day, week or month). Rows show what was right, wrong and missed, the disk, memory and CPU freed, the engine's own memory and CPU, and the times it stepped in. A graph below them draws each hot spell, memory and CPU apart. A number that was not measured reads "Not measured yet", and with the engine off the section says so. The app reads it from `/v1/scorecard`.
 
 ## The API for the dashboard
 
@@ -447,7 +447,7 @@ The engine answers a dashboard through one written contract, [docs/api/openapi.j
 1.4.0, an example answer for each read and each action). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
 open it; there is no network port. Reads (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
 `/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
-or by maker), `/v1/totals` (the help so far today), `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number the engine does not record yet is null, never zero), `/v1/plan` (what a run would do now: how many things, how much space, in plain
+or by maker), `/v1/totals` (the help so far today), `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number that was not measured is null, never zero; the rule of each is in docs/api/scorecard.md), `/v1/plan` (what a run would do now: how many things, how much space, in plain
 kinds, and the time of the walk it comes from) and `/v1/counts` (agents that run, agents that stopped and are not cleared yet, and
 things cleared and times it stepped in over the last hour, day and week). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
 answers `{ "changed": false }` while nothing changed. Answers come from what the engine keeps (its state, `status.json`, `report.json`,
