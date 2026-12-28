@@ -8,6 +8,13 @@ import Testing
         return c
     }
 
+    /// A window the engine could not measure: every number null, no hot times.
+    private func unmeasured() -> Scorecard.Window {
+        let data = Data(#"{"apiVersion":"1.5.0","cursor":"c","windows":[{"window":"1w","from":"a","to":"b","numbers":{"right":null,"wrong":null,"missed":null,"unclassifiedGb":null,"diskFreedBytes":null,"memoryFreedMb":null,"cpuFreed":null,"ownMemoryMb":null,"ownCpuPct":null,"processesStopped":null,"stepIns":null,"hotTimes":null},"hot":null}]}"#.utf8)
+        guard case .card(let c) = ScorecardView.read({ _ in data }) else { fatalError("inline answer must read") }
+        return c.windows[0]
+    }
+
     @Test func readsTheContractsExampleAnswer() {
         #expect(card().windows.map(\.window) == ["6h", "1d", "1w", "1mo"])
     }
@@ -35,7 +42,7 @@ import Testing
         for label in ["Right", "Wrong", "Finished things missed", "Left alone, could not classify", "CPU freed"] {
             #expect(byLabel[label] == ScorecardView.notMeasured)
         }
-        let week = ScorecardView.rows(card().windows[2].numbers)
+        let week = ScorecardView.rows(unmeasured().numbers)
         #expect(week.allSatisfy { $0.value == ScorecardView.notMeasured })
     }
 
@@ -56,7 +63,7 @@ import Testing
     }
 
     @Test func hotTimesNotMeasuredGiveNoGraph() {
-        let w = card().windows[2]
+        let w = unmeasured()
         #expect(ScorecardView.bars(w) == nil)
         #expect(ScorecardView.hotCaption(w) == "Times the Mac went hot: Not measured yet")
     }
