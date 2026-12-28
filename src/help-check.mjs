@@ -33,7 +33,9 @@ export function plainNumbers(dir, from, to) {
 
 	// A removal of a folder that is removed again within a day won nothing; so does an ended process seen again within 10 minutes.
 	const done = all.filter((l) => l.act?.done);
-	const cameBack = (l) => done.some((o) => o !== l && t(o) > t(l) && t(o) - t(l) <= DAY && o.act.act === l.act.act && o.act.target === l.act.target);
+	// A process is the same one by rule and name, without its pid; a folder by its path.
+	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}` : `folder:${a.target}`);
+	const cameBack = (l) => done.some((o) => o !== l && t(o) > t(l) && t(o) - t(l) <= DAY && o.act.act === l.act.act && keyOf(o.act) === keyOf(l.act));
 	const respawned = (l) => {
 		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
 		return all.some((o) => o.relief === "respawning" && String(o.name).replace(/^\d+\s*\((.*)\)$/, "$1") === name && t(o) >= t(l) && t(o) - t(l) <= 600_000);
