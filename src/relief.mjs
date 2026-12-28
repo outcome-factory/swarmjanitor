@@ -192,7 +192,8 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 	};
 	const failed = (item, what, e) => {
 		const refused = DENIED.has(e?.code);
-		log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e), ...(refused ? { next: new Date(now() + marks.deniedMs).toISOString() } : {}) });
+		// A refused act (EACCES, EPERM) is handled: named for a day and not tried again. It is no error class, so it is not sent as one.
+		log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), ...(refused ? { next: new Date(now() + marks.deniedMs).toISOString() } : { class: errorClass("relief", e) }) });
 		if (refused) {
 			denied.set(keyOf(item), now());
 			save();
