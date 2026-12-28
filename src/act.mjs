@@ -154,7 +154,7 @@ async function mayRemove(item, judged, { size = null } = {}) {
  * True when a `.git` (a folder, or the file of a linked worktree) is in `path` or anywhere under it, links not followed;
  * true too when more than 20000 entries are read without an answer, as the folder is then not known to hold none.
  */
-export function holdsCheckout(path, budget = { left: 20000 }) {
+function holdsCheckout(path, budget = { left: 20000 }) {
 	let found = false;
 	// the entries of one folder; the walk (walk.mjs) goes into the folders, so no walk is written here
 	const scan = (dir) => {
