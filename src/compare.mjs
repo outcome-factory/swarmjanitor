@@ -21,22 +21,36 @@ export const EMPTY_PROGRAM_MB = 1.2;
 const round = (n, d) => Math.round(n * 10 ** d) / 10 ** d;
 const num = (v) => (Number.isFinite(v) ? v : 0);
 
+/**
+ * The change of one counter over the hour. A counter that runs from the engine's start needs two readings to give a
+ * change: one reading, or a counter that was not read, gives null, never 0 (a 0 reads as "ran and used nothing"). A
+ * counter that went down was restarted: what it holds is the change since the restart.
+ */
+function spent(samples, key, field) {
+	const vals = samples.map((s) => s[key]?.[field]).filter((v) => Number.isFinite(v));
+	if (vals.length < 2) return null;
+	const [first, last] = [vals[0], vals.at(-1)];
+	return last >= first ? last - first : last;
+}
+
 /** One engine's hour from its recorded samples (oldest first), or null when it has none. */
 function engineHour(samples) {
 	if (!Array.isArray(samples) || samples.length === 0) return null;
 	const part = (key) => {
 		const mbs = samples.map((s) => num(s[key]?.mb));
-		return { memMb: Math.max(...mbs), cpuMs: num(samples.at(-1)[key]?.cpuMs) - num(samples[0][key]?.cpuMs), started: num(samples.at(-1)[key]?.started) - num(samples[0][key]?.started) };
+		return { memMb: Math.max(...mbs), cpuMs: spent(samples, key, "cpuMs"), started: spent(samples, key, "started") ?? 0 };
 	};
 	const own = part("own");
 	const programs = part("programs");
 	// The total's memory is the highest sum at one moment, never the sum of two highs.
 	const memMb = Math.max(...samples.map((s) => num(s.own?.mb) + num(s.programs?.mb)));
-	return { memMb, cpuMs: own.cpuMs + programs.cpuMs, own, programs };
+	// A part that was not read leaves the total unread.
+	return { memMb, cpuMs: own.cpuMs == null || programs.cpuMs == null ? null : own.cpuMs + programs.cpuMs, own, programs };
 }
 
-const out = (h) => (h ? { memMb: round(h.memMb, MB_DECIMALS), cpuMs: round(h.cpuMs, CPU_DECIMALS) } : { memMb: null, cpuMs: null });
-const outPart = (p) => ({ memMb: round(p.memMb, MB_DECIMALS), cpuMs: round(p.cpuMs, CPU_DECIMALS), started: p.started });
+const cpu = (v) => (v == null ? null : round(v, CPU_DECIMALS));
+const out = (h) => (h ? { memMb: round(h.memMb, MB_DECIMALS), cpuMs: cpu(h.cpuMs) } : { memMb: null, cpuMs: null });
+const outPart = (p) => ({ memMb: round(p.memMb, MB_DECIMALS), cpuMs: cpu(p.cpuMs), started: p.started });
 
 /**
  * The two log lines of an hour. `compare` has the form the proofs read:

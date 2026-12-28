@@ -152,3 +152,13 @@ test("compare-report-age: a report older than two probe asks is no sample", () =
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("compare-unread: one reading in the hour gives a null CPU time, never 0; a restarted counter gives its change since the restart", () => {
+	const one = computeHour({ at, node, rust: [s([1.2, 5], [0, 0, 0])] });
+	assert.equal(one.compare.compare.rust.cpuMs, null);
+	assert.equal(one.compare.compare.rust.memMb, 1.2);
+	assert.equal(one.parts.compareParts.rust.own.cpuMs, null);
+	const restarted = computeHour({ at, node, rust: [s([1.2, 900], [0, 0, 0]), s([1.2, 4], [0, 0, 0])] });
+	assert.equal(restarted.compare.compare.rust.cpuMs, 4);
+	assert.equal(computeHour({ at, node, rust: [] }).compare.compare.rust.cpuMs, null);
+});
