@@ -1474,7 +1474,7 @@ function borrowsFrom(gitDir, clone) {
 	}
 }
 
-const cloneGoes = () => ({ remove: "it is a clone whose every commit a host remote's branches hold, nothing in it is unsaved or in use, and it was quiet for the quiet hours" });
+const cloneGoes = () => ({ remove: "it is a clone whose every commit a host remote's branches hold, or its source folder on this Mac holds on a branch or tag now, nothing in it is unsaved or in use, and it was quiet for the quiet hours" });
 
 // ── which checks each kind needs ────────────────────────────────────────────
 
