@@ -9,9 +9,9 @@
  * The Rust engine (rust/src/engineswitch.rs) follows the same lease and the same file.
  */
 
-import { LEASE_FILE, LEASE_STALE_MS, readSetting, withEngineLease, writeSettings } from "./settings.mjs";
+import { LEASE_FILE, LEASE_STALE_MS, readSetting, touchLease, withEngineLease, writeSettings } from "./settings.mjs";
 
-export { LEASE_FILE, LEASE_STALE_MS, withEngineLease };
+export { LEASE_FILE, LEASE_STALE_MS, touchLease, withEngineLease };
 export const ENGINES = ["node", "rust"];
 /** Whether any Rust code path calls an act. Delete this and its check in setEngine when the Rust loop calls its acts. */
 export const RUST_ACTS_WIRED = false;

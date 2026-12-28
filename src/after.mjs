@@ -68,6 +68,22 @@ function cameBack(lines) {
 }
 
 /**
+ * The act lines of `inside` (lines of the log in a window) that won something: done, not a thing that came back within
+ * a day, and not an ended process that respawned within BACK_MS (it freed nothing). `lines` is the whole log.
+ */
+export function wonLines(lines, inside) {
+	const back = cameBack(lines);
+	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
+	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
+	const respawned = (l) => {
+		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
+		const t = timeOf(l);
+		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
+	};
+	return inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l)));
+}
+
+/**
  * The after numbers for the window [from, to) in ms. Every number is null when the log does not reach into the
  * window; the lowest free disk is null also when no disk line is in it (an engine from before disk lines).
  * `partial` is the log's first time when it starts after the window does.
@@ -77,7 +93,7 @@ export function afterNumbers(lines, { from, to }) {
 	const first = logSpan ? logSpan.first : Infinity;
 	const spans = spansOf(lines, { from, to });
 	const covered = covers(lines, { from, to }, timeOf, spans);
-	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, right: null, wrong: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covered) return none;
 	const partial = startsLate(first, from) ? first : null;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
@@ -93,22 +109,17 @@ export function afterNumbers(lines, { from, to }) {
 	});
 
 	const free = inside.map((l) => l.disk?.lowestBytes).filter(Number.isFinite);
-	const back = cameBack(lines);
 	const acts = inside.map((l) => l.act).filter((a) => a?.done);
-	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
-	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
-	const respawned = (l) => {
-		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
-		const t = timeOf(l);
-		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
-	};
-	const won = inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l))).map((l) => l.act);
+	const won = wonLines(lines, inside).map((l) => l.act);
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
 	// A process the log says it ended more than once (same target) is one process.
 	const once = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
 	const endedOnce = once(acts);
+	// Right: a thing cleared (a folder removed, a process ended once) that stayed gone. Wrong: one that came back within a day.
+	const wonOnce = once(won).length + won.filter((a) => a.act === "remove").length;
+	const clearedAll = endedOnce.length + removes.length;
 
 	const stays = inside.filter((l) => l.alert).length;
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
@@ -126,6 +137,8 @@ export function afterNumbers(lines, { from, to }) {
 		covered: true,
 		coveredDays,
 		coveredHours,
+		right: wonOnce,
+		wrong: clearedAll - wonOnce,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? least(free) : null,

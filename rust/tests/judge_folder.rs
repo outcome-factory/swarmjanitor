@@ -308,6 +308,11 @@ fn own_cache_walk_with(
     spec: Option<swarmjanitor::run::LookSpec>,
     judge: &mut dyn Judge,
 ) -> String {
+    // The setting names the engine that writes the file; a test that wants Node names it first.
+    let settings = file.with_file_name("settings.json");
+    if owns && !settings.exists() {
+        fs::write(&settings, "{\"engine\":\"rust\"}").unwrap();
+    }
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
@@ -351,6 +356,20 @@ fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk
         again.contains("\"checked\":0") && again.contains("\"cached\":1"),
         "{again}"
     );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_loop_started_with_the_flag_writes_nothing_while_the_setting_names_node() {
+    let root = home("node-named-tree");
+    linked(&root, "g");
+    let state = home("node-named-state");
+    let file = state.join("cache.json");
+    fs::write(state.join("settings.json"), "{\"engine\":\"node\"}").unwrap();
+    let out = own_cache_walk(&root, &file, true);
+    assert!(out.contains("\"cacheWritten\":false"), "{out}");
+    assert!(!file.exists());
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
