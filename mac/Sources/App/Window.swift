@@ -80,43 +80,60 @@ struct DashboardView: View {
     @ObservedObject var groups: GroupsModel
     @ObservedObject var space: SpaceModel
 
+    /// The most the scrolling middle of the window may take. With the headline, Run now and the two links pinned
+    /// around it, the whole window stays well under 700 pt however much the engine reports.
+    static let bodyMaxHeight: CGFloat = 440
+
+    private var running: Bool {
+        guard let snapshot = model.snapshot else { return false }
+        return snapshot.reading != .engineOff && snapshot.reading != .unreadable
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(model.snapshot.map { Dashboard.headline($0.reading) } ?? "Reading Swarm Janitor…").font(.headline)
-            if let snapshot = model.snapshot, snapshot.reading == .engineOff || snapshot.reading == .unreadable {
-                Text("The numbers appear when Swarm Janitor answers.").font(.callout).foregroundStyle(.secondary)
-            } else if let snapshot = model.snapshot {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Right now").font(.caption).foregroundStyle(.secondary)
-                    let shown = Dashboard.rightNowWindow(snapshot.plan)
-                    ForEach(shown.rows, id: \.self) { Text($0).font(.callout) }
-                    if shown.more > 0 {
-                        Button("and \(shown.more) more") { DashboardWindow.shared.show() }.buttonStyle(.link).font(.callout)
-                    }
-                }
+            if running {
                 HStack {
                     Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)
                     if let message = model.runMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
                 }
-                Divider()
-                ForEach(Dashboard.counts(snapshot), id: \.label) { RowView(row: $0) }
-                Divider()
-                Picker("Period", selection: $model.period) {
-                    ForEach(Dashboard.Period.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                SpaceGraph(bars: Dashboard.graph(snapshot), chosen: model.period)
-                ForEach(Dashboard.saved(snapshot, model.period), id: \.label) { RowView(row: $0) }
+            } else if model.snapshot != nil {
+                Text("The numbers appear when Swarm Janitor answers.").font(.callout).foregroundStyle(.secondary)
             }
             Divider()
-            ItemGroupsView(model: groups)
-            Divider()
-            SpaceSection(model: space)
-            Divider()
-            ScorecardSection(card: model.snapshot.map(ScorecardView.reading(of:)), period: model.period)
-            Divider()
-            HelpSection(help: model.snapshot?.help, period: model.period)
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let snapshot = model.snapshot, running {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Right now").font(.caption).foregroundStyle(.secondary)
+                            let shown = Dashboard.rightNowWindow(snapshot.plan)
+                            ForEach(shown.rows, id: \.self) { Text($0).font(.callout) }
+                            if shown.more > 0 {
+                                Button("and \(shown.more) more") { DashboardWindow.shared.show() }.buttonStyle(.link).font(.callout)
+                            }
+                        }
+                        Divider()
+                        ForEach(Dashboard.counts(snapshot), id: \.label) { RowView(row: $0) }
+                        Divider()
+                        Picker("Period", selection: $model.period) {
+                            ForEach(Dashboard.Period.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        SpaceGraph(bars: Dashboard.graph(snapshot), chosen: model.period)
+                        ForEach(Dashboard.saved(snapshot, model.period), id: \.label) { RowView(row: $0) }
+                        Divider()
+                    }
+                    ItemGroupsView(model: groups)
+                    Divider()
+                    SpaceSection(model: space)
+                    Divider()
+                    ScorecardSection(card: model.snapshot.map(ScorecardView.reading(of:)), period: model.period)
+                    Divider()
+                    HelpSection(help: model.snapshot?.help, period: model.period)
+                }
+            }
+            .frame(maxHeight: Self.bodyMaxHeight)
             Divider()
             Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
