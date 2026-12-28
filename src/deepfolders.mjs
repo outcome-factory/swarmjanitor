@@ -10,8 +10,9 @@
  * The same rules live in rust/src/deepfolders.rs; the judge cases in test/cases are shared by both.
  */
 
-import { lstatSync, openSync, readSync, closeSync, readdirSync, readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, openSync, readSync, closeSync, readFileSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { listDir, listDirStrict, walkDirs } from "./walk.mjs";
 
 /** The standard mark a tool puts on a cache it can make again: the first 43 bytes of `CACHEDIR.TAG`. */
 export const CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
@@ -59,38 +60,26 @@ function kindOf(dir, name) {
 export function findDeep(root, { skipTop = [], kinds = ["node_modules", "swift", "cachedir"] } = {}) {
 	const out = [];
 	let seen = 0;
-	const walk = (dir, depth) => {
-		if (depth > MAX_DEPTH || seen >= MAX_DIRS) return;
-		let entries;
-		try {
-			entries = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const e of entries) {
-			if (!e.isDirectory() || e.name === ".git") continue; // a link is never followed or found
+	walkDirs(root, {
+		maxDepth: MAX_DEPTH + 1,
+		skip: (name) => name === ".git", // a link is never followed or found: walkDirs reads folders only
+		visit: (path, e, depth) => {
+			if (seen >= MAX_DIRS) return false;
 			seen++;
-			if (depth === 0 && skipTop.includes(e.name)) continue;
-			const kind = kindOf(dir, e.name);
-			if (kind) {
-				if (kinds.includes(kind)) out.push({ path: join(dir, e.name), name: e.name, kind });
-				continue; // nothing inside a found folder is found again
-			}
-			walk(join(dir, e.name), depth + 1);
-		}
-	};
-	walk(root, 0);
+			if (depth === 1 && skipTop.includes(e.name)) return false;
+			const kind = kindOf(dirname(path), e.name);
+			if (!kind) return true;
+			if (kinds.includes(kind)) out.push({ path, name: e.name, kind });
+			return false; // nothing inside a found folder is found again
+		},
+	});
 	return out;
 }
 
 /** True when `dir` holds a Python environment: its config file, or an activate script beside a `site-packages` folder. */
 export function isPythonEnv(dir) {
 	if (existsSync(join(dir, "pyvenv.cfg"))) return true;
-	try {
-		return existsSync(join(dir, "bin", "activate")) || readdirSync(join(dir, "lib")).some((n) => existsSync(join(dir, "lib", n, "site-packages")));
-	} catch {
-		return false;
-	}
+	return existsSync(join(dir, "bin", "activate")) || listDir(join(dir, "lib")).some((n) => existsSync(join(dir, "lib", n, "site-packages")));
 }
 
 /**
@@ -101,31 +90,43 @@ export function readFolder(dir) {
 	let repo = false;
 	let newest = 0;
 	let count = 0;
-	const stack = [[dir, true]];
-	while (stack.length) {
-		const [cur, top] = stack.pop();
+	let fault = null;
+	// One folder's entries: counts them, spots `.git`, and takes the newest change time. `top` skips the tool caches.
+	const take = (cur, top) => {
 		let entries;
 		try {
-			entries = readdirSync(cur, { withFileTypes: true });
+			entries = listDirStrict(cur);
 		} catch {
-			return { unreadable: true };
+			fault = { unreadable: true };
+			return;
 		}
 		for (const e of entries) {
-			if (++count > MAX_ENTRIES) return { tooBig: true };
+			if (++count > MAX_ENTRIES) {
+				fault = { tooBig: true };
+				return;
+			}
 			if (e.name === ".git") repo = true;
 			if (top && TOOL_CACHES.has(e.name)) continue;
-			const p = join(cur, e.name);
-			let st;
 			try {
-				st = lstatSync(p);
+				newest = Math.max(newest, lstatSync(join(cur, e.name)).mtimeMs);
 			} catch {
-				return { unreadable: true };
+				fault = { unreadable: true };
+				return;
 			}
-			newest = Math.max(newest, st.mtimeMs);
-			if (st.isDirectory() && !st.isSymbolicLink()) stack.push([p, false]);
 		}
+	};
+	take(dir, true);
+	if (!fault) {
+		walkDirs(dir, {
+			maxDepth: Infinity,
+			visit: (path, e, depth) => {
+				if (fault || (depth === 1 && TOOL_CACHES.has(e.name))) return false;
+				take(path, false);
+				return !fault;
+			},
+		});
 	}
-	return { repo, newest };
+	return fault || { repo, newest };
 }
 
 /** The modification time (ms) of the install record in `dir`, or null. The newest when a manager wrote several. */
