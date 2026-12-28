@@ -7,7 +7,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -249,7 +249,8 @@ test("one-judge-low-space: while space is low an unowned folder goes once unchan
 		// It lifts a day after its change, not the idle days.
 		const { liftsAt, liftsAtLow, ...young } = await ask("f", path, unowned({ lowSpace: true }), Date.now() + DAY / 2);
 		assert.deepEqual(young, { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
-		assert.ok(liftsAt <= Date.now() + DAY, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
+		// A file's change time can run a few milliseconds ahead of the process clock, so the bound has a second of slack.
+		assert.ok(liftsAt <= Date.now() + DAY + 1000, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
 		assert.equal(liftsAtLow, liftsAt);
 		// What keeps for good still keeps under low space: work saved nowhere else.
 		const repo = folder();
@@ -293,7 +294,7 @@ test("one-judge: a file flag that forbids removal keeps a folder that may otherw
 test("one-judge: the backstop roots are the temp folder, the scratch folder and each code folder that is not a checkout", async () => {
 	const home = mkdtempSync(join(tmpdir(), "home-"));
 	for (const p of ["worktrees/a/.git", "worktrees/b/.git", "repos/lone/.git", "repos/notes"]) mkdirSync(join(home, p), { recursive: true });
-	assert.deepEqual(await backstopRoots(home), [tmpdir(), platform.scratchRoot(), join(home, "worktrees")]);
+	assert.deepEqual(await backstopRoots(home), [tmpdir(), platform.scratchRoot(), join(home, "worktrees")].map((p) => { try { return realpathSync(p); } catch { return p; } }));
 });
 
 test("one-judge-flags-last: the file flags are read only for a folder about to go, after the idle question", { skip: process.platform !== "darwin" }, async () => {
@@ -317,4 +318,38 @@ test("one-judge-lifts-at: the backstop keep names when it can lift, its change p
 	assert.equal(v.question, 7);
 	const at = Math.max(...[path, join(path, "file")].map((p) => { const st = statSync(p); return Math.max(st.mtimeMs, st.ctimeMs); }));
 	assert.ok(v.liftsAt >= at + 7 * DAY - 1 && v.liftsAt <= at + 7 * DAY + 1, String(v.liftsAt - at));
+});
+
+test("one-judge: a clean pushed clone in a code folder is kept at the first walk after a restart, however old it is", async () => {
+	const base = mkdtempSync(join(tmpdir(), "clone-keep-"));
+	const origin = join(base, "origin.git");
+	const code = join(base, "code");
+	const clone = join(code, "project");
+	mkdirSync(code);
+	const git = (...args) => execFileSync("git", args, { stdio: "pipe" });
+	git("init", "-q", "--bare", origin);
+	git("clone", "-q", origin, clone);
+	writeFileSync(join(clone, "file"), "x");
+	git("-C", clone, "add", "file");
+	git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-qm", "m");
+	git("-C", clone, "push", "-q", "origin", "HEAD");
+	const spare = join(code, "spare");
+	mkdirSync(spare);
+	writeFileSync(join(spare, "file"), "x");
+	withRules();
+	try {
+		const finders = folderFinders(withRules(), { ctx: { backstopRoots: [code] }, look: () => look("not mine") });
+		// A month on, a first walk after a restart: the idle mark is long past.
+		const realNow = Date.now;
+		Date.now = () => realNow() + 31 * DAY;
+		try {
+			const r = await slowPass({ finders, cache: openCache(mkdtempSync(join(tmpdir(), "cache-"))), openFiles: async () => [] });
+			assert.deepEqual(r.goes.map((g) => g.path), [spare], "only the spare folder goes");
+		} finally {
+			Date.now = realNow;
+		}
+		assert.equal((await ask("no-rule-folder", clone, look("not mine"), Date.now() + 31 * DAY)).keep, "it is a git checkout, not a spare folder");
+	} finally {
+		useRules(null);
+	}
 });

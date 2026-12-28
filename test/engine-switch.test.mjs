@@ -4,13 +4,13 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { realAct } from "../src/act.mjs";
-import { LEASE_FILE, LEASE_STALE_MS, readEngine, setEngine, withEngineLease } from "../src/engine-switch.mjs";
+import { LEASE_FILE, LEASE_STALE_MS, readEngine, setEngine, touchLease, withEngineLease } from "../src/engine-switch.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const scratch = () => mkdtempSync(join(tmpdir(), "engine-switch-"));
@@ -147,4 +147,31 @@ test("the Node and the Rust engine follow one protocol: the same lease file, the
 	assert.ok(rust.includes(`pub const LEASE_FILE: &str = "${LEASE_FILE}";`), "the lease file name");
 	assert.ok(rust.includes(`Duration::from_secs(${LEASE_STALE_MS / 1000})`) || rust.includes(`Duration::from_secs(${LEASE_STALE_MS / 60_000} * 60)`), "the stale age");
 	assert.ok(rust.includes('Some("rust") => Engine::Rust'), "rust only when the setting says rust exactly");
+});
+
+test("lease: touchLease keeps a held lease fresh past the stale time, so a second take still fails", async () => {
+	const dir = scratch();
+	const lease = join(dir, LEASE_FILE);
+	const second = [];
+	await withEngineLease(dir, null, async () => {
+		const old = new Date(Date.now() - LEASE_STALE_MS - 60_000);
+		utimesSync(lease, old, old);
+		touchLease(dir);
+		second.push(await withEngineLease(dir, null, () => "ran", { waitMs: 50, sleep: async () => {} }));
+		assert.ok(existsSync(lease));
+	});
+	assert.deepEqual(second, [{ refused: true, why: "another act holds the lease" }]);
+});
+
+test("lease: a release leaves a lease that names another process id, and touchLease leaves its time", async () => {
+	const dir = scratch();
+	const lease = join(dir, LEASE_FILE);
+	const old = new Date(Date.now() - 10_000);
+	await withEngineLease(dir, null, () => {
+		writeFileSync(lease, `${process.pid + 1}\n`);
+		utimesSync(lease, old, old);
+		touchLease(dir);
+		assert.equal(Math.round(statSync(lease).mtimeMs / 1000), Math.round(old.getTime() / 1000));
+	});
+	assert.equal(readFileSync(lease, "utf8"), `${process.pid + 1}\n`);
 });

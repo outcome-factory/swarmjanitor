@@ -2,7 +2,7 @@
 // (src/guards.mjs): one `top` a minute, the restart past 200 MB, deletes paused while fseventsd is over it.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -130,6 +130,18 @@ test("a reading above fseventsdLogMb saves the fseventsd log lines", () => {
 	state.mem = "150M";
 	f.read();
 	assert.equal(state.runs.filter((a) => a === LOG_SHOW).length, 2, "a new crossing saves again");
+});
+
+test("a saved clients log past the size cap is rotated before the next append", () => {
+	const { f, state, dir } = setup();
+	const file = join(dir, "fseventsd-clients.log");
+	writeFileSync(file, "x".repeat(5 * 1024 * 1024 + 10));
+	state.mem = "150M";
+	f.read();
+	assert.ok(existsSync(`${file}.1`), "the full log is kept as .1");
+	const size = statSync(file).size;
+	assert.ok(size > 0 && size < 5 * 1024 * 1024, "the new log holds only this crossing and is under the cap");
+	assert.match(readFileSync(file, "utf8"), /fseventsd 150 MB/);
 });
 
 test("a dry run and fseventsdRestart: false restart nothing", () => {

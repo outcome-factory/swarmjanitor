@@ -13,6 +13,9 @@ final class Helper: NSObject, SpotlightHelping {
     let uid: UInt32
     let home: String
     let lock = NSLock()
+    // One limit for the whole helper, not one for each connection: any caller counts against the same ten minutes.
+    static let restartLock = NSLock()
+    nonisolated(unsafe) static var restartLimit = Spotlight.RestartLimit()
 
     init(uid: UInt32, home: String) {
         self.uid = uid
@@ -97,6 +100,14 @@ final class Helper: NSObject, SpotlightHelping {
     }
 
     func restartFseventsd(reply: @escaping (String?) -> Void) {
+        Helper.restartLock.lock()
+        let allowed = Helper.restartLimit.allow(at: Date())
+        Helper.restartLock.unlock()
+        guard allowed else {
+            log.notice("refused an fseventsd restart: the last one was less than ten minutes ago")
+            reply("fseventsd was restarted less than 10 minutes ago")
+            return
+        }
         let restart = Process()
         restart.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
         restart.arguments = ["fseventsd"]

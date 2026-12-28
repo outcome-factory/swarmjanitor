@@ -24,9 +24,10 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { MARKS } from "./engine.mjs";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
@@ -35,6 +36,7 @@ import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
 import { readSetting, writeSettings } from "./settings.mjs";
+import { writeJson, writeText } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
 
 /** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
@@ -86,9 +88,7 @@ function writeIfChanged(file, text) {
 	try {
 		target = realpathSync(file);
 	} catch {}
-	const tmp = `${target}.tmp-${process.pid}`;
-	writeFileSync(tmp, text);
-	renameSync(tmp, target);
+	writeText(target, text);
 	return true;
 }
 
@@ -505,14 +505,11 @@ function engineCode(dir, alive = isAlive) {
 	return rec?.pid === pid && typeof rec.code === "string" ? rec.code : null;
 }
 
-/** How long a walk the engine records (`walkSince` in engine.json) holds a restart: the slow loop's 15-minute mark. */
-export const WALK_HOLD_MS = 15 * 60_000;
-
-/** True while the running engine records a walk that began under WALK_HOLD_MS ago. */
+/** True while the running engine records a walk (`walkSince` in engine.json) that began under the slow loop's mark ago. */
 function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	const rec = readJson(join(dir, "engine.json")).value;
-	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < WALK_HOLD_MS);
+	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < MARKS.slowEveryMs);
 }
 
 export const FAILS_BEFORE_ROLLBACK = 3;
@@ -553,7 +550,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		if (JSON.stringify(state) === before0) return;
 		try {
 			mkdirSync(dir, { recursive: true });
-			writeFileSync(stateFile, `${JSON.stringify(state)}\n`);
+			writeJson(stateFile, state);
 		} catch {}
 	};
 	const early = [];

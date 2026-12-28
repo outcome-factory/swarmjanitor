@@ -24,7 +24,13 @@ else a standard error name (`TypeError`), else `Error`; the error-ticket watch a
 
 `results.jsonl` in the settings folder holds the engine's own checks, one JSON line for each reading, append only, kept 60 days. It holds counts and rule names, never a path. The check `removals` asks, ten minutes after each removal or stop, whether the item was used again. Each hour adds `{"at","check":"removals","engine":"node","n","stops"}`: `n` the removals and stops checked, `stops` how many were programs. Each item that came back, and each lost planted item, adds `{"at","check":"removals","engine":"node","fault":true,"rule","item"}`. A folder that is there again and newer than its removal is a fault. A program that runs again is a fault when its parent is a live process other than launchd; a start with launchd as its parent is a scheduled job and no fault.
 
-Each full pass of the Node engine adds `{"at","check":"full-pass","engine":"node","mb","afterUpdate"}`: `mb` the highest memory read during the pass, `afterUpdate` true for the first pass of a new engine commit. A pass held by hot memory writes none.
+The check `help` (`scripts/help-check.mjs`) adds one line for each number of the "how much it helped" panel: `{"at","check":"help","case":"space|disk-full-date|memory|hot-time|maker-share","ok"}`. `ok` is true when the script's own sum equals the panel's number; an empty number is false. Counts only.
+
+The check `finds-finished` runs on demand with `node ops/finds-finished.mjs` (on a Mac, at least 100 finished things): it plants finished things of each kind from `test/_lib/planted/`, beside items that must be kept, runs the engine's own pass and adds `{"at","check":"finds-finished","engine":"node","cleared","missed"}`. A planted item that must be kept and was lost adds `"fault":true`. The command exits 1 on a lost item or when misses are above 5 percent; the misses by kind go to the screen, not to the file.
+
+The check `score` runs on demand with `node ops/score-check.mjs` and adds one line for each of the 11 scorecard numbers: `{"at","check":"score","case","ok"}`. `ok` is true when the app and the script give the same number; an empty number is false. See docs/api/scorecard.md.
+
+Each pass of the Node engine adds one line `{"at","check":"full-pass","engine":"node","mb","afterUpdate","whole","rest"}` when it ends: `mb` the highest memory read during the pass, `afterUpdate` true for the first pass of a new engine commit, `whole` true when the pass ran whole, `rest` why it was cut short (`memory hot`, `look`, `hung`, `paused`) and null when whole. Count only lines with `whole` true.
 
 The check `update` adds one line after each update that builds the Rust engine: `{"at","check":"update","engine":"rust","commit","asked":false}`. The update reads the cached walk roots again with the new binary in place. When a root that was readable is refused (a permission question on the new ad-hoc signed binary shows as a refused read), the line has `"asked":true,"fault":true` and the update reports a problem. The line holds a commit and a flag, never a path.
 
@@ -99,6 +105,7 @@ Once a day. Every value is a count, a yes or no, or a version.
 |---|---|
 | `version` | the swarmjanitor version |
 | `new_install` | whether this install made its id within the day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
+| `diag_schema` | `1`: the version of the fault report's shape (the `$exception` event below) |
 | `days` | the days the counts cover |
 | `runs` | fast and slow loop runs |
 | `hot_spells_ended` | times the verdict went from hot to cool |
@@ -107,7 +114,7 @@ Once a day. Every value is a count, a yes or no, or a version.
 
 #### `$exception`
 
-At most once a hour for each error class. PostHog's error tracking keeps one issue for each class.
+The fault event. At most once a hour for each error class. PostHog's error tracking keeps one issue for each class. It holds a cause class and a code place (`<place>:<kind>`), never a message, path or name; its shape is `diag_schema` 1.
 
 | Property | Value |
 |---|---|
