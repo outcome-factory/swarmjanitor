@@ -87,4 +87,19 @@ import Testing
         // team read must be nil or a team the requirement accepts, never text it refuses.
         if let team = Spotlight.ownTeam() { #expect(Spotlight.helperRequirement(team: team) != nil) }
     }
+
+    @Test func aSecondFseventsdRestartInsideTenMinutesIsRefused() {
+        var limit = Spotlight.RestartLimit()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let first = limit.allow(at: start)
+        let at1 = limit.allow(at: start.addingTimeInterval(1))
+        let at599 = limit.allow(at: start.addingTimeInterval(599))
+        let at600 = limit.allow(at: start.addingTimeInterval(600))
+        let at601 = limit.allow(at: start.addingTimeInterval(601))
+        #expect(first, "the first restart is allowed")
+        #expect(!at1)
+        #expect(!at599)
+        #expect(at600, "ten minutes after the last one it is allowed")
+        #expect(!at601, "the refused call did not move the clock; the allowed one did")
+    }
 }

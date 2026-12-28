@@ -12,18 +12,15 @@
  * agent sees its command end. The reason in the log names the size.
  */
 
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname } from "node:path";
-import { promisify } from "node:util";
 import { ruleFacts } from "../facts.mjs";
 import { workSaved } from "../judge.mjs";
 import { realMb } from "../memreader.mjs";
+import { platform } from "../platform/index.mjs";
 import { childMap, pidMap, subtree } from "../proc.mjs";
 import { isAgent, isShell, listsOf, neverEndAny, sameProcess, toolServers } from "../virama.mjs";
-
-const execFileP = promisify(execFile);
 
 /** The Mac's memory in MB: the look's `totalMb` when given, else this Mac's. */
 const totalOf = (look) => look.totalMb ?? totalmem() / 2 ** 20;
@@ -41,13 +38,9 @@ function shellOf(p, byPid) {
 }
 
 /** The folder of `pid` as lsof reads it, or null when it cannot be read. */
-async function readCwd(pid) {
-	try {
-		const { stdout } = await execFileP("lsof", ["-n", "-P", "-w", "-a", "-p", String(pid), "-d", "cwd", "-F", "n"], { encoding: "utf8", timeout: 10_000 });
-		return stdout.split("\n").find((l) => l.startsWith("n"))?.slice(1) ?? null;
-	} catch {
-		return null;
-	}
+export async function readCwd(pid, { execImpl } = {}) {
+	const out = await platform.lsof(["-d", "cwd", "-F", "n"], { pids: [pid], timeout: 10_000, execImpl });
+	return out === null ? null : ([...platform.parseLsof(out).values()][0]?.files[0]?.name ?? null);
 }
 
 /** The git checkout that holds `dir`, or null when none does: a folder outside one is never scanned (a command may run in the home folder). */

@@ -150,7 +150,7 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 
 The Node engine saves the facts of each item it judges (`choice-facts.jsonl` in the settings folder, `src/choices.mjs`): every removed folder and stopped program, and one kept item in 50. A line holds the kind, the last part of the name, whether the owner could be read, the owner's state, the number of the judge question that kept the item, and Node's verdict. It holds no transcript text and no full path, and it stays on the Mac. The facts roll at 5 MB and the Rust answers at 2 MB, each with one old file, so all four stay far under 20 MB.
 
-`rust/src/choice.rs` judges the lines it has not judged, once a minute, from the facts alone, and appends its verdict to `choice-rust.jsonl`. It reads no folder, starts no program and acts on nothing. The cheap questions (owner readable, owner alive, an app's own name, a system process) are answered again from their facts; the costly ones (changed lately, in use, unsaved work, protected, safe to touch) cost Node a disk read, a git run or a process list, so their answer is the fact.
+`rust/src/choice.rs` judges the lines it has not judged, once a minute (also from the walk's rest, so a long first walk does not hold it), from the facts alone, and appends its verdict to `choice-rust.jsonl`. A pass drains the whole backlog in one read of the facts, writing at most 2,000 verdicts at a time, and stops after 1.5 s of wall time; the next pass goes on from the last verdict. It reads no folder, starts no program and acts on nothing. The cheap questions (owner readable, owner alive, an app's own name, a system process) are answered again from their facts; the costly ones (changed lately, in use, unsaved work, protected, safe to touch) cost Node a disk read, a git run or a process list, so their answer is the fact.
 
 The hourly job of the Node engine pairs the two files by id and writes one line for each item to `results.jsonl` (`src/results.mjs`, 60 days): group `folder-removed`, `folder-kept`, `program-stopped` or `program-kept`, `real`, `same`, and `fault` when Rust would clear or stop what Node kept. About 5 programs are stopped in 6 hours, so made-up programs (`real: false`) fill `program-stopped` up to 30 readings; the other groups hold real items only. The compare reads two files and walks no folder.
 
@@ -200,8 +200,8 @@ The first line of the cache file is megabytes of the Node engine's own records o
 
 ### Files the Rust engine may write
 
-- Only its own lock and state files, each written by one source file that `rust/tests/no_harm.rs` allows:
-  - `spell.json`, `cache.json`, the kept list of the transcript history and `walk-big.list` (the counts of the roots past the walk's cap) are written through a temporary file and a rename.
+- Only its own lock and state files (`rust-spell.json`, `cache.json`, the transcript history list, `walk-big.list`), each written by one source file that `rust/tests/no_harm.rs` allows:
+  - The four state files go through one function, `rust/src/replace.rs`: a temporary file and a rename that leaves no temporary file when a write fails. Node keeps its own `spell.json`, and `walk-big.list` holds the counts of the roots past the walk's cap.
   - `choice-rust.jsonl` is appended to, not renamed over; only its roll to `choice-rust.old.jsonl` is a rename.
   - The commands write `metrics` and `ended/<pid>` in place, with no temporary file or rename, and remove `metrics-id` and `halt`.
   - The lock and the report (`rust-report.json`) are not renamed over either.
