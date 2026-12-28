@@ -37,3 +37,12 @@ test("a bad value counts as unread", () => {
 	assert.equal(n.agents, NOT_ENOUGH);
 	assert.equal(n.gb, NOT_ENOUGH);
 });
+
+test("a file in the documented shape fills each number it holds", () => {
+	const n = readNumbers({
+		version: "1.0", product: "swarmjanitor", status: "ok", window_days: 30, installs_sending: 96, active_installs: 70,
+		usage: { daily_reports: 2100, engine_starts: 340, runs: 182000 }, adoption: { installs_reporting: 96, unique_users: 140 },
+		impact: { agents_run: 6400, hot_spells_ended: 915 },
+	});
+	assert.deepEqual(n, { gb: NOT_ENOUGH, agents: "6.4k", spells: "915", fleet: NOT_ENOUGH, installs: "96", active: "70", users: "140", runs: "182k" });
+});
