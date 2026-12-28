@@ -161,15 +161,18 @@ struct HotGraph: View {
                 Canvas { ctx, size in
                     ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(.secondary))
                     for bar in bars {
-                        let h = bar.kind == "memory" ? size.height : size.height * 0.6
+                        let top: CGFloat = 14, full = size.height - top
+                        let h = bar.kind == "memory" ? full : full * 0.6
                         let x = min(bar.position * size.width, size.width - 3)
                         ctx.fill(Path(CGRect(x: x, y: size.height - 1 - h, width: 3, height: h)), with: .color(bar.kind == "memory" ? .orange : .blue))
+                        let tx = min(max(x + 1.5, 5), size.width - 5)
+                        ctx.draw(Text(bar.letter).font(.system(size: 11, weight: .bold)).foregroundStyle(bar.kind == "memory" ? Color.orange : Color.blue), at: CGPoint(x: tx, y: size.height - 1 - h - 7))
                     }
                 }
-                .frame(height: 36)
+                .frame(height: 48)
                 .accessibilityLabel(bars.isEmpty ? "No hot times in this period" : "Hot times: \(bars.map { "\($0.kind) \($0.seconds) seconds" }.joined(separator: ", "))")
                 HStack {
-                    Text(bars.isEmpty ? "No hot times" : "Orange: memory. Blue: CPU.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(bars.isEmpty ? "No hot times" : ScorecardView.hotLegend).font(.system(size: 11)).foregroundStyle(.secondary)
                     Spacer()
                     Text("Start → now").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
