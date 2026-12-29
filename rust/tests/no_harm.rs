@@ -8,14 +8,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The one source file that may write, rename and remove: it keeps `spell.json` (docs/rust.md).
+/// The one source file that may write, rename and remove: it keeps `rust-spell.json` (docs/rust.md).
 const SPELL_SOURCE: &str = "spellfile.rs";
-/// The one other file that writes: it rewrites the Node engine's `cache.json` through a temporary file and a rename.
-const CACHE_SOURCE: &str = "cachefile.rs";
-/// What that file may name that every other file may not (it removes only its own temporary file).
-const CACHE_ALLOWED: &[&str] = &["File::create", "fs::rename", "fs::remove", "remove_file"];
-/// What that file may name that every other file may not.
-const SPELL_ALLOWED: &[&str] = &["fs::write", "fs::rename", "fs::remove", "remove_file"];
+/// The one other file that writes a state file: every file the engine keeps is replaced through it, by a temporary
+/// file and a rename (`src/replace.rs`).
+const REPLACE_SOURCE: &str = "replace.rs";
+/// What the spell file module may name that every other file may not: it removes the spell it carries.
+const SPELL_ALLOWED: &[&str] = &["fs::remove", "remove_file"];
 
 /// The files that act, each with its own check (`only_the_act_files_act_and_only_as_far_as_they_may`).
 const ACT_FILES: &[&str] = &["act.rs", "engineswitch.rs"];
@@ -48,9 +47,9 @@ const FORBIDDEN: &[&str] = &[
     "spawn(",
 ];
 
-/// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
-/// `cache.json` through a temporary file and a rename, and to drop that temporary file when a rewrite fails; every
-/// other source file is scanned for all of them.
+/// The words of `FORBIDDEN` that only writing a file needs. `src/replace.rs` alone may use them to write a state file
+/// through a temporary file and a rename, and to drop that temporary file when a write fails; the command files named
+/// below are the other exceptions, and every other source file is scanned for all of them.
 const WRITING: &[&str] = &[
     "fs::write",
     "File::create",
@@ -58,14 +57,13 @@ const WRITING: &[&str] = &[
     "fs::remove",
     "remove_file",
 ];
-const CACHE_WRITER: &str = "cachefile.rs";
-/// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
+const REPLACE_WRITER: &str = "replace.rs";
+/// The file that keeps the list of transcript folders: its spill files are written and removed here, and the list
+/// itself is written through `replace`.
 const LIST_WRITER: &str = "transcripts.rs";
 /// The file that writes what the commands write: the metrics switch, a session-end notice and the canary halt.
 const CLI_WRITER: &str = "clifiles.rs";
-/// The file that keeps the counts of the roots past the walk's cap: written to a new file and renamed over the old.
-const BIG_WRITER: &str = "bigroots.rs";
-/// The file that appends the verdicts it gives on Node's saved facts, and rolls its output file by a rename.
+/// The file that appends the verdicts it gives on Node's saved facts; its tests write facts files. It rolls its output file through `replace::roll`.
 const CHOICE_WRITER: &str = "choice.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
@@ -74,11 +72,7 @@ fn forbidden_in(text: &str) -> Option<&'static str> {
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
     let writer = file.file_name().is_some_and(|n| {
-        n == CACHE_WRITER
-            || n == LIST_WRITER
-            || n == CLI_WRITER
-            || n == BIG_WRITER
-            || n == CHOICE_WRITER
+        n == REPLACE_WRITER || n == LIST_WRITER || n == CLI_WRITER || n == CHOICE_WRITER
     });
     FORBIDDEN
         .iter()
@@ -113,7 +107,6 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     files.retain(|f| !f.ends_with("gitcli.rs"));
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
-    files.retain(|f| f.file_name().is_some_and(|n| n != CACHE_SOURCE));
     // The acts and the engine switch have their own, narrower checks below; the system calls live in `sys`.
     files.retain(|f| !ACT_FILES.iter().any(|n| f.ends_with(n)));
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "sys"));
@@ -231,10 +224,10 @@ fn the_spell_file_module_names_one_path_and_no_other_harm() {
         assert!(!text.contains(w), "{SPELL_SOURCE} names {w}");
     }
     // The path is the one constant, joined to the settings folder: no other file name is written anywhere.
-    assert!(text.contains("pub const SPELL_FILE: &str = \"spell.json\";"));
+    assert!(text.contains("pub const SPELL_FILE: &str = \"rust-spell.json\";"));
     assert_eq!(
         text.matches(".json").count(),
-        text.matches("spell.json").count()
+        text.matches("rust-spell.json").count()
     );
     // No other file of the crate may call it but the loop.
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -246,17 +239,30 @@ fn the_spell_file_module_names_one_path_and_no_other_harm() {
 }
 
 #[test]
-fn the_cache_file_module_names_only_its_rename_and_its_own_temporary_file() {
+fn only_the_replace_module_renames_a_temporary_file_over_a_state_file() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let text = fs::read_to_string(src.join(CACHE_SOURCE)).unwrap();
-    let text = text.split("#[cfg(test)]").next().unwrap().to_string();
-    for w in FORBIDDEN.iter().filter(|w| !CACHE_ALLOWED.contains(w)) {
-        assert!(!text.contains(w), "{CACHE_SOURCE} names {w}");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    for f in files {
+        let name = f.file_name().unwrap().to_str().unwrap();
+        let text = fs::read_to_string(&f).unwrap();
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        if name == REPLACE_SOURCE {
+            // It removes only the temporary file it made, never a path it was given.
+            assert_eq!(code.matches("fs::rename(&tmp, path)").count(), 1);
+            assert_eq!(code.matches("fs::rename(").count(), 2);
+            assert_eq!(code.matches("remove_file").count(), 1);
+            assert_eq!(code.matches("remove_file(&tmp)").count(), 1);
+        } else {
+            assert!(!code.contains("fs::rename("), "{name} renames a file");
+            assert!(
+                !code.contains("fs::rename(&tmp"),
+                "{name} renames a temporary file"
+            );
+            assert!(!code.contains(".tmp"), "{name} names a temporary file");
+        }
     }
-    // It removes only the temporary file it made, never a path it was given.
-    assert_eq!(text.matches("remove_file").count(), 2);
-    assert_eq!(text.matches("remove_file(&tmp)").count(), 2);
-    // No other file calls the rewrite but the loop.
+    // No other file calls the cache rewrite but the loop.
     for name in ["main.rs", "walk.rs", "slow.rs", "cache.rs", "judge.rs"] {
         let other = fs::read_to_string(src.join(name)).unwrap();
         assert!(
@@ -389,7 +395,7 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
     use swarmjanitor::run::{run_spells, SpellJob};
     let dir = std::env::temp_dir().join(format!("sj-rs-spell-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    // A hot run stops inside the spell: spell.json is kept in the Node engine's shape.
+    // A hot run stops inside the spell: rust-spell.json is kept in the Node engine's shape.
     let mut hot = || Some(4);
     let mut log = Log::new(Vec::new());
     let job = SpellJob {
@@ -397,7 +403,7 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
         level: &mut hot,
     };
     run_spells(&mut log, Some(2), Duration::ZERO, None, Some(job));
-    let kept = fs::read_to_string(dir.join("spell.json")).unwrap();
+    let kept = fs::read_to_string(dir.join("rust-spell.json")).unwrap();
     assert!(
         kept.contains("\"peak\":\"critical\"") && kept.contains("\"lastHot\":"),
         "{kept}"
@@ -415,6 +421,7 @@ fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
         text.contains("\"memorySpell\":{") && text.contains("\"cut\":\"engine stopped\""),
         "{text}"
     );
+    assert!(!dir.join("rust-spell.json").exists());
     // The full machine's line: the hand steps and what the spell tried, as the Node engine writes them.
     assert!(
         text.contains("\"handSteps\":[]") && text.contains("\"tried\":{"),
@@ -462,18 +469,15 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
         Some("fs::write")
     );
     assert_eq!(
-        forbidden_in_file(Path::new("src/cachefile.rs"), planted),
+        forbidden_in_file(Path::new("src/replace.rs"), planted),
         None
     );
     let src =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cachefile.rs")).unwrap();
     let code = src.split("#[cfg(test)]").next().unwrap();
-    // Every path it opens or renames to is the cache file or its temporary copy.
-    assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
+    // It writes through `replace` and names no status or hot file.
+    assert!(code.contains("replace::replace"));
     assert!(!code.contains("status.json") && !code.contains("hot.json"));
-    // The only removal is of that temporary copy.
-    assert_eq!(code.matches("remove_file").count(), 2);
-    assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
 }
 
 /// The shipped part of a source file of `src/`.
@@ -517,7 +521,7 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
         );
     }
     let switch = shipped("engineswitch.rs");
-    // The setting file is written through a temporary file and a rename; the only removals are the lease and that temporary file.
+    // The setting file is written through `replace`; the only removals are the lease.
     for w in [
         "SIGKILL",
         "SIGTERM",
@@ -529,14 +533,12 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
     ] {
         assert!(!switch.contains(w), "engineswitch.rs names {w}");
     }
-    assert!(switch.contains("fs::rename(&tmp, &file)"));
-    assert_eq!(switch.matches("remove_file").count(), 3);
-    assert_eq!(switch.matches("remove_file(&tmp)").count(), 1);
-    assert_eq!(switch.matches("remove_file(&file)").count(), 1);
-    assert_eq!(
-        switch.matches("remove_file(dir.join(LEASE_FILE))").count(),
-        1
-    );
+    assert!(switch.contains("replace::replace(&file,"));
+    assert!(!switch.contains("fs::rename"));
+    assert_eq!(switch.matches("remove_file").count(), 2);
+    // One drops a stale lease; the other is the release, which removes only a lease naming this process.
+    assert_eq!(switch.matches("remove_file(&file)").count(), 2);
+    assert!(switch.contains("fn release_lease"));
     // No other file signals, sets a priority or takes the lease: the acts are the only users of the system calls.
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();

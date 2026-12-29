@@ -38,6 +38,7 @@ const OWN_TEST = {
 	"rebuildable-folders": "rules-rebuildable-folders.test.mjs",
 	"resume-bulk-work": "rules-bulk-work.test.mjs",
 	"session-scratch": "rules-worktrees.test.mjs",
+	"temp-clones": "rules-temp-clones.test.mjs",
 	"temp-entries": "rules-temp.test.mjs",
 	"test-folders": "rules-test-folders.test.mjs",
 	"unconnected-tool-server": "process-rules.test.mjs",

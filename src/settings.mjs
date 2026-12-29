@@ -10,9 +10,10 @@
  * and named in the log; a file that is not JSON is refused and the last good settings hold.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isAlive } from "./proc.mjs";
+import { writeJson } from "./state-file.mjs";
 
 /** The user's settings file, in the settings folder. */
 export const settingsFile = (dir) => join(dir, "settings.json");
@@ -100,6 +101,21 @@ function takeLease(dir) {
 	return false;
 }
 
+const holdsLease = (dir) => {
+	try {
+		return Number.parseInt(readFileSync(leaseFile(dir), "utf8"), 10) === process.pid;
+	} catch {
+		return false;
+	}
+};
+
+/** Renews the lease of this process (its file time), so a long act is never stale. Does nothing when the lease names another process or is gone. */
+export function touchLease(dir) {
+	try {
+		if (holdsLease(dir)) utimesSync(leaseFile(dir), new Date(), new Date());
+	} catch {}
+}
+
 /** The value of `key` in `settings.json` of `dir`; undefined when the file is missing, not JSON or not an object. */
 export function readSetting(dir, key) {
 	try {
@@ -127,8 +143,9 @@ export async function withEngineLease(dir, engine, fn, { waitMs = LEASE_WAIT_MS,
 		if (engine !== null && named !== engine) return { refused: true, why: `the engine setting names ${named}, not ${engine}` };
 		return await fn();
 	} finally {
+		// Only a lease that still names this process: another engine may hold the file now.
 		try {
-			unlinkSync(leaseFile(dir));
+			if (holdsLease(dir)) unlinkSync(leaseFile(dir));
 		} catch {}
 	}
 }
@@ -149,9 +166,7 @@ export async function writeSettings(dir, edit, opts) {
 		}
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("settings.json is not a JSON object: it is left as it is");
 		if (edit(parsed) === false) return { changed: false };
-		const tmp = `${file}.tmp-${process.pid}`;
-		writeFileSync(tmp, `${JSON.stringify(parsed, null, "\t")}\n`);
-		renameSync(tmp, file);
+		writeJson(file, parsed, { indent: "\t" });
 		return { changed: true };
 	}, opts);
 	if (done.refused) throw new Error(done.why);

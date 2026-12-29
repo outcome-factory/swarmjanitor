@@ -22,10 +22,12 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
 import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
-import { commitsMissingFromRemote, git } from "./probes.mjs";
+import { commitsMissingFromRemote, git, isHostRemote, localRemote } from "./probes.mjs";
+import { hasCacheTag, installTime, isPythonEnv, readFolder, settingNames } from "./deepfolders.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
 import { RELIEF, holdsBytes } from "./relief.mjs";
@@ -340,6 +342,28 @@ const DEV_CACHE_USED_MS = 60 * 60 * 1000;
 function usedLately({ path, now = Date.now() }) {
 	return changeAfter(path, now - DEV_CACHE_USED_MS, undefined, false) === null ? null : "a file in it changed within the last hour, or that could not be checked";
 }
+// A tool that makes its cache again as soon as it runs: a cache that ends in the path stays while a process of one of the programs runs.
+const DEV_CACHE_MAKERS = [
+	[".npm/_cacache", ["npm", "npx"]],
+	[".npm/_npx", ["npm", "npx"]],
+	[".cache/pre-commit", ["pre-commit"]],
+	[".cache/gh", ["gh"]],
+	["Library/Caches/go-build", ["go"]],
+	["pkg/mod", ["go"]],
+	["Library/Caches/org.swift.swiftpm", ["swift", "swift-build", "swift-package", "xcodebuild"]],
+	["Library/Developer/Xcode/DerivedData", ["xcodebuild", "swift-build"]],
+];
+/** True when the program, or the script it runs (`node .../npm-cli.js`), is one of `names`. */
+const runsOneOf = (command, names) =>
+	command
+		.split(/\s+/)
+		.slice(0, 2)
+		.some((t) => names.some((n) => [n, `${n}-cli`].includes(basename(t).replace(/\.m?js$/, ""))));
+function makerRuns({ path, look }) {
+	const makers = DEV_CACHE_MAKERS.find(([tail]) => path.endsWith(`/${tail}`))?.[1];
+	if (!makers || !Array.isArray(look.procs)) return null;
+	return look.procs.some((p) => runsOneOf(argsOf(p), makers)) ? "a program that makes it again is running" : null;
+}
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
 
 const moduleListsKnown = ({ cwds, open }) => (!Array.isArray(cwds) || !Array.isArray(open) ? OPEN_FILES_FAILED : null);
@@ -452,6 +476,7 @@ async function gitAllows(it) {
 	return now.locked ? "locked" : now.prunable ? "registration only" : null;
 }
 const copyNotInUse = ({ path, look }) => inUse(path, look);
+const cloneNotInUse = copyNotInUse;
 const notDefaultBranch = ({ rec, repo }) => (!rec.detached && repo.protectedBranches.has(rec.branch) ? "default branch" : null);
 
 function isLinked({ path }) {
@@ -538,12 +563,13 @@ const worktreeGoes = (it) => ({ remove: `${it.memo.over ? "its session is over" 
 async function rebuildable(it) {
 	const { wt, name, rec, owned, lowSpace, cwds, open, execImpl } = it;
 	if (!Array.isArray(cwds) || !Array.isArray(open)) return OPEN_FILES_FAILED;
-	const st = lstatSync(join(wt, name));
+	const st = lstatSync(it.deep ? it.path : join(wt, name));
 	if (st.isSymbolicLink()) return "a link";
 	if (!st.isDirectory()) return "not a directory";
 	if (rec.locked) return "locked";
 	if (rec.prunable) return "registration only";
 	if (dirHasLiveCwd(cwds, wt) !== false || holdsAny(open, wt)) return "in use";
+	if (it.deep) return deepRebuildable(it);
 	const files = name === "node_modules" ? ["package.json", LOCKFILES.find((f) => existsSync(join(wt, f))) ?? "no-lockfile"] : ["Package.swift", "Package.resolved"];
 	// An idle checkout's folder goes even with unsaved work, which stays untouched: only the folder is removed.
 	if (it.now !== undefined && (await idleLongEnough(wt, backstopOf(it), execImpl, join(wt, name)))) {
@@ -576,6 +602,68 @@ async function rebuildable(it) {
 		} catch {
 			return "package file or lockfile not committed and unchanged";
 		}
+	}
+	return null;
+}
+
+/** The files a background job or a tool server is set up in: a launchd job, an agent setting, a tool-server list. */
+const settingFiles = (it) => {
+	const home = it.home ?? homedir();
+	const dirs = [join(home, "Library", "LaunchAgents"), "/Library/LaunchAgents", "/Library/LaunchDaemons"];
+	const out = [join(home, ".claude.json"), join(home, ".claude", "settings.json"), join(it.wt, ".mcp.json"), join(it.wt, ".claude", "settings.json"), join(it.wt, ".claude", "settings.local.json")];
+	for (const d of dirs)
+		try {
+			for (const n of readdirSync(d)) if (n.endsWith(".plist")) out.push(join(d, n));
+		} catch {}
+	return out;
+};
+
+/**
+ * A packages or build-output folder that a tool made, at any depth of a linked worktree or a separate clone. It goes
+ * only while space is low, after its checkout was quiet for the low-space idle time, and only with its proof: the
+ * install record and a committed, unchanged lockfile (node_modules), a committed package file (Swift .build), or a
+ * valid CACHEDIR.TAG. Everything else keeps it, even when git ignores it. Never touches any other file of the checkout.
+ */
+async function deepRebuildable(it) {
+	const { wt, path, execImpl, deep } = it;
+	const rel = path.slice(wt.length + 1);
+	const dir = dirname(path);
+	if (!it.lowSpace) return "no owner and space is not low";
+	if (it.now === undefined) return "the time cannot be read";
+	if (!Array.isArray(it.look?.procs)) return "processes could not be checked";
+	if (namedByProcess(it.look.procs, [wt, realpathSync(wt)])) return "in use";
+	const named = settingNames(settingFiles(it), wt);
+	if (named) return "a background job or tool server setting names the checkout";
+	if (!(await idleLongEnough(wt, backstopOf(it), execImpl, path))) return "its checkout changed since the last restart or within the idle days";
+	it.found.idle = true;
+	try {
+		await git(["-C", wt, "check-ignore", "-q", rel], execImpl);
+	} catch {
+		return "not ignored by git";
+	}
+	try {
+		if (await git(["-C", wt, "ls-files", "--", rel], execImpl)) return "git tracks files in it";
+	} catch {
+		return "git tracks files in it";
+	}
+	if (isPythonEnv(path)) return "a Python environment";
+	if (deep.kind === "cachedir" && !hasCacheTag(path)) return "its cache mark is not valid";
+	const files = deep.kind === "node_modules" ? ["package.json", LOCKFILES.find((f) => existsSync(join(dir, f))) ?? "no-lockfile"] : deep.kind === "swift" ? ["Package.swift"] : [];
+	for (const f of files) {
+		try {
+			await git(["-C", dir, "ls-files", "--error-unmatch", "--", f], execImpl);
+			if (await git(["--no-optional-locks", "-C", dir, "status", "--porcelain", "--", f], execImpl)) throw new Error("changed");
+		} catch {
+			return "package file or lockfile not committed and unchanged";
+		}
+	}
+	const seen = readFolder(path);
+	if (seen.unreadable || seen.tooBig) return "it could not be read through";
+	if (seen.repo) return "it holds a git repository";
+	if (deep.kind === "node_modules") {
+		const at = installTime(path);
+		if (at === null) return "no install record";
+		if (seen.newest > at) return "a file in it changed after the install record was written";
 	}
 	return null;
 }
@@ -1231,7 +1319,11 @@ const NO_RULE = {
 		rebuildable: false,
 		act: "remove",
 		idle: () => null,
-		checks: [Object.assign(Object.defineProperty(({ path }) => (isAppName(basename(path)) ? "an app's own name" : null), "name", { value: "no-rule-folder app name" }), { early: true })],
+		checks: [
+			Object.assign(Object.defineProperty(({ path }) => (isAppName(basename(path)) ? "an app's own name" : null), "name", { value: "no-rule-folder app name" }), { early: true }),
+			// A clone in a code folder is the owner's own checkout: no rule knows it, and idle time never proves it spare.
+			Object.assign(Object.defineProperty(({ path }) => (existsSync(join(path, ".git")) ? "it is a git checkout, not a spare folder" : null), "name", { value: "no-rule-folder checkout" }), { early: true }),
+		],
 	},
 	"no-rule-process": { name: "no-rule-process", about: "a process no rule matches", subject: "process", owner: "parent", rebuildable: false, act: "name", idle: () => null },
 };
@@ -1316,6 +1408,161 @@ function ruleChecks(kind) {
 	];
 }
 
+// ── temporary clones ────────────────────────────────────────────────────────
+
+const HOUR_MS = 60 * 60 * 1000;
+/** The default quiet hours of a clone: nothing in it or its git folder changed for this long. */
+const CLONE_QUIET_HOURS = 3;
+/** A folder of the factory's own: a clone kept there is the factory's, never a spare. */
+const FACTORY_FOLDER = ".outcome-factory";
+const GIT_LOCK = /\.lock$/;
+const SHA = /^[0-9a-f]{40,64}$/;
+/** The most tips of one clone asked of its source in one question. */
+const SOURCE_TIPS = 500;
+const SOURCE_KEEP = {
+	missing: "a commit of it is on no branch or tag of its source folder now, or git could not say",
+	unreadable: "its source folder is gone, cannot be read, or is no git repository",
+	temporary: "its source folder is itself temporary or a clone this pass may remove",
+	borrow: "its source folder borrows git objects from it",
+};
+
+/** A real directory of this user with a `.git` folder of its own: a clone, never a linked worktree (its `.git` is a file). */
+function cloneIsPlain({ path, uid }) {
+	try {
+		const st = lstatSync(path);
+		if (st.isSymbolicLink() || !st.isDirectory()) return "not a plain directory";
+		if (typeof uid === "number" && st.uid !== uid) return "owned by another user";
+		return lstatSync(join(path, ".git")).isDirectory() ? null : "not a git clone";
+	} catch {
+		return "not a git clone";
+	}
+}
+
+/** The clone must sit inside one of the scratch or temp folders the finder named, and never in the factory's own folder. */
+function cloneInPlace({ path, cloneRoots }) {
+	if (path.split(sep).includes(FACTORY_FOLDER)) return "a clone the factory keeps in its own repository folder";
+	return Array.isArray(cloneRoots) && cloneRoots.some((r) => path !== r && within(path, r)) ? null : "it is not inside a scratch or temp folder";
+}
+
+/** Neither the clone's files nor its git folder changed within the quiet hours; the keep lifts when that change is as old. */
+function cloneQuiet(it) {
+	const quiet = (it.quietHours ?? CLONE_QUIET_HOURS) * HOUR_MS;
+	const at = changeAfter(it.path, it.now - quiet);
+	if (at === null) return null;
+	if (Number.isFinite(at)) it.memo.liftsAt = it.memo.liftsAtLow = at + quiet;
+	return "something in it or in its git folder changed within the quiet hours, or that could not be checked";
+}
+cloneQuiet.question = 7;
+
+/**
+ * Why a clone's work is not saved on a host, by plain git read from the clone alone: no changed, untracked or stashed
+ * file, no ignored file that is not a known cache, a remote on a host, every commit of every branch, tag and the
+ * detached HEAD on a branch of such a remote, no linked worktree, no borrowed or lent objects, no half-done operation
+ * and no lock. A remote that is a folder on this disk saves nothing. Null when all hold; a check that fails keeps.
+ */
+async function cloneSaved(it) {
+	const { path } = it;
+	const run = guardedGit(it.execImpl ?? execFileP);
+	const gitDir = join(path, ".git");
+	if (headGone(path)) return NO_HEAD;
+	if (namesNoRemote(gitDir)) return "it has no remote on a host";
+	const keys = (await git(["-C", path, "config", "--list", "--show-scope", "--name-only"], run)).split("\n");
+	if (keys.some((line) => {
+		const [scope, key = ""] = line.split("\t");
+		return (scope === "local" || scope === "worktree") && UNSAFE_KEY.test(key);
+	})) return "git settings that run a command or point elsewhere";
+	const [top, admin, common] = (await git(["-C", path, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], run)).split("\n");
+	if (realpathSync(top) !== realpathSync(path) || realpathSync(admin) !== realpathSync(resolve(path, common))) return UNCHECKED;
+	if (HALF_DONE.some((n) => existsSync(join(gitDir, n)))) return "a git operation is half done";
+	if (readdirSync(gitDir).some((n) => GIT_LOCK.test(n))) return "a git lock is there";
+	if (existsSync(join(gitDir, "objects", "info", "alternates"))) return "it borrows git objects from another clone";
+	if (it.lent) return "another clone borrows its git objects";
+	if (parseWorktreePorcelain(await git(["-C", path, "worktree", "list", "--porcelain"], run)).slice(1).some((t) => !t.prunable)) return "a linked worktree belongs to it";
+	const files = filesThatKeep(await readStatus(path, run));
+	if (files) return files === DIRTY_REASON ? "a changed or untracked file" : "an ignored file that is not a known cache";
+	if (await git(["-C", path, "for-each-ref", "--count=1", "refs/stash"], run)) return "a stashed file";
+	const urls = (await git(["-C", path, "config", "--local", "--get-regexp", "^remote\\..*\\.url$"], run).catch(() => "")).split("\n").map((l) => l.slice(l.indexOf(" ") + 1).trim()).filter(Boolean);
+	const hosted = urls.some(isHostRemote);
+	const sources = urls.filter((u) => !isHostRemote(u)).map((u) => localRemote(path, u));
+	if (!hosted && !sources.length) return "it has no remote on a host";
+	if (hosted && (await commitsMissingFromRemote(path, run, { revs: ["--all", "HEAD"], anyOnly: true, hostOnly: true })) === 0) return null;
+	if (!sources.length) return "a commit on a branch, tag or detached HEAD is on no branch of a host remote, or git could not say";
+	return await sourceHolds(it, run, sources);
+}
+
+/** Every commit of the clone is on a branch or tag of its source folder, asked of the source itself now; a keep reason, or null. */
+async function sourceHolds(it, run, sources) {
+	const { path, cloneRoots = [] } = it;
+	let tips;
+	try {
+		const hostShas = new Set();
+		for (const r of (await git(["-C", path, "remote"], run)).split("\n").filter(Boolean)) {
+			if (!isHostRemote(await git(["-C", path, "remote", "get-url", r], run))) continue;
+			for (const sha of (await git(["-C", path, "for-each-ref", "--format=%(objectname)", `refs/remotes/${r}/`], run)).split("\n")) hostShas.add(sha);
+		}
+		const refs = (await git(["-C", path, "for-each-ref", "--format=%(objectname)"], run)).split("\n");
+		const head = await git(["-C", path, "rev-parse", "HEAD"], run);
+		tips = [...new Set([...refs, head])].filter((sha) => SHA.test(sha) && !hostShas.has(sha));
+	} catch {
+		return SOURCE_KEEP.missing;
+	}
+	if (!tips.length || tips.length > SOURCE_TIPS) return SOURCE_KEEP.missing;
+	const reals = [];
+	for (const dir of sources) {
+		try {
+			reals.push(realpathSync(dir));
+		} catch {
+			reals.push(null);
+		}
+	}
+	// A source that borrows objects from this clone would lose them with it, whichever source holds the commits.
+	const clone = realpathSync(path);
+	if (reals.some((real) => real && [join(real, ".git"), real].some((g) => borrowsFrom(g, clone)))) return SOURCE_KEEP.borrow;
+	// One lasting source that holds every commit is enough: a source that is gone or temporary keeps the clone only when none does.
+	let why = null;
+	for (const real of reals) {
+		const r = real === null ? SOURCE_KEEP.unreadable : await askSource(real, clone, tips, run, cloneRoots);
+		if (r === null) return null;
+		why ??= r;
+	}
+	return why ?? SOURCE_KEEP.missing;
+}
+
+/** Why the source folder `real` does not hold every tip of `clone` now, asked of the source itself; null when it does. */
+async function askSource(real, clone, tips, run, cloneRoots) {
+	if (real === clone || clone.startsWith(real + sep) || real.split(sep).includes(FACTORY_FOLDER) || cloneRoots.some((r) => within(real, r))) return SOURCE_KEEP.temporary;
+	let gitDir;
+	try {
+		let bare;
+		[gitDir, bare] = (await git(["-C", real, "rev-parse", "--absolute-git-dir", "--is-bare-repository"], run)).split("\n");
+		if (!(bare === "true" ? realpathSync(gitDir) === real : realpathSync(resolve(gitDir, "..")) === real)) return SOURCE_KEEP.unreadable;
+		const keys = (await git(["-C", real, "config", "--list", "--show-scope", "--name-only"], run)).split("\n");
+		if (keys.some((line) => {
+			const [scope, key = ""] = line.split("\t");
+			return (scope === "local" || scope === "worktree") && UNSAFE_KEY.test(key);
+		})) return SOURCE_KEEP.unreadable;
+	} catch {
+		return SOURCE_KEEP.unreadable;
+	}
+	try {
+		return (await git(["-C", real, "rev-list", "--count", "--max-count=1", ...tips, "--not", "--branches", "--tags"], run)) === "0" ? null : SOURCE_KEEP.missing;
+	} catch {
+		return SOURCE_KEEP.missing;
+	}
+}
+
+/** True when the git folder `gitDir` lists objects of `clone` among its alternates. */
+function borrowsFrom(gitDir, clone) {
+	try {
+		const objects = join(gitDir, "objects");
+		return readFileSync(join(objects, "info", "alternates"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).some((l) => within(resolve(objects, l), clone));
+	} catch {
+		return false;
+	}
+}
+
+const cloneGoes = () => ({ remove: "it is a clone whose every commit a host remote's branches hold, or its source folder on this Mac holds on a branch or tag now, nothing in it is unsaved or in use, and it was quiet for the quiet hours" });
+
 // ── which checks each kind needs ────────────────────────────────────────────
 
 /** A service (an Apple launchd job) or a system process the guards would end, pause or restart: it must be named. */
@@ -1341,7 +1588,7 @@ const KINDS = {
 	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
-	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, usedLately],
+	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, makerRuns, usedLately],
 	uvEntry: [spaceIsLow, plainDir, notInUse, uvEntryFree],
 	moduleCache: [moduleListsKnown, noRepoLinks, noLockfileNeeds, noInstallRuns],
 	playwright: [openKnown, noPlaywrightNeeds, buildNotInUse],
@@ -1350,6 +1597,7 @@ const KINDS = {
 	worktree: [sessionsReadable, isLinked, gitAllows, sessionOver, notDefaultBranch, copyNotInUse, nothingOnlyHere, cachedKeep, unownedIdle, cleanCopy, worktreeGoes],
 	scratch: [plainDir, sessionsReadable, sessionOver, scratchWalk, notInUse, checkoutsSaved, scratchGoes],
 	temp: [notAnAppName, entryAge, looseAndFree, checkoutsSaved, stillLooseAfterGit],
+	clone: [cloneIsPlain, cloneInPlace, cloneQuiet, cloneNotInUse, cloneSaved, cloneGoes],
 	plainCopy: [plainDir, noGitLink, sessionsReadable, sessionOver, copyNotInUse, plainIdle, noNestedOrLinkOut, matchesPushedCommit, plainCopyGoes],
 };
 

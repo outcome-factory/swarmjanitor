@@ -154,7 +154,7 @@ test("a live rule id and a board root name the agent and session of a folder", (
 	s.seen({ path: "/cache/uv/x", rule: "uv-cache-entries" }, { remove: true });
 	const get = (p) => s.rows().find((r) => r.clearable.includes(p));
 	const pair = (p) => [get(p).agent, get(p).session];
-	assert.deepEqual(pair("/x/scratch-1"), [null, "scratch-1"]);
+	assert.deepEqual(pair("/x/scratch-1"), ["claude", "scratch-1"]);
 	assert.deepEqual(pair("/boards/b1/wt/run-7"), ["board", "run-7"]);
 	assert.deepEqual(pair("/boards/b1/wt/repo/run-8"), ["board", "run-8"]);
 	assert.deepEqual(pair("/other/run-9"), ["board", "run-9"]);

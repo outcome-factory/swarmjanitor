@@ -54,10 +54,14 @@ test("scorecard: each number of a window equals the report's number for the same
 	assert.equal(body.windows[2].numbers.diskFreedBytes, 4e9);
 });
 
-test("scorecard: a number the engine does not record is null, never zero", () => {
+test("scorecard: a number that was not measured is null, never zero", () => {
 	const dir = planted();
 	const six = read(dir).body.windows[0].numbers;
-	for (const name of ["right", "wrong", "missed", "unclassifiedGb"]) {
+	// Right and wrong come from the log's acts: the removal and the ended program stayed gone.
+	assert.equal(six.right, 2);
+	assert.equal(six.wrong, 0);
+	// Missed and left alone come from the last walk, and there is none here.
+	for (const name of ["missed", "unclassifiedGb"]) {
 		assert.ok(name in six, name);
 		assert.equal(six[name], null, name);
 	}
@@ -80,9 +84,9 @@ test("scorecard: the read starts no walk and answers the same cursor while nothi
 	assert.equal(api.answer("/v1/scorecard", new URLSearchParams(`since=${a.cursor}`)).body.changed, false);
 });
 
-test("scorecard: CPU freed sums the ended processes' CPU once the engine records it, and is null before", () => {
+test("scorecard: CPU freed sums the ended processes' CPU once the engine records it, and is 0 before", () => {
 	const dir = planted();
-	assert.equal(read(dir).body.windows[0].numbers.cpuFreed, null);
+	assert.equal(read(dir).body.windows[0].numbers.cpuFreed, 0);
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
 		{ at: iso(NOW - 2 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, subject: "process", target: "11 server-a", freedMb: 500, freedCpuPct: 12.5 } },

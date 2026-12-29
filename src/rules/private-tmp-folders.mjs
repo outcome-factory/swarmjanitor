@@ -8,9 +8,11 @@ import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
 import { fromLook, listEntries, tempSeams } from "../temp-rules.mjs";
 import { ruleFacts } from "../facts.mjs";
+import { KINDS } from "../kinds.mjs";
 
 export default {
 	...ruleFacts("private-tmp-folders"),
+	kind: KINDS.temp,
 	checks: [fromLook, ...JUDGE_CHECKS.temp],
 	find(ctx, marks) {
 		return listEntries({ ...tempSeams(ctx), root: ctx.sharedTempRoot ?? platform.sharedTempDir(), rootRe: ctx.sharedTempRe ?? platform.SHARED_TEMP_RE, own: false, unlisted: true, folders: true, idleDays: marks.idleDays });

@@ -4,7 +4,6 @@
  * names a product; a rule describes its kind by shape.
  */
 
-import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { splitExe } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -51,16 +50,57 @@ export function createQuiet() {
  * The TCP ports of process `pid` from one lsof call on it alone: `{ listening, connected }`, or null when lsof could
  * not be read. A name with `->` is a live connection; one without is a port it listens on.
  */
-export function tcpOf(pid, { execImpl = execFile } = {}) {
-	return new Promise((done) => {
-		execImpl(platform.LSOF_BIN, ["-a", "-n", "-P", "-w", "-p", String(pid), "-iTCP", "-F", "n"], { encoding: "utf8", timeout: 10_000 }, (err, out) => {
-			// lsof exits 1 with no output when the process holds no TCP socket.
-			if (err && (err.code !== 1 || out)) return done(null);
-			const names = String(out ?? "")
-				.split("\n")
-				.filter((l) => l.startsWith("n"))
-				.map((l) => l.slice(1));
-			done({ listening: names.filter((n) => !n.includes("->")).length, connected: names.filter((n) => n.includes("->")).length });
-		});
+export async function tcpOf(pid, { execImpl } = {}) {
+	const out = await platform.lsof(["-iTCP", "-F", "n"], { pids: [pid], timeout: 10_000, execImpl });
+	if (out === null) return null;
+	const names = [...platform.parseLsof(out).values()].flatMap((p) => p.files.map((f) => f.printed)).filter(Boolean);
+	return { listening: names.filter((n) => !n.includes("->")).length, connected: names.filter((n) => n.includes("->")).length };
+}
+
+/**
+ * The session a command belongs to, as a key: its scratch folder (`<scratchRoot>/<project>/<session>`), its shell
+ * snapshot name, or its working-folder file. Null when the command names none.
+ */
+function sessionKey(command, scratchRoot) {
+	if (typeof command !== "string") return null;
+	if (scratchRoot) {
+		const at = command.indexOf(`${scratchRoot}/`);
+		if (at >= 0) {
+			const parts = command.slice(at + scratchRoot.length + 1).split(/\s/)[0].split("/");
+			if (parts.length >= 2 && parts[0] && parts[1]) return `scratch:${parts[0]}/${parts[1]}`;
+		}
+	}
+	const snap = /\/\.claude\/shell-snapshots\/(snapshot-[\w.-]+?)\.sh/.exec(command);
+	if (snap) return `snapshot:${snap[1]}`;
+	const cwd = /\/(claude-[0-9a-f]{4,}-cwd)(?:\s|$)/.exec(command);
+	return cwd ? `cwd:${cwd[1]}` : null;
+}
+
+/**
+ * Gives the candidates of a rule's `found` processes (the root of each matched tree, or each match when `whole`),
+ * minus each one while a live process outside its tree is tied to the same session: the session is not gone, and it
+ * can start the program again. A process is live when the rule did not match it, or when it still has a live parent
+ * (a matched one with no live parent is a leftover itself). Every rule that ends a program whose owner is its parent
+ * runs its matches through this one check.
+ */
+export function withoutLiveSession(found, processes, scratchRoot, { whole = false } = {}) {
+	if (!found.length) return found;
+	const matched = new Set(found.map((p) => p.pid));
+	const present = new Set(processes.map((p) => p.pid));
+	const kids = new Map();
+	for (const p of processes) kids.set(p.ppid, [...(kids.get(p.ppid) ?? []), p.pid]);
+	const keyed = new Map();
+	for (const p of processes) {
+		const k = sessionKey(p.command, scratchRoot);
+		if (!k) continue;
+		const live = !matched.has(p.pid) || (p.ppid > 1 && present.has(p.ppid));
+		if (live) keyed.set(k, [...(keyed.get(k) ?? []), p.pid]);
+	}
+	return (whole ? found : roots(found)).filter((c) => {
+		const key = sessionKey(c.command, scratchRoot);
+		if (!key) return true;
+		const tree = new Set([c.pid]);
+		for (const pid of tree) for (const k of kids.get(pid) ?? []) tree.add(k);
+		return !(keyed.get(key) ?? []).some((pid) => !tree.has(pid));
 	});
 }

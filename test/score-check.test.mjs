@@ -1,0 +1,138 @@
+// The 11 scorecard numbers, each from the app and from the separate script, on a recorded log in the live line shapes
+// (the shapes of test/api-scorecard.test.mjs, taken from the engine's own act, self, spell and respawn lines) and a walk status.
+import "./_lib/hermetic-env.mjs";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { CASES, scoreCheck } from "../ops/score-check.mjs";
+import { FIELD } from "../src/score-check.mjs";
+import { readFileSync } from "node:fs";
+import { readResults } from "../src/results.mjs";
+import { scoreHour } from "../src/score-check.mjs";
+
+const NOW = Date.UTC(2026, 11, 24, 12, 0, 0);
+const HOUR = 3_600_000;
+const iso = (ms) => new Date(ms).toISOString();
+const act = (h, a) => ({ at: iso(NOW - h * HOUR), act: { done: true, ...a } });
+
+function folder({ status = true, cpu = true } = {}) {
+	const dir = mkdtempSync(join(tmpdir(), "score-check-"));
+	const lines = [
+		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
+		act(2, { act: "remove", rule: "worktrees", target: "/w/one", freedBytes: 3e9 }),
+		act(2.5, { act: "remove", rule: "temp", target: "/t/back", freedBytes: 1e9 }),
+		act(1.5, { act: "remove", rule: "temp", target: "/t/back", freedBytes: 1e9 }),
+		act(2, { act: "end", rule: "idle-tool-servers", subject: "process", target: "13 (server-c)", freedMb: 500, ...(cpu ? { freedCpuPct: 12.5 } : {}) }),
+		act(2, { act: "end", rule: "idle-tool-servers", subject: "process", target: "14 (server-d)", freedMb: 100, ...(cpu ? { freedCpuPct: 2 } : {}) }),
+		{ at: iso(NOW - 1.9 * HOUR), relief: "respawning", name: "server-d" },
+		act(2, { act: "pause", rule: "bulk-work" }),
+		{ at: iso(NOW - 3 * HOUR), self: { rssMb: 40, peakMb: 55, cpuPct: 0.5 } },
+		{ at: iso(NOW - 3 * HOUR + 60_000), self: { rssMb: 44, peakMb: 60, cpuPct: 1.5 } },
+		{ at: iso(NOW - 2 * HOUR), memorySpell: { start: iso(NOW - 2 * HOUR - 300_000), end: iso(NOW - 2 * HOUR) } },
+		{ at: iso(NOW - 4 * HOUR), cpuSpell: { start: iso(NOW - 4 * HOUR - 120_000), end: iso(NOW - 4 * HOUR) } },
+	];
+	writeFileSync(join(dir, "engine.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	if (status) {
+		const rows = [
+			{ kind: "worktrees", counts: { clearable: 2, backstop: 1, never: 0, kept: 3 }, bytes: { clearable: 5e9, backstop: 1e9, never: 0, kept: 2.5e9 }, sized: { clearable: 2, backstop: 1, never: 0, kept: 3 } },
+			{ kind: "temp", counts: { clearable: 1, backstop: 0, never: 1, kept: 0 }, bytes: { clearable: 0, backstop: 0, never: 5e8, kept: 0 }, sized: { clearable: 0, backstop: 0, never: 1, kept: 0 } },
+		];
+		writeFileSync(join(dir, "status.json"), JSON.stringify({ at: iso(NOW - 0.2 * HOUR), rows }));
+	}
+	return dir;
+}
+
+test("score check: all 11 numbers agree between the app and the script, and each adds one true line", () => {
+	const dir = folder();
+	const r = scoreCheck({ dir, now: NOW });
+	assert.deepEqual(r.lines.map((l) => l.case), CASES);
+	assert.deepEqual(r.lines.filter((l) => !l.ok), []);
+	// right: /w/one and /t/back (the later one) and server-c; wrong: the first /t/back (came back) and server-d (respawned).
+	assert.equal(r.script.right, 3);
+	assert.equal(r.script.wrong, 2);
+	assert.equal(r.app.right, 3);
+	assert.equal(r.app.wrong, 2);
+	assert.equal(r.script.missed, 3);
+	assert.equal(r.script["left-alone"], 4);
+	assert.equal(r.script["disk-freed"], 4e9);
+	assert.equal(r.script["memory-cleared"], 500);
+	assert.equal(r.script["processor-recovered"], 12.5);
+	assert.equal(r.script["programs-stopped"], 2);
+	assert.equal(r.script["hot-times"], 2);
+	assert.equal(r.script["memory-used"], 60);
+	const saved = readResults(dir).filter((l) => l.check === "score");
+	assert.equal(saved.length, 11);
+	assert.ok(saved.every((l) => l.ok === true && typeof l.at === "string"));
+	assert.deepEqual(Object.keys(saved[0]).sort(), ["at", "case", "check", "ok"]);
+});
+
+test("score check: a number the log cannot give is false in the line and null in the app; processor recovered is 0", () => {
+	const dir = folder({ status: false, cpu: false });
+	const r = scoreCheck({ dir, now: NOW });
+	const bad = r.lines.filter((l) => !l.ok).map((l) => l.case).sort();
+	assert.deepEqual(bad, ["left-alone", "missed"]);
+	assert.equal(r.app.missed, null);
+	assert.equal(r.app.unclassifiedGb, null);
+	assert.equal(r.app.cpuFreed, 0);
+});
+
+test("score check: an hours value that is no scorecard window is refused", () => {
+	const dir = folder();
+	const r1 = scoreCheck({ dir, now: NOW });
+	assert.ok(r1.lines.every((l) => l.ok));
+	assert.throws(() => scoreCheck({ dir, hours: 5, now: NOW }), /--hours/);
+});
+
+test("score hour: writes 11 score lines for 24 hours, skips under an hour, writes a fresh set after, and the engine's hour job calls it", () => {
+	const dir = folder();
+	const first = scoreHour({ dir, now: NOW });
+	assert.equal(first.length, 11);
+	assert.equal(readResults(dir).filter((l) => l.check === "score").length, 11);
+	assert.equal(scoreHour({ dir, now: NOW + 59 * 60_000 }), null);
+	assert.equal(readResults(dir).filter((l) => l.check === "score").length, 11);
+	assert.equal(scoreHour({ dir, now: NOW + HOUR })?.length, 11);
+	assert.equal(readResults(dir).filter((l) => l.check === "score").length, 22);
+	assert.match(readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8"), /scoreHour\(\{ dir \}\)/);
+});
+
+test("score hour: an empty number is ok:false in its line, never hidden", () => {
+	const dir = folder({ status: false, cpu: false });
+	const lines = scoreHour({ dir, now: NOW });
+	assert.deepEqual(lines.filter((l) => !l.ok).map((l) => l.case).sort(), ["left-alone", "missed"]);
+	const saved = readResults(dir).filter((l) => l.check === "score");
+	assert.equal(saved.length, 11);
+	assert.equal(saved.filter((l) => l.ok === false).length, 2);
+});
+
+test("score check: a planted log with a kept end, a respawned end and two ends of one program gives equal numbers", () => {
+	const dir = mkdtempSync(join(tmpdir(), "score-plant-"));
+	const lines = [
+		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
+		// stayed gone
+		act(5, { act: "end", rule: "idle-tool-servers", subject: "process", target: "21 (kept-one)", freedMb: 300, freedCpuPct: 10 }),
+		// respawned within 10 minutes: freed nothing (the respawn line names the full command)
+		act(4, { act: "end", rule: "idle-tool-servers", subject: "process", target: "22 (node back.js)", freedMb: 200, freedCpuPct: 5 }),
+		{ at: iso(NOW - 4 * HOUR + 5 * 60_000), relief: "respawning", name: "node /app/back.js --x" },
+		// two ends of one program: the last one stayed gone
+		act(3, { act: "end", rule: "idle-tool-servers", subject: "process", target: "23 (twice)", freedMb: 40, freedCpuPct: 1 }),
+		act(1, { act: "end", rule: "idle-tool-servers", subject: "process", target: "23 (twice)", freedMb: 50, freedCpuPct: 2 }),
+		// a folder that came back
+		act(2, { act: "remove", rule: "temp", target: "/t/x", freedBytes: 1e9 }),
+		act(1.5, { act: "remove", rule: "temp", target: "/t/x", freedBytes: 2e9 }),
+		{ at: iso(NOW - 3 * HOUR), self: { rssMb: 40, peakMb: 55, cpuPct: 0.5 } },
+		{ at: iso(NOW - 2 * HOUR), memorySpell: { start: iso(NOW - 2 * HOUR - 300_000), end: iso(NOW - 2 * HOUR) } },
+	];
+	writeFileSync(join(dir, "engine.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const r = scoreCheck({ dir, now: NOW });
+	const open = ["left-alone", "missed"];
+	for (const c of CASES.filter((x) => !open.includes(x))) assert.ok(Math.abs(r.app[FIELD[c]] - r.script[c]) < 1e-9, `${c}: app ${r.app[FIELD[c]]} script ${r.script[c]}`);
+	// right: kept-one, twice (its last end), the second /t/x. wrong: the respawned one and the first /t/x.
+	assert.equal(r.script.right, 3);
+	assert.equal(r.script.wrong, 2);
+	assert.equal(r.script["programs-stopped"], 3);
+	assert.equal(r.script["memory-cleared"], 350);
+	assert.equal(r.script["processor-recovered"], 12);
+	assert.equal(r.script["disk-freed"], 2e9);
+});

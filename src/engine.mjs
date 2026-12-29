@@ -76,6 +76,8 @@ export const MARKS = {
 	fastDeadlineMs: 2 * 60_000,
 	slowDeadlineMs: 10 * 60_000,
 	clearDeadlineMs: 90 * 60_000,
+	// The most a walk waits for its look (the process list, the owner records): past it the walk ends with the rest "look".
+	lookMaxMs: 5 * 60_000,
 };
 
 const MB = 1048576;
@@ -110,18 +112,50 @@ export const packHeap = globalThis.gc && (() => globalThis.gc({ type: "major", e
  * The hour line: Swarm Janitor's own CPU over the window since the last call, as a percent of one core. `read()`
  * gives its CPU time so far in milliseconds (null when unknown). The first call only sets the start.
  */
-export function selfMeter(read, { now = Date.now, maxPct = MARKS.selfMaxPct } = {}) {
+export function selfMeter(read, { now = Date.now, maxPct = MARKS.selfMaxPct, held = null } = {}) {
 	let last = null;
-	return async () => {
+	let started = false;
+	// `held` keeps the window across a restart (`self-meter.json` beside the lock, as `self-peak.json` keeps the memory peak):
+	// `{ at, usedMs }`, the window's start and the CPU the window has used so far. A release restart then goes on with the
+	// same window instead of cutting the hour short. A window over two hours old, or an unreadable file, starts afresh.
+	const meter = async () => {
 		const cpuMs = await read();
 		const at = now();
 		if (cpuMs == null) return null;
+		if (!started) {
+			started = true;
+			try {
+				const kept = held?.load();
+				if (Number.isFinite(kept?.at) && Number.isFinite(kept?.usedMs) && kept.at <= at && at - kept.at < 2 * MARKS.selfHourMs) {
+					last = { cpuMs: cpuMs - kept.usedMs, at: kept.at };
+					return null;
+				}
+			} catch {}
+		}
 		const before = last;
 		last = { cpuMs, at };
+		if (held && !before) save(cpuMs, at);
 		if (!before || at <= before.at) return null;
 		const pct = Math.round(((cpuMs - before.cpuMs) / (at - before.at)) * 100 * 1000) / 1000;
+		save(cpuMs, at);
 		return { cpuMs, windowMs: at - before.at, pct, over: pct > maxPct };
 	};
+	let savedAt = -Infinity;
+	const save = (cpuMs, at) => {
+		savedAt = at;
+		try {
+			held?.save({ at: last.at, usedMs: cpuMs - last.cpuMs });
+		} catch {}
+	};
+	/** Saves the window's CPU so far; called once a minute, so a restart loses at most that minute. */
+	meter.keep = async () => {
+		try {
+			const cpuMs = await read();
+			const at = now();
+			if (cpuMs != null && last && at - savedAt >= 60_000) save(cpuMs, at);
+		} catch {}
+	};
+	return meter;
 }
 
 /**

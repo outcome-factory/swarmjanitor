@@ -272,10 +272,14 @@ pub struct Pass {
 #[derive(Debug)]
 pub struct Walker {
     tree: Tree,
+    /// The trees of the other roots this walker has read, one each, so a loop that walks many roots repeats each root
+    /// from its own tree. With one tree for all roots, each root evicted the last one's and every timed walk opened
+    /// every folder again (17,000 folders, about 70 seconds of CPU each walk, measured on a live Mac).
+    shelf: Vec<Tree>,
     cap: usize,
-    /// Roots too big for the cap: the time of their last count and the folders it found. The walker keeps one tree
-    /// for all roots, so a root past the cap has none to repeat from and each pass reads it whole; `pass_root` and
-    /// `apply_root` read it again only after `big_repeat`.
+    /// Roots too big for the cap: the time of their last count and the folders it found. A root past the cap has no
+    /// tree to repeat from and each pass reads it whole; `pass_root` and `apply_root` read it again only after
+    /// `big_repeat`.
     big: Vec<(String, Instant, usize)>,
     big_repeat: Duration,
     /// Where the counts of `big` are kept between two starts (`bigroots.rs`); none keeps them in memory only.
@@ -286,6 +290,7 @@ impl Default for Walker {
     fn default() -> Walker {
         Walker {
             tree: Tree::default(),
+            shelf: Vec::new(),
             cap: TREE_CAP,
             big: Vec::new(),
             big_repeat: BIG_REPEAT,
@@ -396,7 +401,8 @@ impl Walker {
         if let Some(held) = self.held(root) {
             return held;
         }
-        if self.tree.len() == 0 || self.tree.name(0) != root.as_bytes() {
+        self.select(root);
+        if self.tree.len() == 0 {
             let named: Vec<&str> = dirty
                 .iter()
                 .map(|d| d.trim_end_matches('/'))
@@ -412,11 +418,33 @@ impl Walker {
 
     /// Bytes the cache holds now.
     pub fn bytes(&self) -> usize {
-        self.tree.bytes()
+        self.tree.bytes() + self.shelf.iter().map(Tree::bytes).sum::<usize>()
     }
 
     pub fn folders(&self) -> usize {
-        self.tree.len()
+        self.tree.len() + self.shelf.iter().map(Tree::len).sum::<usize>()
+    }
+
+    /// Makes `self.tree` the tree of `root` (empty when there is none): the tree held now goes to the shelf, and the
+    /// shelved tree of `root` comes out of it.
+    fn select(&mut self, root: &str) {
+        if self.tree.len() > 0 && self.tree.name(0) == root.as_bytes() {
+            return;
+        }
+        let held = std::mem::take(&mut self.tree);
+        if held.len() > 0 {
+            self.shelf.push(held);
+        }
+        if let Some(i) = self.shelf.iter().position(|t| t.name(0) == root.as_bytes()) {
+            self.tree = self.shelf.swap_remove(i);
+        }
+    }
+
+    /// The most folders the tree of the root being read may keep: the cap of one tree, less what the shelf holds, and
+    /// never past `SHELF_CAP` folders in all.
+    fn room(&self) -> usize {
+        let shelved: usize = self.shelf.iter().map(Tree::len).sum();
+        self.cap.min(SHELF_CAP.saturating_sub(shelved))
     }
 
     /// The repeat pass fed by the file event stream: `dirty` holds the folders the stream named. Each one that is still
@@ -424,7 +452,7 @@ impl Walker {
     /// full pass that runs as the fallback (a rescan request, a restart, the slow cadence) still sees the same times.
     pub fn pass_events(&self, dirty: &[&str]) -> Pass {
         let mut out = Pass {
-            folders: self.tree.len(),
+            folders: self.folders(),
             ..Pass::default()
         };
         for d in dirty {
@@ -458,17 +486,15 @@ impl Walker {
         on_changed: &mut dyn FnMut(&std::path::Path),
     ) -> Pass {
         let mut out = Pass::default();
-        let old_root = if self.tree.len() > 0 && self.tree.name(0) == root.as_bytes() {
-            Some(0)
-        } else {
-            None
-        };
+        self.select(root);
+        let old_root = if self.tree.len() > 0 { Some(0) } else { None };
         // A repeat pass that finds every folder as it was keeps the one tree it has: no second copy is built, so the
         // old and the new tree are never alive together (the common case; a change falls through to the rebuild).
         if old_root.is_some() && unchanged(&self.tree, 0, &mut PathBuf::from(root), pacer) {
             out.folders = self.tree.len();
             return out;
         }
+        let cap = self.room();
         let old = std::mem::take(&mut self.tree);
         let mut fresh = Tree::default();
         let mut path = PathBuf::from(root);
@@ -479,7 +505,7 @@ impl Walker {
         let mut sink = Sink {
             out: &mut out,
             over: false,
-            cap: self.cap,
+            cap,
             streamed: 0,
             on_changed,
         };
@@ -497,7 +523,8 @@ impl Walker {
     /// ignored. With no known tree for `root` it does one full pass. The stream names the folder whose entries
     /// changed; a rescan request (`MustScanSubDirs`) is the caller's call to `pass`.
     pub fn apply(&mut self, root: &str, dirty: &[String], pacer: &mut Pacer) -> Pass {
-        if self.tree.len() == 0 || self.tree.name(0) != root.as_bytes() {
+        self.select(root);
+        if self.tree.len() == 0 {
             return self.pass_with(root, pacer, &mut |_| {});
         }
         // The dirty folders and each folder above them, up to the root: the only folders the walk goes into.
@@ -518,6 +545,7 @@ impl Walker {
                 }
             }
         }
+        let cap = self.room();
         let old = std::mem::take(&mut self.tree);
         let mut fresh = Tree::default();
         let mut out = Pass::default();
@@ -532,7 +560,7 @@ impl Walker {
         let mut sink = Sink {
             out: &mut out,
             over: false,
-            cap: self.cap,
+            cap,
             streamed: 0,
             on_changed: &mut collect,
         };
@@ -589,6 +617,8 @@ fn epoch_s() -> u64 {
 /// The most folders one tree keeps. A walk over a bigger tree lets the tree go and only counts the rest of its folders:
 /// the counts are all the loop reads from a pass, and 967,000 folders of names held about 12 MB, over the 5 MB bar.
 const TREE_CAP: usize = 32_768;
+/// The most folders all the trees together keep (about 1.5 MB at the 12 bytes a folder measured above).
+const SHELF_CAP: usize = 131_072;
 /// How long a root past the cap goes uncounted by the loop (a week). The count is a figure of the `walk` line only, and
 /// one whole count of a million folders costs minutes of CPU, so it is taken rarely and kept across a restart.
 const BIG_REPEAT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -772,6 +802,38 @@ mod tests {
             vec![format!("{r}/a/x"), format!("{r}/a/x/new")]
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_walk_over_many_roots_repeats_each_root_with_no_folder_opened() {
+        let base = std::env::temp_dir().join(format!("sj-roots-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let roots: Vec<String> = ["one", "two", "three"]
+            .iter()
+            .map(|n| {
+                fs::create_dir_all(base.join(n).join("a/x")).unwrap();
+                base.join(n).to_str().unwrap().to_string()
+            })
+            .collect();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut w = Walker::new();
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        let sweep = |w: &mut Walker, pacer: &mut Pacer| {
+            roots.iter().fold((0, 0), |(o, f), r| {
+                let p = w.pass_root(r, pacer, &mut |_| {});
+                (o + p.opened, f + p.folders)
+            })
+        };
+        assert_eq!(sweep(&mut w, &mut pacer), (9, 9));
+        // The second sweep over the same roots reads no folder: each root repeats from its own tree.
+        assert_eq!(sweep(&mut w, &mut pacer), (0, 9));
+        assert_eq!(w.folders(), 9);
+        // A change in one root opens only that root's changed folder and the new one under it.
+        fs::create_dir(base.join("two/a/x/new")).unwrap();
+        let (opened, folders) = sweep(&mut w, &mut pacer);
+        assert_eq!((opened, folders), (2, 10));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

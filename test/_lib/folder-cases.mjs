@@ -7,7 +7,8 @@
  *     alive?: [pid], openFiles?: [path], cwds?: [path], processes?: [{ pid, command }], lowSpace?: bool, boards?: [{ runs: { id: state } } | { tickets: { id: stage } }] (tickets: a board whose `work` folder is `work` under the root),
  *     expect: [{ path, verdict: "go", act } | { path, verdict: "keep", reason }], left: [path] }
  *
- * A git scene: a `repo` may have a `remote` (a bare clone at that path, which the repo then fetches, as after a push) and `worktrees`
+ * A git scene: a `repo` may have a `remote` (a bare clone at that path, which the repo then fetches, as after a push), a `hostRemote`
+ * (the address of a host, with the tracking branch holding the commit), an `extraCommit` that no remote holds, a `stash`, and `worktrees`
  * ([{ path, branch?, detached?, push?, locked?, changed?: { name: text }, untracked?: { name: text } }], each a linked worktree
  * with one commit of its own). `registry` ({ baseRepo, listed?: [path] }) is the desktop app's worktree registry and `sessions`
  * ([{ cwd, archived }]) its session records; with either, the owners read them. `uv` ({ cacheDir, holders?: [pid] }) is a uv
@@ -16,6 +17,8 @@
  * Every path is relative to the root; a `repo` is a git checkout with one commit (`ignore`: the names its .gitignore holds; `tracked`: files it commits, `{ name: text }`). `$ROOT` in a string of `ctx`, `marks`, `content` or `to` stands for the root. A key of
  * `ctx` that ends in `Re` is a pattern. `ageDays` is how old the entry's modified time is when the judge runs (default 60);
  * the judge runs `laterDays` (default 40) after the files were written, so that is also how old their change time is.
+ * A `repo` with `cloneOf` (a path of an earlier `repo`) is made by `git clone` from it, with `extraRemote` (a second remote, a path) and `extraCommit`; the source repo may carry
+ * `afterClones` (`dropBranch`, `dropBranchKeepTag`, `gone`, `notGit`: what it does once its clones exist) and `borrowsFrom` (a path whose objects it borrows).
  * `bootedDaysAgo` (default 30) is when the Mac last started. `left` lists the tree entries the rule does not find.
  */
 
@@ -69,7 +72,16 @@ function plant(root, tree, now) {
 		const path = join(root, e.path);
 		mkdirSync(dirname(path), { recursive: true });
 		if (e.type === "link") symlinkSync(e.to.replaceAll("$ROOT", root), path);
-		else if (e.type === "repo") {
+		else if (e.type === "repo" && e.cloneOf) {
+			// A clone of another planted repository, as git makes it: its tracking branches are as after a fetch.
+			execFileSync("git", ["clone", "-q", join(root, e.cloneOf), path]);
+			if (e.extraRemote) git(path, "remote", "add", "lasting", join(root, e.extraRemote));
+			if (e.extraCommit) {
+				writeFileSync(join(path, "more.txt"), "more\n");
+				git(path, "add", "more.txt");
+				git(path, "commit", "-q", "-m", "more");
+			}
+		} else if (e.type === "repo") {
 			// A git checkout with one commit; what its entries ignore is `ignore`, so a folder of them is no local change.
 			mkdirSync(path, { recursive: true });
 			writeFileSync(join(path, ".gitignore"), `${(e.ignore ?? []).join("\n")}\n`);
@@ -85,13 +97,42 @@ function plant(root, tree, now) {
 				git(path, "remote", "add", "origin", remote);
 				git(path, "fetch", "-q", "origin");
 			}
+			// A remote that is a host (a made-up address): its tracking branch holds the commit, as after a push.
+			if (e.hostRemote) {
+				git(path, "remote", "add", "origin", e.hostRemote);
+				git(path, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+			}
+			if (e.extraCommit) {
+				writeFileSync(join(path, "more.txt"), "more\n");
+				git(path, "add", "more.txt");
+				git(path, "commit", "-q", "-m", "more");
+			}
+			if (e.stash) {
+				writeFileSync(join(path, "a.txt"), "stashed\n");
+				git(path, "stash", "-q");
+			}
 			if (e.worktrees) plantWorktrees(root, e, e.worktrees);
 		} else if (e.type === "file") writeFileSync(path, e.bytes ? "x".repeat(e.bytes) : (e.content ?? "x").replaceAll("$ROOT", root));
 		else mkdirSync(path, { recursive: true });
 	}
+	// What the source of a clone does after the clones were made: it drops its branch (and may keep a tag), goes, is no repository, or borrows from a clone.
+	for (const e of tree) {
+		const at = join(root, e.path);
+		if (e.afterClones === "dropBranch" || e.afterClones === "dropBranchKeepTag") {
+			if (e.afterClones === "dropBranchKeepTag") git(at, "tag", "v1");
+			git(at, "checkout", "-q", "--detach");
+			git(at, "branch", "-q", "-D", "trunk");
+		}
+		if (e.afterClones === "notGit") rmSync(join(at, ".git"), { recursive: true, force: true });
+		if (e.borrowsFrom) {
+			mkdirSync(join(at, ".git", "objects", "info"), { recursive: true });
+			writeFileSync(join(at, ".git", "objects", "info", "alternates"), `${join(root, e.borrowsFrom, ".git", "objects")}\n`);
+		}
+	}
+	for (const e of tree) if (e.afterClones === "gone") rmSync(join(root, e.path), { recursive: true, force: true });
 	// Ages last, so a folder keeps the time set for it after its children are written.
 	for (const e of tree) {
-		if (e.type === "link") continue;
+		if (e.type === "link" || e.afterClones === "gone") continue;
 		const at = new Date(now - (e.ageDays ?? 60) * DAY);
 		utimesSync(join(root, e.path), at, at);
 	}

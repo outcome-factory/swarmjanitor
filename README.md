@@ -23,12 +23,16 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard still tries the same one-command rule when the Mac app's helper is off).
 - **`swarmjanitor update`** moves the installed git checkout to the newest release, never to a merge between two releases. It
-  restarts the engine through launchd, after building the probe again, whenever the code the engine started from
-  (`engine.json` beside its lock) differs from the installed copy. While the engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
+  restarts the engine through launchd, after building the probe again, whenever a file the Node engine runs differs between the code it started from
+  (`engine.json` beside its lock) and the installed copy. While the engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
   is left running, and a later run restarts it once the walk ends. Nothing else restarts it for new code, so one release is one restart. The update job runs it with `--auto` every 5 minutes, which does nothing unless
-  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. A release is made at most once a day, from the
-  commit of main that passed the daily run of every check, and only when the code an installed copy runs changed
-  (`.github/workflows/release.yml`); a fix that cannot wait is released by starting that workflow by hand. The same run loads the engine job again when its file exists but the job is not loaded, and prints
+  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. Each merge to main that changes what an installed copy runs
+  (`src/`, `bin/`, `mac/` except its tests, `rust/` except its tests, `package.json`, `ops/error-tickets.mjs`; one list, `ops/release.mjs`) is released at once by
+  `.github/workflows/release.yml`, with the next version after the newest release tag; a merge of only words, tests or CI files makes none. Two merges
+  close together never repeat a version, since each run compares main with the newest tag and a later run covers what an earlier one missed. Nothing waits
+  for a schedule: the daily run of `ci` is a safety check and starts no release. A pull request whose merge makes a release shows the job `release due`
+  (skipped when it makes none; not a required check). A release can also be started by hand. An update restarts only the engine whose own files changed:
+  a release that changes only `rust/` builds and restarts the Rust engine and leaves the Node engine running, and one that changes only the Node files does the reverse. The same run loads the engine job again when its file exists but the job is not loaded, and prints
   `loaded the engine job again`. A reload of a job tries its bootstrap for about 10 seconds, until launchd has let go
   of the old job, and a failed one names launchctl's own error. The engine names the commit it runs in its start line
   and in each self line (`commit`), and at start brings an update job written by an older setup up to date.
@@ -133,7 +137,7 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"heavy":false,"tried":{...}}}`, gives the highest level, `heavy` (true when one command of an agent held over 40 percent of the memory in any pass of the spell), the memory of the
   processes ended in it, what its passes tried (`tried`: process lists read, most candidates, acts, folders removed) and, when `freedMb` is 0, `why` no act was possible, and each hand step the engine can see: an app of the owner's that quit during the spell
   (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
-  is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
+  is kept in `~/.swarmjanitor/spell.json` (the Rust engine: `rust-spell.json`) and goes on in the next engine; when that one starts cool, the line ends at
   the stop and says `"cut":"engine stopped"`.
 - **Memory heat ends within 5 minutes:** when a spell starts, the process list is read at once and every 5 seconds, and the
   rebuildable cache folders (rules marked rebuildable) are removed at once, largest first, in a short walk beside it. While a spell lasts, idle tool server copies go even under an open session,
@@ -235,6 +239,18 @@ does one whose ticket the board does not know; the report names it. With no `wor
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
 
+### Docker images (`src/docker-images.mjs`)
+
+An image is no folder, so this is no rule file: the slow walk calls one pass, at most every 5 minutes, for each Docker that
+already runs (a socket that exists; it starts no Docker and no virtual machine, and ends at 60 seconds). An image goes,
+while space is low, when no container uses it (running or stopped), it has a registry digest, no other image is built on it,
+its own registry confirms now that it still has that digest, and the engine has seen it unused for 24 hours (Docker does not
+say; the first sight is kept in `docker-images.json` in the settings folder). It goes by `docker image rm <id>`, with no
+force, one at a time; a Colima then trims its disk (`fstrim`), and the bytes counted as freed are what the Mac's disk shows.
+The registry is asked only for the name and digest, with no credential: an answer of sign-in, no answer or no digest keeps
+the image. Containers, volumes, networks and the virtual machine are never touched. `test/docker-cases/images.json` holds
+the cases the Node and the Rust judge (`rust/src/dockerimages.rs`) both give the same verdict on.
+
 ## Relief
 
 What the judge lets go goes through relief (`src/relief.mjs`), in this order, on every run of either loop:
@@ -251,7 +267,7 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
   removed folder that is there again), by any rule, is respawning, kept in
-  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB. A list an older engine wrote (bare names) is dropped.
+  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB, and keeps a cache while a program that makes it again (npm or npx for the npm caches, go, swift and the like) runs. A list an older engine wrote (bare names) is dropped.
 
 Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
@@ -346,7 +362,8 @@ engine removes something it should not, or stops, set it back to `node`: no buil
 - The switch writes one key of `settings.json` and keeps every other key, the logs, the day in progress and the alert
   hour. A `settings.json` that is not a JSON object is never overwritten.
 - The Rust acts (`rust/src/act.rs`) are the five acts above with the same checks. The Rust engine's loop does not call
-  them yet; until it does, the Rust engine only reads and logs.
+  them yet; until it does, the Rust engine only reads and logs, and `swarmjanitor engine rust` is refused with a reason
+  so that cleaning never stops.
 - A Mac with no Rust and no Node can run the release binary `swarmjanitor-rs`: it links only system libraries, and the
   `mac` job of CI runs it with neither on the path.
 
@@ -427,9 +444,21 @@ npm test                          # Node tests (test/*.test.mjs); the engine tes
 
 CI runs both on macOS, Swift first.
 
+## The hourly totals
+
+The engine log is cut at 5 MB and holds about seven hours, so a window cannot read it each time. `src/totals.mjs` keeps a small history beside it: `totals/<day>.json.gz` in `~/.swarmjanitor`, one file for each UTC day. For each hour and each combination of app, company, type, source, agent, session and rule it keeps what the acts did: `count` (acts that took), `bytes` (space won), `mb` (memory won) and `kept` (acts that did not take, the item was kept). It keeps the five largest single items of each hour by space and by memory too. Acts are added as they happen. At the first start the hours the log still holds are filled from it. A year stays a few MB (the test sets 20 MB as the limit), and a read of 30 days (`readTotals`) takes a few tens of milliseconds. Files older than 400 days go.
+
+At the end of each hour the kept totals of that hour are added up again from the log and compared. One line `{ "at", "check": "history-hour", "case": "<hour in UTC>", "ok" }` goes to `results.jsonl` (the writer in `src/results.mjs`). The first run writes a line for each full hour the log holds, including hours with no act; the hour the log starts in is partial and gets no line. `history.jsonl` is separate: it holds only how many items each rule looked at.
+
+### How much it helped
+
+`GET /v1/help` and the "How much it helped" panel of the window give the numbers an owner can repeat, each opening the words that say how it is worked out (`src/help.mjs`, read from the engine log like `report --since`): space won and per day; when the disk would have been full without it (the free space at each reading less all that was cleared since the start of the period; it assumes the leftovers would have stayed, and the line is followed to zero when it has not reached it, marked "about"); memory won; how long the Mac was hot (memory and CPU spells joined); and the share each company and source made of the space won. A number the log does not hold shows as not measured, never 0. The panel makes no claim about agents or tokens: the logs cannot show them, because the number of agents changes for many other reasons, and that needs a trial with Swarm Janitor on and off.
+
+`node scripts/help-check.mjs` works the same five numbers out again from the raw log with sums of its own, compares them with what the panel gets, and adds one line for each to `results.jsonl` (append only, through `src/results.mjs`): `{ "at", "check": "help", "case": "space|disk-full-date|memory|hot-time|maker-share", "ok" }`. A number that is empty is false.
+
 ## The scorecard in the app
 
-The menu bar window of the Mac app has a Scorecard section. A picker sets the period (last 6 hours, day, week or month). Rows show what was right, wrong and missed, the disk, memory and CPU freed, the engine's own memory and CPU, and the times it stepped in. A graph below them draws each hot spell, memory and CPU apart. A number the engine does not record yet reads "Not measured yet", and with the engine off the section says so. The app reads it from `/v1/scorecard`.
+The menu bar window of the Mac app has a Scorecard section. A picker sets the period (last 6 hours, day, week or month). Rows show what was right, wrong and missed, the disk, memory and CPU freed, the engine's own memory and CPU, and the times it stepped in. A graph below them draws each hot spell, memory and CPU apart. A number that was not measured reads "Not measured yet", and with the engine off the section says so. The app reads it from `/v1/scorecard`.
 
 ## The API for the dashboard
 
@@ -437,7 +466,7 @@ The engine answers a dashboard through one written contract, [docs/api/openapi.j
 1.4.0, an example answer for each read and each action). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
 open it; there is no network port. Reads (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
 `/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
-or by maker), `/v1/totals` (the help so far today), `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number the engine does not record yet is null, never zero), `/v1/plan` (what a run would do now: how many things, how much space, in plain
+or by maker), `/v1/totals` (the help so far today), `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number that was not measured is null, never zero; the rule of each is in docs/api/scorecard.md), `/v1/plan` (what a run would do now: how many things, how much space, in plain
 kinds, and the time of the walk it comes from) and `/v1/counts` (agents that run, agents that stopped and are not cleared yet, and
 things cleared and times it stepped in over the last hour, day and week). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
 answers `{ "changed": false }` while nothing changed. Answers come from what the engine keeps (its state, `status.json`, `report.json`,

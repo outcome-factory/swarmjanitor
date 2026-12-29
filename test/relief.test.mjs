@@ -237,7 +237,10 @@ test("relief-denied: an act refused for want of permission is only named for a d
 	const goes = () => [folder("/t/root-owned", 9), folder("/t/fine", 1)];
 	const first = await make().run(goes());
 	assert.deepEqual([first.acted, first.named], [1, []]);
-	assert.equal(lines[0].class, "relief:EACCES");
+	// A refusal is handled (named for a day), so it carries no error class and is not sent as an error.
+	assert.equal(lines[0].class, undefined);
+	assert.equal(lines[0].relief, "remove");
+	assert.ok(lines[0].next);
 
 	// The next run, and a restarted engine, name it and do not try it again.
 	const again = make();
@@ -308,4 +311,44 @@ test("a hold stays in paused.json while no SIGCONT could be sent, and a later re
 	await relief.resume(() => false);
 	assert.deepEqual(signals, [[60, "SIGSTOP"], [60, "SIGCONT"]]);
 	assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")), []);
+});
+
+test("a resume that is still running is returned, never started again, so one pause gets one resume act", async () => {
+	let release;
+	const gate = new Promise((r) => (release = r));
+	const acts = [];
+	const relief = createRelief({
+		now: () => 1_000_000,
+		act: async (item) => {
+			acts.push(item.act);
+			if (item.act === "pause") return { paused: true };
+			await gate; // the act queue is busy
+			return { resumed: true };
+		},
+	});
+	await relief.run([proc(50, "/opt/agent", 10, { act: "pause" })], { pressed: () => false });
+	const calls = [];
+	for (let i = 0; i < 5; i++) calls.push(relief.resume(() => false));
+	release();
+	await Promise.all(calls);
+	assert.equal(acts.filter((a) => a === "resume").length, 1);
+	assert.equal(calls[0], calls[4]);
+	// Once done, a later resume runs again.
+	assert.notEqual(relief.resume(() => false), calls[0]);
+});
+
+test("expired-hold-list: a save drops entries older than their window and keeps a kept folder", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "expired-"));
+	const c = clock();
+	const old = c.now();
+	writeFileSync(join(dir, "denied.json"), JSON.stringify([["/t/old-denied", old], ["/t/new-denied", old + RELIEF.deniedMs]]));
+	writeFileSync(join(dir, "respawning.json"), JSON.stringify([["/t/old-back", old], ["/t/kept", old, 1]]));
+	writeFileSync(join(dir, "ended-day.json"), JSON.stringify([["/opt/old-cmd", old]]));
+	c.add(RELIEF.respawnHoldMs + 1);
+	const r = createRelief({ now: c.now, dir, act: async () => ({ ended: "stopped" }) });
+	await r.run([proc(1, "/opt/fresh", 50)], { pressed: () => true });
+	const read = (f) => JSON.parse(readFileSync(join(dir, f), "utf8")).map((e) => e[0]);
+	assert.deepEqual(read("denied.json"), ["/t/new-denied"]);
+	assert.deepEqual(read("respawning.json"), ["/t/kept"]);
+	assert.deepEqual(read("ended-day.json"), ["/opt/fresh"]);
 });

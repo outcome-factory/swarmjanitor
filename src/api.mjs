@@ -15,21 +15,23 @@ import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
+import { EXPLAIN, helpNumbers } from "./help.mjs";
 import { readHistory } from "./history.mjs";
 import { HOUR_MS } from "./hourly.mjs";
+import { OTHER_KIND } from "./kinds.mjs";
 import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
+import { clearedLines } from "./totals.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
-const API_VERSION = "1.4.0";
+const API_VERSION = "1.5.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const MINUTE_MS = 60_000;
 // The scorecard's windows, each ending now.
 const WINDOWS = [["6h", 6 * HOUR_MS], ["1d", 24 * HOUR_MS], ["1w", 7 * 24 * HOUR_MS], ["1mo", 30 * 24 * HOUR_MS]];
-// What the engine does not record yet: each is null, never zero, until a line for it exists in the log.
-const NOT_MEASURED = { right: null, wrong: null, missed: null, unclassifiedGb: null };
-const MEASURED = ["diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
+// A number that was not measured is null, never zero: it stays null until the log or the last walk holds what it needs.
+const MEASURED = ["right", "wrong", "missed", "unclassifiedGb", "diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
 const WHY = {
 	clearable: "the judge lets it go now",
 	backstop: "no owner is known and it changed lately: it goes once unchanged since the last restart or for the idle days",
@@ -37,31 +39,26 @@ const WHY = {
 	kept: "kept for now: its owner is alive or unread, it is in use, it holds unsaved work, or its rule is off",
 };
 
-/** The plain kind of each rule that clears folders, for a dashboard that shows what a run would do. A rule not listed is "other". */
-const PLAIN_KINDS = {
-	worktrees: ["worktrees", "Old worktrees and copies"],
-	"plain-copies": ["worktrees", "Old worktrees and copies"],
-	"session-scratch": ["leftovers", "Leftovers of finished sessions"],
-	"gone-session-leftover": ["leftovers", "Leftovers of finished sessions"],
-	"finished-board-runs": ["leftovers", "Leftovers of finished sessions"],
-	"listed-run-folders": ["leftovers", "Leftovers of finished sessions"],
-	"gone-job-app": ["leftovers", "Leftovers of finished sessions"],
-	"dev-caches": ["caches", "Caches and downloads that can be built again"],
-	"module-caches": ["caches", "Caches and downloads that can be built again"],
-	"uv-cache-entries": ["caches", "Caches and downloads that can be built again"],
-	"playwright-browsers": ["caches", "Caches and downloads that can be built again"],
-	"rebuildable-folders": ["caches", "Caches and downloads that can be built again"],
-	"idle-node-modules": ["caches", "Caches and downloads that can be built again"],
-	"chrome-copies": ["caches", "Caches and downloads that can be built again"],
-	"claude-vm-images": ["caches", "Caches and downloads that can be built again"],
-	"temp-entries": ["temp", "Temporary files"],
-	"private-tmp-folders": ["temp", "Temporary files"],
-	"no-rule-folder": ["temp", "Temporary files"],
-	"test-folders": ["tests", "Folders of finished test runs"],
-	"dead-test-runs": ["tests", "Folders of finished test runs"],
-	"orphan-test-run": ["tests", "Folders of finished test runs"],
-};
-const plainKind = (rule) => PLAIN_KINDS[rule] ?? ["other", "Other folders"];
+/**
+ * The two numbers of a walk: `missed` (things the judge lets go now that are still there) and `unclassifiedGb` (the
+ * measured size of what it left alone, in gigabytes, each folder counted once). A size none was measured for is null.
+ */
+function walkNumbers(status) {
+	const rows = status?.rows ?? [];
+	const LEFT = STATES.filter((s) => s !== "clearable");
+	let missed = 0;
+	let bytes = 0;
+	let sized = 0;
+	for (const row of rows) {
+		missed += row.counts?.clearable ?? 0;
+		for (const st of LEFT) {
+			bytes += num(row.bytes?.[st]) ?? 0;
+			sized += num(row.sized?.[st]) ?? 0;
+		}
+	}
+	return { missed, unclassifiedGb: sized ? Math.round((bytes / 1e9) * 100) / 100 : null };
+}
+
 /** The periods of `counts`, newest window each: the last hour, the last 24 hours and the last 7 days. */
 const PERIODS = [["hour", HOUR_MS], ["day", 24 * HOUR_MS], ["week", 7 * 24 * HOUR_MS]];
 const RUN_ANSWERS = {
@@ -114,7 +111,7 @@ const oneOf = (q, name, allowed, fallback) => {
  * The API over the settings folder `dir`. `state()` gives the engine's live state `{ version, commit, startedAt,
  * verdict, reading, self }`. `run()` starts a pass and gives "started", "waits" or "running". `answer(path, query)` gives `{ status, body }`; `listen()` and `close()` run the socket.
  */
-export function createApi({ dir, state, run = null, now = Date.now }) {
+export function createApi({ dir, state, run = null, now = Date.now, kindOf = () => OTHER_KIND }) {
 	const epoch = now();
 	const cursors = new Map();
 	let counter = 0;
@@ -218,7 +215,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			for (const row of status?.rows ?? []) {
 				const things = row.counts?.clearable ?? 0;
 				if (!things) continue;
-				const [kind, label] = plainKind(row.kind);
+				const [kind, label] = kindOf(row.kind);
 				const k = kinds.get(kind) ?? { kind, label, things: 0, bytes: 0, sized: 0 };
 				k.things += things;
 				k.bytes += num(row.bytes?.clearable) ?? 0;
@@ -275,20 +272,32 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			// Every number comes from afterNumbers, the one the proof command `report --since` prints, so the two agree.
 			const to = Math.floor(now() / MINUTE_MS) * MINUTE_MS;
 			const lines = engineLog();
+			// missed and unclassifiedGb come from the last walk (status.json), and only when that walk falls inside the window.
+			const status = readJson(statusFile(dir));
+			const walkedAt = Date.parse(status?.at);
 			const windows = WINDOWS.map(([window, ms]) => {
 				const range = { from: to - ms, to };
 				const n = afterNumbers(lines, range);
 				const hot = n.covered ? [...spellPoints(lines, "memory", range), ...spellPoints(lines, "cpu", range)].sort((a, b) => a.at - b.at).map(({ at, ...p }) => p) : null;
-				const numbers = { ...NOT_MEASURED, ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
-				if (n.covered) Object.assign(numbers, { diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, cpuFreed: n.freedCpuPct, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
+				const numbers = { ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
+				if (n.covered) Object.assign(numbers, { right: n.right, wrong: n.wrong, diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, cpuFreed: n.freedCpuPct, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
+				if (n.covered && walkedAt >= range.from && walkedAt <= to) Object.assign(numbers, walkNumbers(status));
 				return { window, from: new Date(range.from).toISOString(), to: new Date(to).toISOString(), numbers, hot };
 			});
 			return { data: { windows } };
 		},
+		help() {
+			// The numbers of the "how much it helped" panel, from helpNumbers (src/help.mjs): the check script works them out again.
+			const to = Math.floor(now() / MINUTE_MS) * MINUTE_MS;
+			const lines = engineLog();
+			const windows = WINDOWS.map(([window, ms]) => ({ window, from: new Date(to - ms).toISOString(), to: new Date(to).toISOString(), ...helpNumbers(lines, { from: to - ms, to }) }));
+			return { data: { windows, explain: EXPLAIN } };
+		},
 		cleared(q) {
-			// The line-by-line history is OSS-5020's: until it is kept the list is empty, which the dashboard shows as nothing yet.
+			// From the kept hourly totals (src/totals.mjs), never the engine log.
 			const period = oneOf(q, "period", ["today", "7d", "30d", "all"], "7d");
-			return { page: [], data: { period, disk: [] } };
+			const { items, disk } = clearedLines(dir, { period, now: now() });
+			return { page: items, data: { period, disk } };
 		},
 		totals() {
 			const saved = readJson(reportFile(dir));
@@ -299,13 +308,13 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			return { data: { since: Number.isFinite(saved?.dayFrom) ? new Date(saved.dayFrom).toISOString() : null, acts, total } };
 		},
 	};
-	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/cleared": "cleared", "/v1/scorecard": "scorecard", "/v1/plan": "plan", "/v1/counts": "counts" };
+	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/cleared": "cleared", "/v1/scorecard": "scorecard", "/v1/help": "help", "/v1/plan": "plan", "/v1/counts": "counts" };
 
 	function answer(path, q = new URLSearchParams()) {
 		try {
 			const name = ROUTES[path];
 			if (!name) throw new Refused(404, "not-found", "no such read");
-			const page = ["state", "totals", "scorecard", "plan", "counts"].includes(name) ? null : pageOf(q);
+			const page = ["state", "totals", "scorecard", "help", "plan", "counts"].includes(name) ? null : pageOf(q);
 			const r = reads[name](q);
 			// The cursor follows the whole data, never the page asked for, so a reader's `since` holds across pages.
 			const fingerprint = JSON.stringify([r.data, r.page ?? null]);

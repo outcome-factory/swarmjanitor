@@ -5,9 +5,11 @@
 // password), and that works only on a Mac that already holds the rule. launchd starts fseventsd again (KeepAlive in
 // com.apple.fseventsd.plist). Swarm Janitor never writes, changes or asks for a sudo rule. Copied from Virama (MIT).
 
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { rotateLog } from "./history.mjs";
 import { judgeService } from "./judge.mjs";
+import { writeJson } from "./state-file.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
 /** `<app program> --fseventsd-restart`: the app asks its helper to restart fseventsd; with the helper off it exits HELPER_OFF. */
@@ -55,6 +57,7 @@ export function createFseventsd(cfg, { sys, log, readMb, judge = judgeService, r
 			onExit: () => {
 				const kept = text(rawLog).split("\n").filter((l) => CLIENT_LINE.test(l));
 				rmSync(rawLog, { force: true });
+				rotateLog(savedPath);
 				appendFileSync(savedPath, `--- ${new Date(now()).toISOString()} fseventsd ${before} MB\n${kept.map((l) => `${l}\n`).join("")}`);
 				log({ action: "fseventsd-log", result: "saved", mb: before, lines: kept.length, file: savedPath });
 				then();
@@ -81,7 +84,7 @@ export function createFseventsd(cfg, { sys, log, readMb, judge = judgeService, r
 
 	function restartNow(before) {
 		if (cfg.dryRun) return log({ action: "fseventsd-restart", result: "dry-run", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
-		writeFileSync(statePath, `${JSON.stringify({ lastRestartAt })}\n`);
+		writeJson(statePath, { lastRestartAt });
 		const noHelper = () => {
 			if (!named) log({ action: "fseventsd-restart", result: "no helper and no sudo rule: install the Swarm Janitor Mac app and turn its helper on", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
 			named = true;

@@ -394,3 +394,17 @@ test("dev-caches: a cache whose newest file changed within the last hour is kept
 	const again = await sweep(devCaches, devCtx, quietLook());
 	assert.equal(again.get(gh).act, "remove");
 });
+
+test("dev-caches: an npm cache stays while npm runs, even when idle, and goes when no maker runs", async () => {
+	fill();
+	const idle = new Date(Date.now() - 2 * 3_600_000);
+	for (const p of [join(gh, "sub", "f"), join(gh, "sub"), gh]) utimesSync(p, idle, idle);
+	const npmCache = dirs.find((d) => d.endsWith("/.npm/_cacache"));
+	assert.ok(npmCache, "the plant holds an npm cache");
+	for (const p of [join(npmCache, "sub", "f"), join(npmCache, "sub"), npmCache]) utimesSync(p, idle, idle);
+	const running = await sweep(devCaches, devCtx, quietLook({ procs: [{ started: 0, command: "node /opt/lib/npm/bin/npm-cli.js install" }] }));
+	assert.equal(running.get(npmCache).keep, "a program that makes it again is running");
+	assert.equal(running.get(gh).act, "remove", "a cache of another tool is not held by npm");
+	const quiet = await sweep(devCaches, devCtx, quietLook({ procs: [{ started: 0, command: "/usr/bin/vim notes.txt" }] }));
+	assert.equal(quiet.get(npmCache).act, "remove");
+});
