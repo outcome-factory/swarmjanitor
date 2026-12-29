@@ -44,6 +44,11 @@ private let lines: [ClearedLine] = [
         #expect(Distribution.axisLabel(1200, .count) == "1,200")
     }
 
+    @Test func totalsGroupThousandsLikeTheAxis() {
+        #expect(Distribution.measureText(19460, .memory) == "19,460 MB")
+        #expect(Distribution.measureText(1200, .count) == "1,200")
+    }
+
     @Test func periodsCutTheLines() {
         func count(_ p: Period) -> Int { Distribution.within(lines, p, now: now, calendar: utc).count }
         #expect(count(.today) == 5)

@@ -34,11 +34,7 @@ final class DistributionModel: ObservableObject {
     var activeSplit: Split { path.remaining.contains(split) ? split : (path.remaining.first ?? split) }
 
     func format(_ v: Double) -> String {
-        switch measure {
-        case .space: return Distribution.fileSize(Int64(v))
-        case .memory: return "\(Int(v.rounded())) MB"
-        case .count: return "\(Int(v.rounded()))"
-        }
+        Distribution.measureText(v, measure)
     }
 }
 
@@ -116,30 +112,35 @@ struct DistributionView: View {
         let disk = Distribution.diskLine(model.answer?.disk ?? [])
         return VStack(alignment: .leading) {
             Text("When").font(.headline)
-            Chart {
-                ForEach(buckets, id: \.start) { b in
-                    ForEach(b.parts, id: \.key) { p in
-                        BarMark(x: .value("When", b.start), y: .value("Amount", p.value)).foregroundStyle(by: .value("Part", p.key))
+            if buckets.isEmpty {
+                Text("Nothing in this period.").foregroundStyle(.secondary)
+            } else {
+                Chart {
+                    ForEach(buckets, id: \.start) { b in
+                        ForEach(b.parts, id: \.key) { p in
+                            BarMark(x: .value("When", b.start), y: .value("Amount", p.value)).foregroundStyle(by: .value("Part", p.key))
+                        }
                     }
                 }
-            }
-            .chartYAxis {
-                AxisMarks { v in
-                    AxisGridLine()
-                    AxisValueLabel { if let d = v.as(Double.self) { Text(Distribution.axisLabel(d, model.measure)) } }
+                .chartYAxis {
+                    AxisMarks { v in
+                        AxisGridLine()
+                        AxisValueLabel { if let d = v.as(Double.self) { Text(Distribution.axisLabel(d, model.measure)) } }
+                    }
                 }
+                .chartXScale(range: .plotDimension(startPadding: 8, endPadding: 8))
+                .frame(height: 140)
             }
-            .frame(height: 140)
             if !disk.isEmpty {
                 Text("Free disk").font(.subheadline).foregroundStyle(.secondary)
                 Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }
                     .chartYAxis {
-                        AxisMarks { v in
+                        AxisMarks(values: .automatic(desiredCount: 3)) { v in
                             AxisGridLine()
                             AxisValueLabel { if let d = v.as(Double.self) { Text(Distribution.axisLabel(d, .space)) } }
                         }
                     }
-                    .frame(height: 70)
+                    .frame(height: 100)
             }
         }
     }

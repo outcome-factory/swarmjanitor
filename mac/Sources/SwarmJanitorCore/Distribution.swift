@@ -115,6 +115,15 @@ public enum Distribution {
         }
     }
 
+    /// A total or row value for a measure: file size for space, whole MB or whole count with thousands separators.
+    public static func measureText(_ value: Double, _ measure: Measure) -> String {
+        switch measure {
+        case .space: return fileSize(Int64(value))
+        case .memory: return "\(plain(value.rounded())) MB"
+        case .count: return plain(value.rounded())
+        }
+    }
+
     private static func plain(_ v: Double) -> String {
         let f = NumberFormatter()
         f.numberStyle = .decimal
