@@ -223,3 +223,91 @@ test("a read of 30 days takes under 100 ms", () => {
 	assert.ok(Math.min(...times) < 100, `${times.map((t) => t.toFixed(0)).join(", ")} ms`);
 	rmSync(dir, { recursive: true });
 });
+
+// --- the kept act file (acts.jsonl): the check does not depend on the rotating engine log ---------------------------
+
+const readActs = (dir) => readFileSync(join(dir, "acts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+
+/** The hours `from` to `to` (inclusive) of live acts: each is added to the totals as the engine does; returns the made lines. */
+function liveHours(totals, r, from, to, perHour = 6, clockTo = () => {}) {
+	const lines = [];
+	for (let h = from; h <= to; h++) {
+		for (let i = 0; i < perHour; i++) {
+			const at = T0 + h * HOUR + 12_000 + i * 60_000;
+			const act = record(r, h);
+			lines.push({ at: new Date(at).toISOString(), act });
+			clockTo(at);
+			totals.add(act, at);
+		}
+	}
+	return lines;
+}
+
+test("an engine log rotated at x:00:12 still gives a line for the hour that ended", () => {
+	const dir = tmp();
+	const r = rng(41);
+	let clock = T0 + 15 * HOUR;
+	const totals = createTotals({ dir, now: () => clock });
+	// First run, with a log that began in hour 15.
+	writeFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: new Date(T0 + 15 * HOUR + 1000).toISOString(), start: 1 })}\n`);
+	assert.deepEqual(checkHours(dir, { now: clock, totals }), []);
+	const lines = liveHours(totals, r, 15, 16, 6, (t) => (clock = t));
+	// The hourly job rotates the log just before the check: the log now starts at 17:00:12 and holds no act of hour 16.
+	writeFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: new Date(T0 + 17 * HOUR + 12_000).toISOString(), start: 1 })}\n`);
+	writeFileSync(join(dir, "engine.log.1"), "");
+	clock = T0 + 17 * HOUR + 12_000;
+	assert.deepEqual(checkHours(dir, { now: clock, totals }).map((w) => [w.case, w.ok]), [["2026-12-20T16", true]]);
+	assert.deepEqual(readTotals(dir, { days: 2, now: clock }).total, plainSum(lines));
+	rmSync(dir, { recursive: true });
+});
+
+test("3 hours in a row give 3 ok lines, one for each hour, whatever the log holds", () => {
+	const dir = tmp();
+	const r = rng(42);
+	let clock = T0 + 15 * HOUR + 5000;
+	const totals = createTotals({ dir, now: () => clock });
+	assert.deepEqual(checkHours(dir, { now: clock, totals }), []);
+	liveHours(totals, r, 15, 18, 6, (t) => (clock = t));
+	const got = [];
+	for (const h of [16, 17, 18, 19]) {
+		clock = T0 + h * HOUR + 12_000;
+		got.push(...checkHours(dir, { now: clock, totals }));
+	}
+	// Hour 15 began before the file did: it is the one partial hour, never checked.
+	assert.deepEqual(got.map((w) => [w.case, w.ok]), ["16", "17", "18"].map((h) => [`2026-12-20T${h}`, true]));
+	assert.deepEqual(checkHours(dir, { now: clock, totals }), []);
+	rmSync(dir, { recursive: true });
+});
+
+test("a wrong kept hour is written false once, repaired from the act file, then written ok", () => {
+	const dir = tmp();
+	const r = rng(43);
+	let clock = T0 + 15 * HOUR + 5000;
+	const totals = createTotals({ dir, now: () => clock });
+	checkHours(dir, { now: clock, totals });
+	const lines = liveHours(totals, r, 16, 17, 6, (t) => (clock = t));
+	clock = T0 + 17 * HOUR + 12_000;
+	// The kept hour 16 lost an act.
+	const wrong = new Map();
+	for (const l of lines.filter((x) => hourOf(Date.parse(x.at)) === "2026-12-20T16").slice(1)) addAct(wrong, Date.parse(l.at), l.act);
+	totals.flush();
+	storeHours(dir, wrong);
+	assert.deepEqual(checkHours(dir, { now: clock, totals }), [{ check: "history-hour", case: "2026-12-20T16", ok: false }, { check: "history-hour", case: "2026-12-20T16", ok: true }]);
+	assert.deepEqual(readTotals(dir, { days: 2, now: clock }).total, plainSum(lines));
+	assert.deepEqual(checkHours(dir, { now: clock, totals }), []);
+	rmSync(dir, { recursive: true });
+});
+
+test("the act file holds no path or name of a target and is pruned at 60 days", () => {
+	const dir = tmp();
+	const r = rng(44);
+	const totals = createTotals({ dir, now: () => T0 });
+	liveHours(totals, r, 1, 1);
+	const text = readFileSync(join(dir, "acts.jsonl"), "utf8");
+	assert.ok(!text.includes("/work/") && !text.includes("helper") && !text.includes('"target"') && !text.includes('"why"'));
+	assert.equal(readActs(dir).length, 6);
+	// 61 days later the lines are gone.
+	checkHours(dir, { now: T0 + 61 * 24 * HOUR });
+	assert.equal(readFileSync(join(dir, "acts.jsonl"), "utf8"), "");
+	rmSync(dir, { recursive: true });
+});
