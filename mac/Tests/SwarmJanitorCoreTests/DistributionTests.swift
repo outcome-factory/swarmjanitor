@@ -32,6 +32,15 @@ private let lines: [ClearedLine] = [
         }
     }
 
+    @Test func aPartKeepsItsColourSlotInEveryMeasureAndBothChartsShareOneTimeRange() {
+        let cleared = Distribution.only(lines, cleared: true)
+        #expect(Distribution.stableKeys(cleared, by: .app) == ["Simulator", "Xcode", "node", "unknown"])
+        let buckets = Distribution.timeline(cleared, by: .app, .space, .week, calendar: utc)
+        let disk = Distribution.diskLine([DiskPoint(at: "2026-12-10T00:00:00.000Z", freeBytes: 1), DiskPoint(at: "2026-12-24T09:00:00.000Z", freeBytes: 2)])
+        let range = Distribution.chartRange(buckets, disk, unit: .day, calendar: utc)
+        #expect(range.lowerBound == disk[0].at && range.upperBound >= buckets.last!.start.addingTimeInterval(86_400))
+    }
+
     @Test func axisTicksReadInTheUnitOfTheTotalsWithNoScientificNotation() {
         for v in [0.0, 5.0e9, 1.0e10, 1.5e10, 1.0e11] {
             let label = Distribution.axisLabel(v, .space)

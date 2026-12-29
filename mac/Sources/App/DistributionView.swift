@@ -107,53 +107,80 @@ struct DistributionView: View {
         }
     }
 
+    private static let palette: [Color] = [.blue, .green, .orange, .purple, .pink, .teal, .indigo, .yellow, .mint, .brown]
+
+    /// One colour per part, the same in Space, Memory and Count: the slot comes from the sorted keys of every cleared line.
+    private func colour(_ key: String) -> Color {
+        let all = Distribution.stableKeys(model.cleared, by: model.activeSplit)
+        let slot = all.firstIndex(of: key) ?? 0
+        return Self.palette[slot % Self.palette.count]
+    }
+
+    /// The same width for every value-axis label, so both charts have the same plot width.
+    private func axisText(_ s: String) -> some View {
+        Text(s).frame(width: 64, alignment: .trailing)
+    }
+
     private var timeline: some View {
         let buckets = Distribution.timeline(model.cleared, by: model.activeSplit, model.measure, model.period)
         let disk = Distribution.diskLine(model.answer?.disk ?? [])
-        return VStack(alignment: .leading) {
-            Text("When").font(.headline)
-            if buckets.isEmpty {
-                Text("Nothing in this period.").foregroundStyle(.secondary)
-            } else {
-                Chart {
-                    ForEach(buckets, id: \.start) { b in
-                        ForEach(b.parts, id: \.key) { p in
-                            BarMark(x: .value("When", b.start), y: .value("Amount", p.value)).foregroundStyle(by: .value("Part", p.key))
+        let unit: Calendar.Component = model.period == .today ? .hour : .day
+        let range = Distribution.chartRange(buckets, disk, unit: unit)
+        let keys = Array(Set(buckets.flatMap { $0.parts.map(\.key) })).sorted()
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("When").font(.headline)
+                if buckets.isEmpty {
+                    Text("Nothing in this period.").foregroundStyle(.secondary)
+                } else {
+                    Chart {
+                        ForEach(buckets, id: \.start) { b in
+                            ForEach(b.parts, id: \.key) { p in
+                                BarMark(x: .value("When", b.start, unit: unit), y: .value("Amount", p.value)).foregroundStyle(by: .value("Part", p.key))
+                            }
                         }
                     }
-                }
-                .chartYAxis {
-                    AxisMarks { v in
-                        AxisGridLine()
-                        AxisValueLabel { if let d = v.as(Double.self) { Text(Distribution.axisLabel(d, model.measure)) } }
-                    }
-                }
-                .chartXScale(range: .plotDimension(startPadding: 8, endPadding: 8))
-                .frame(height: 140)
-            }
-            if !disk.isEmpty {
-                Text("Free disk").font(.subheadline).foregroundStyle(.secondary)
-                Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }
+                    .chartForegroundStyleScale(domain: keys, range: keys.map { colour($0) })
+                    .chartLegend(position: .bottom, alignment: .leading)
                     .chartYAxis {
-                        AxisMarks(values: .automatic(desiredCount: 3)) { v in
+                        AxisMarks { v in
                             AxisGridLine()
-                            AxisValueLabel { if let d = v.as(Double.self) { Text(Distribution.axisLabel(d, .space)) } }
+                            AxisValueLabel { if let d = v.as(Double.self) { axisText(Distribution.axisLabel(d, model.measure)) } }
                         }
                     }
-                    .frame(height: 100)
+                    .chartXScale(domain: range, range: .plotDimension(startPadding: 8, endPadding: 8))
+                    .frame(height: 170)
+                }
+            }
+            if !disk.isEmpty && !buckets.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Free disk").font(.headline)
+                    Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }
+                        .chartYAxis {
+                            AxisMarks(values: .automatic(desiredCount: 3)) { v in
+                                AxisGridLine()
+                                AxisValueLabel { if let d = v.as(Double.self) { axisText(Distribution.axisLabel(d, .space)) } }
+                            }
+                        }
+                        .chartXScale(domain: range, range: .plotDimension(startPadding: 8, endPadding: 8))
+                        .frame(height: 100)
+                }
             }
         }
     }
 
-    private var biggest: some View {
+    @ViewBuilder private var biggest: some View {
+        let top = Distribution.biggest(model.cleared, model.measure)
+        if !top.isEmpty {
         VStack(alignment: .leading, spacing: 4) {
             Text("Largest items").font(.headline)
-            ForEach(Array(Distribution.biggest(model.cleared, model.measure).enumerated()), id: \.offset) { _, b in
+            ForEach(Array(top.enumerated()), id: \.offset) { _, b in
                 VStack(alignment: .leading) {
                     Text("\(b.line.what ?? Distribution.unknown): \(model.format(Distribution.value(b.line, model.measure)))")
                     Text("\(b.when.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? Distribution.unknown) — \(b.line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
+        }
         }
     }
 

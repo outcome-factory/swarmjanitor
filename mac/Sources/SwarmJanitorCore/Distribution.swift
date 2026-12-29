@@ -229,6 +229,20 @@ public enum Distribution {
         return out
     }
 
+    /// Every key the lines hold for a split, sorted: the colour slot of a part is its place here, so it never changes with the measure.
+    public static func stableKeys(_ lines: [ClearedLine], by split: Split) -> [String] {
+        Array(Set(lines.map { key($0, split) })).sorted()
+    }
+
+    /// The time range both charts share, so the same day sits at the same place on each: from the first bucket or disk
+    /// point to the end of the last bucket (a bar fills its whole unit) or the last disk point.
+    public static func chartRange(_ buckets: [Bucket], _ disk: [(at: Date, freeBytes: Double)], unit: Calendar.Component, calendar: Calendar = .current) -> ClosedRange<Date> {
+        var starts = buckets.map(\.start) + disk.map(\.at)
+        if let last = buckets.last, let end = calendar.date(byAdding: unit, value: 1, to: last.start) { starts.append(end) }
+        let lo = starts.min() ?? Date(), hi = starts.max() ?? lo
+        return lo...hi
+    }
+
     /// The free-disk line, by time.
     public static func diskLine(_ points: [DiskPoint]) -> [(at: Date, freeBytes: Double)] {
         points.compactMap { p in date(p.at).map { (at: $0, freeBytes: p.freeBytes) } }.sorted { $0.at < $1.at }
