@@ -36,7 +36,7 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 
 ## The engine setting
 
-The `engine` setting (`node` or `rust`) picks the engine that cleans. The acts (`rust/src/act.rs`) and the setting with its lease (`rust/src/engineswitch.rs`) are the only code of the crate that signals a process or removes a folder, and `tests/no_harm.rs` limits what those two files may name. Each act takes the lease and reads the setting again at that moment, as `src/engine-switch.mjs` does, and a test of the Node suite checks the two follow one protocol. `clean.rs` is the one caller of the folder removal: the loop reaches it only through a judge that holds a `Cleaner`, and no job of the engine builds one yet. The release binary links only system libraries.
+The `engine` setting (`node` or `rust`) picks the engine that cleans. The acts (`rust/src/act.rs`) and the setting with its lease (`rust/src/engineswitch.rs`) are the only code of the crate that signals a process or removes a folder, and `tests/no_harm.rs` limits what those two files may name. Each act takes the lease and reads the setting again at that moment, as `src/engine-switch.mjs` does, and a test of the Node suite checks the two follow one protocol. `clean.rs` is the one caller of the folder removal and of the process end and hold: a folder is reached only through a judge that holds a `Cleaner`, and a process through the `LookJob` of the process turn, which the engine builds with one `Cleaner` and the owner readers (`OwnerSet`, loaded for the look and dropped after it). Both acts run only while `settings.json` names rust. The release binary links only system libraries.
 
 ### Attacks on the acts
 

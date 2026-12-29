@@ -99,12 +99,20 @@ fn main() {
         readings::command_lines_where(&mut list, &|p| p.uid == uid);
         list
     };
+    // Ends or holds the processes the judge picks, only while `settings.json` names rust (the act reads it again).
+    let mut cleaner = swarmjanitor::clean::Cleaner::new(&dir, swarmjanitor::log::now_ms());
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
         look: Some(run::LookJob {
             source: swarmjanitor::lookloop::LookSource::new(facts, uid).with_home(home.clone()),
             all: &mut all,
+            owners: home.as_deref().map(|h| {
+                let mut paths = swarmjanitor::owners::set::OwnerPaths::for_home(h);
+                paths.named = named.clone();
+                paths
+            }),
+            cleaner: Some(&mut cleaner),
         }),
     };
     let report = dir.join(REPORT_FILE);
