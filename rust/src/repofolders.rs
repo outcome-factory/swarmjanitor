@@ -10,10 +10,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::deepfolders as deep;
 use crate::foldrules::{not_plain_folder, LOCKFILES, OPEN_FILES_FAILED};
 use crate::gitq::{protected_branches, WorktreeRecord};
 use crate::json::{self, Json};
-use crate::judge::{backstop, change_after, in_use, Change, Look};
+use crate::judge::{backstop, change_after, change_after_skip, in_use, Change, Look};
 use crate::liveness::{dir_has_live_cwd, within};
 use crate::types::{GitAnswer, OwnerAnswer, Verdict};
 
@@ -381,41 +382,58 @@ pub struct Rebuildable {
     pub name: String,
     pub rec: WorktreeRecord,
     pub owned: bool,
+    /// The kind of a folder found at any depth by its proof (`node_modules`, `swift` or `cachedir`); `None` for a top-level folder.
+    pub deep: Option<String>,
 }
 
-/// `rebuildableFolders`: the named folders of each linked worktree (never a main checkout) of the visited repositories.
-pub fn rebuildable_folders(scan: &Scan, names: &[&str]) -> Vec<Rebuildable> {
+/// `rebuildableFolders`: the named folders at the top of each linked worktree (never the main checkout of a repository
+/// the app works in) of the visited repositories, and with `deep_kinds` the folders of those kinds at any depth of a
+/// linked worktree or of a separate clone (a repository found under the repo roots, which the app does not work in).
+pub fn rebuildable_folders(scan: &Scan, names: &[&str], deep_kinds: &[&str]) -> Vec<Rebuildable> {
     let listed: HashSet<String> = scan
         .listed
         .iter()
         .flat_map(|p| crate::owners::path_keys(p))
         .collect();
     let mut out = Vec::new();
-    for repo in scan.repos.iter().chain(scan.code_repos.iter()) {
+    let mut done: HashSet<String> = HashSet::new();
+    let worked = scan.repos.iter().map(|r| (r, true));
+    let found = scan.code_repos.iter().map(|r| (r, false));
+    for (repo, worked) in worked.chain(found) {
         for rec in &repo.records {
             let Ok(wt) = fs::canonicalize(&rec.path) else {
                 continue;
             };
             let wt = wt.to_string_lossy().to_string();
-            if wt == repo.real_repo {
+            let main = wt == repo.real_repo;
+            if (main && worked) || !done.insert(wt.clone()) {
                 continue;
             }
-            for name in names {
-                let path = format!("{wt}/{name}");
-                if fs::symlink_metadata(&path).is_err() {
-                    continue;
+            let owned = scan.ok
+                && crate::owners::path_keys(&wt)
+                    .iter()
+                    .any(|k| listed.contains(k));
+            let mk = |path: String, name: String, deep: Option<String>| Rebuildable {
+                path,
+                wt: wt.clone(),
+                name,
+                rec: rec.clone(),
+                owned,
+                deep,
+            };
+            if !main {
+                for name in names {
+                    let path = format!("{wt}/{name}");
+                    if fs::symlink_metadata(&path).is_ok() {
+                        out.push(mk(path, (*name).to_string(), None));
+                    }
                 }
-                let owned = scan.ok
-                    && crate::owners::path_keys(&wt)
-                        .iter()
-                        .any(|k| listed.contains(k));
-                out.push(Rebuildable {
-                    path,
-                    wt: wt.clone(),
-                    name: (*name).to_string(),
-                    rec: rec.clone(),
-                    owned,
-                });
+            }
+            if !deep_kinds.is_empty() {
+                let skip: &[&str] = if main { &[] } else { names };
+                for f in deep::find_deep(&wt, skip, deep_kinds) {
+                    out.push(mk(f.path, f.name, Some(f.kind.to_string())));
+                }
             }
         }
     }
@@ -523,6 +541,11 @@ fn unchanged_since(path: &str, since: i64) -> Option<bool> {
 }
 
 fn admin_dir(wt: &str) -> Option<PathBuf> {
+    // A main checkout's `.git` is the administrative folder itself.
+    let dot = Path::new(wt).join(".git");
+    if fs::symlink_metadata(&dot).is_ok_and(|m| m.is_dir()) {
+        return Some(dot);
+    }
     let text = fs::read_to_string(format!("{wt}/.git")).ok()?;
     let g = text
         .lines()
@@ -537,14 +560,16 @@ fn admin_dir(wt: &str) -> Option<PathBuf> {
 fn worktree_idle(wt: &str, skip: Option<&str>, look: &Look) -> Option<bool> {
     let since = backstop(look);
     let rd = fs::read_dir(wt).ok()?;
-    if let Ok(m) = fs::symlink_metadata(wt) {
-        let _ = m;
-    }
     for e in rd.flatten() {
-        if skip.is_some_and(|s| e.file_name().to_string_lossy() == s) {
+        if skip.is_some_and(|s| e.path() == Path::new(s)) {
             continue;
         }
-        if !unchanged_since(&e.path().to_string_lossy(), since)? {
+        let at = match change_after_skip(&e.path().to_string_lossy(), since, skip) {
+            Change::Nothing => true,
+            Change::At(_) => false,
+            Change::Unreadable => return None,
+        };
+        if !at {
             return Some(false);
         }
     }
@@ -641,6 +666,9 @@ fn rebuildable_checks(r: &Rebuildable, git: &GitFacts, look: &Look) -> Result<bo
     {
         return Err("in use".into());
     }
+    if let Some(kind) = r.deep.as_deref() {
+        return deep_checks(r, kind, git, look);
+    }
     let files: Vec<String> = if r.name == "node_modules" {
         let lock = LOCKFILES
             .iter()
@@ -652,7 +680,7 @@ fn rebuildable_checks(r: &Rebuildable, git: &GitFacts, look: &Look) -> Result<bo
         vec!["Package.swift".into(), "Package.resolved".into()]
     };
     // An idle checkout's folder goes even with unsaved work; the folder itself is left out of the walk.
-    let idle = look.now_ms > 0 && worktree_idle(&r.wt, Some(&r.name), look) == Some(true);
+    let idle = look.now_ms > 0 && worktree_idle(&r.wt, Some(&r.path), look) == Some(true);
     if idle {
         if !files.iter().all(|f| Path::new(&r.wt).join(f).exists()) {
             return Err("package file or lockfile missing".into());
@@ -672,6 +700,61 @@ fn rebuildable_checks(r: &Rebuildable, git: &GitFacts, look: &Look) -> Result<bo
         return Err("package file or lockfile not committed and unchanged".into());
     }
     Ok(idle)
+}
+
+/// A folder found at any depth by its proof (`deepRebuildable`): it goes only while space is low, after its checkout was
+/// quiet for the low-space idle time, with its proof. `Ok(true)`: it goes (the checkout was idle); `Err` is the keep.
+fn deep_checks(r: &Rebuildable, kind: &str, git: &GitFacts, look: &Look) -> Result<bool, String> {
+    if !look.low_space {
+        return Err("no owner and space is not low".into());
+    }
+    if look.now_ms <= 0 {
+        return Err("the time cannot be read".into());
+    }
+    let Some(procs) = look.procs.as_ref() else {
+        return Err("processes could not be checked".into());
+    };
+    if procs.iter().any(|p| p.command.contains(r.wt.as_str())) {
+        return Err("in use".into());
+    }
+    if deep::setting_names(&deep::setting_files(look.home.as_deref(), &r.wt), &r.wt).is_some() {
+        return Err("a background job or tool server setting names the checkout".into());
+    }
+    if worktree_idle(&r.wt, Some(&r.path), look) != Some(true) {
+        return Err("its checkout changed since the last restart or within the idle days".into());
+    }
+    if git.ignored != Some(true) {
+        return Err("not ignored by git".into());
+    }
+    if git.tracked != Some(false) {
+        return Err("git tracks files in it".into());
+    }
+    if deep::is_python_env(&r.path) {
+        return Err("a Python environment".into());
+    }
+    if kind == "cachedir" && !deep::has_cache_tag(&r.path) {
+        return Err("its cache mark is not valid".into());
+    }
+    if kind != "cachedir" && git.files_committed != Some(true) {
+        return Err("package file or lockfile not committed and unchanged".into());
+    }
+    match deep::read_folder(&r.path) {
+        deep::Walked::Unreadable | deep::Walked::TooBig => {
+            Err("it could not be read through".into())
+        }
+        deep::Walked::Seen { repo: true, .. } => Err("it holds a git repository".into()),
+        deep::Walked::Seen { newest, .. } => {
+            if kind == "node_modules" {
+                let Some(at) = deep::install_time(&r.path) else {
+                    return Err("no install record".into());
+                };
+                if newest > at {
+                    return Err("a file in it changed after the install record was written".into());
+                }
+            }
+            Ok(true)
+        }
+    }
 }
 
 /// rebuildable-folders: keeps an idle `node_modules`, which idle-node-modules decides.

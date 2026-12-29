@@ -239,6 +239,18 @@ does one whose ticket the board does not know; the report names it. With no `wor
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
 
+### Docker images (`src/docker-images.mjs`)
+
+An image is no folder, so this is no rule file: the slow walk calls one pass, at most every 5 minutes, for each Docker that
+already runs (a socket that exists; it starts no Docker and no virtual machine, and ends at 60 seconds). An image goes,
+while space is low, when no container uses it (running or stopped), it has a registry digest, no other image is built on it,
+its own registry confirms now that it still has that digest, and the engine has seen it unused for 24 hours (Docker does not
+say; the first sight is kept in `docker-images.json` in the settings folder). It goes by `docker image rm <id>`, with no
+force, one at a time; a Colima then trims its disk (`fstrim`), and the bytes counted as freed are what the Mac's disk shows.
+The registry is asked only for the name and digest, with no credential: an answer of sign-in, no answer or no digest keeps
+the image. Containers, volumes, networks and the virtual machine are never touched. `test/docker-cases/images.json` holds
+the cases the Node and the Rust judge (`rust/src/dockerimages.rs`) both give the same verdict on.
+
 ## Relief
 
 What the judge lets go goes through relief (`src/relief.mjs`), in this order, on every run of either loop:
@@ -255,7 +267,7 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
   removed folder that is there again), by any rule, is respawning, kept in
-  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB. A list an older engine wrote (bare names) is dropped.
+  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB, and keeps a cache while a program that makes it again (npm or npx for the npm caches, go, swift and the like) runs. A list an older engine wrote (bare names) is dropped.
 
 Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
