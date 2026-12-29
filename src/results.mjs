@@ -18,6 +18,7 @@
 
 import { join } from "node:path";
 import { jsonlLog } from "./jsonl-log.mjs";
+import { writeJson } from "./state-file.mjs";
 
 export const resultsFile = (dir) => join(dir, "results.jsonl");
 const KEEP_MS = 60 * 24 * 60 * 60_000;
@@ -57,7 +58,7 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 	const keep = () => {
 		try {
 			mkdirSync(dir, { recursive: true });
-			writeFileSync(file, JSON.stringify({ n, stops }));
+			writeJson(file, { n, stops });
 		} catch {}
 	};
 	const base = { check: "removals", engine: "node" };

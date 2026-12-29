@@ -14,9 +14,10 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { countable } from "./makers.mjs";
+import { writeText } from "./state-file.mjs";
 import { platform } from "./platform/index.mjs";
 
 const ENDPOINT = "https://us.i.posthog.com/batch/";
@@ -122,7 +123,7 @@ export function metricsOn(dir, env = process.env) {
 /** Saves the choice; off also deletes the install id. */
 export function setMetrics(dir, on) {
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(settingPath(dir), on ? "on\n" : "off\n");
+	writeText(settingPath(dir), on ? "on\n" : "off\n");
 	if (!on) rmSync(idPath(dir), { force: true });
 }
 
@@ -134,7 +135,7 @@ function installId(dir) {
 	} catch {}
 	try {
 		const id = randomUUID();
-		writeFileSync(idPath(dir), `${id}\n`, { mode: 0o600 });
+		writeText(idPath(dir), `${id}\n`, { mode: 0o600 });
 		return id;
 	} catch {
 		return null;
