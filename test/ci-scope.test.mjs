@@ -92,3 +92,7 @@ test("every run but a pull request has its own ci group, and the Rust-only scope
 	assert.match(ci, /group: ci-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}/);
 	assert.match(ci, /mac == 'rust'\n\s+run: node ops\/node-tests\.mjs linux \| xargs grep -l "rust\/"/);
 });
+
+test("the Mac Node test step runs four files at once, as most of them wait on timers and disk, not on the cores", () => {
+	assert.match(job("mac"), /node ops\/node-tests\.mjs mac \| xargs node --test --test-concurrency=4 /);
+});

@@ -115,7 +115,7 @@ jobs:
         run: swift build --package-path mac --product swarmjanitor-probe
       # Only the test files that need a Mac; the Linux job runs the rest.
       - if: needs.linux.outputs.mac == 'all' || needs.linux.outputs.mac == 'node'
-        run: node ops/node-tests.mjs mac | xargs node --test --test-timeout=170000 --test-force-exit
+        run: node ops/node-tests.mjs mac | xargs node --test --test-concurrency=4 --test-timeout=170000 --test-force-exit
 
 
   # Shows on a pull request whose merge makes a release; skipped when it makes none. Not part of `ci`, so never required.
