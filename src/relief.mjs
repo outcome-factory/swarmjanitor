@@ -94,7 +94,7 @@ const FOLDER_KINDS = new Set(["node_modules", ".build", "cachedir", "swift"]);
  * or a folder kind from a short list), and the reading it judged by: a program's age in seconds, a folder's idle flag.
  * Never a path, a command or a name.
  */
-export function inputsOf(item, at) {
+function inputsOf(item, at) {
 	if (isFolder(item)) {
 		const name = item.deep?.kind ?? String(item.name ?? "");
 		return { kind: FOLDER_KINDS.has(name) ? name : "folder", idle: item.verdict?.idle === true || item.found?.idle === true };
