@@ -94,3 +94,16 @@ test("a folder gone at measure time is 0 and leaves both sums, so the view still
 	assert.equal(agent.viewBytes, agent.measuredBytes);
 	assert.equal(agent.viewBytes, 400);
 });
+
+test("big kinds with no owner reader name an agent and session, and a folder inside an unsized outer one leaves both sums", async () => {
+	const { makerOf } = await import("../src/makers.mjs");
+	for (const rule of ["no-rule-folder", "uv-cache-entries", "temp-clones", "private-tmp-folders", "temp-entries"]) {
+		const m = makerOf({ path: "/tmp/x/one", rule }, { source: () => "unknown" });
+		assert.deepEqual([m.agent, m.session], ["other tool", "other tool"]);
+	}
+	const big = (kind, path, bytes) => row("other tool", "other tool", kind, path, bytes);
+	const outer = { ...big("worktrees", "/a/wt", 0), counts: { ...zero(), kept: 1 }, sized: zero() }; // not sized yet: row incomplete
+	const status = { rows: [big("no-rule-folder", "/a/one", 600), big("uv-cache-entries", "/a/two", 400), outer, big("rebuildable-folders", "/a/wt/node_modules", 0)] };
+	const m2 = (p) => ({ "/a/one": 600, "/a/two": 400, "/a/wt/node_modules": 204 }[p] ?? null);
+	for (const r of spaceReadings(status, { measure: m2 })) assert.deepEqual([r.ok, r.unknownPct], [true, 0]);
+});

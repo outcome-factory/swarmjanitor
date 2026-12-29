@@ -54,6 +54,10 @@ const NAMED_BY_FOLDER = new Set(["worktrees", "session-scratch"].map((n) => rule
 /** The rules whose folders only a board makes: its run or ticket folder name is the run, which is the session. */
 const BOARD_RULES = new Set(["finished-board-runs", "listed-run-folders", "closed-ticket-folders"].map((n) => ruleFacts(n).name));
 
+/** The kinds that no owner reader names: a tool of no known kind made them, so agent and session read "other tool" (one row for each kind, not for each folder). */
+const OTHER_TOOL = "other tool";
+const UNNAMED_KINDS = new Set(["no-rule-folder", "uv-cache-entries", "temp-clones", "private-tmp-folders", "temp-entries"]);
+
 const underRoot = (path, roots) => typeof path === "string" && (roots ?? []).some((r) => typeof r === "string" && r && path.startsWith(r.endsWith(sep) ? r : r + sep));
 
 const readerOf = (agent) => (typeof agent === "string" ? agent.replace(/ \d+$/, "") : null);
@@ -81,7 +85,7 @@ export function makerOf({ subject = "folder", path, command, rule, agent, sessio
 		type,
 		source: !subjectIsProcess && typeof path === "string" ? source(path) : UNKNOWN,
 		agent: reader?.agent ?? (readerOf(agent) || (byBoard ? "board" : agentByFolder(rule, isFolder ? path : null))),
-		session: typeof session === "string" && session ? session : (named ?? UNKNOWN),
+		session: typeof session === "string" && session ? session : (named ?? (isFolder && UNNAMED_KINDS.has(rule) ? OTHER_TOOL : UNKNOWN)),
 	};
 }
 
@@ -93,6 +97,7 @@ export function makerOf({ subject = "folder", path, command, rule, agent, sessio
 function agentByFolder(rule, path) {
 	if (typeof path !== "string") return UNKNOWN;
 	if (rule === "session-scratch") return "claude";
+	if (UNNAMED_KINDS.has(rule)) return OTHER_TOOL;
 	if (rule !== "worktrees") return UNKNOWN;
 	if (path.includes(`${sep}.claude${sep}worktrees${sep}`)) return "desktop";
 	return /[/\\]\.outcome-factory[/\\]/.test(path) ? "board" : "manual";
