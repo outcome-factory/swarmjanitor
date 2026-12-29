@@ -163,6 +163,17 @@ pub trait Judge {
     /// The plain copies this walk found, each with the known repository it copies (copy path, repository path). A judge
     /// that knows the `plain-copies` rule asks that repository's git about the copy; the default ignores the list.
     fn note_plain(&mut self, _copies: Vec<(String, String)>) {}
+    /// Removes the folder `path` the judge let go (`judged` its print when it was judged, `why` the judge's reason) and
+    /// gives the `act` log object, or `None` when nothing was done or logged. The default removes nothing.
+    fn act_remove(
+        &mut self,
+        _path: &str,
+        _rule: Option<&str>,
+        _why: &str,
+        _judged: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -723,6 +734,14 @@ fn walk_once<W: Write>(
                             record_look_judged(&mut verdicts, &mut keeps, path, &answer, &note, now)
                         });
                     recorded_own += i64::from(own || by_look);
+                }
+                // The folder the judge let go is removed by the act of the engine, and its act line is logged.
+                if let Verdict::Remove(why) = &answer.0 {
+                    if let Some(line) =
+                        j.act_remove(path, rule_of(path).as_deref(), why, before.as_deref())
+                    {
+                        log.write_object(&line);
+                    }
                 }
             }
         }

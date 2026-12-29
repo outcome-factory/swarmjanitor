@@ -20,6 +20,7 @@ pub mod cachefile;
 pub mod canary;
 pub mod candset;
 pub mod choice;
+pub mod clean;
 pub mod cli;
 pub mod clifiles;
 pub mod clones;
