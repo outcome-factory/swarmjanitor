@@ -205,3 +205,26 @@ test("the shipped sizing marks keep the sizing wall time of any minute under 2 s
 	}
 	assert.ok(worst <= 2000, `the busiest minute holds ${worst} ms of sizing`);
 });
+
+test("a kept size older than 6 hours is measured again, and a folder that grew gets its new size", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const store = new Map();
+	feed(statusRows({ store }), ["/x/a"]);
+	const sizes = new Map([["/x/a", 100]]);
+	let clock = 0;
+	const asked = [];
+	const pass = async ({ sizes: s, unsized }) => {
+		asked.push(unsized);
+		for (const p of unsized) s.set(p, 900);
+		return unsized.length;
+	};
+	const sizer = createSizer({ dir, store, sizes, now: () => clock, marks: { startMs: 0, gapMs: 1, budgetMs: 1 }, pass, write: () => {} });
+	clock = 5 * 3_600_000;
+	assert.equal(sizer.tick(), null, "a young size is left alone");
+	clock = 6 * 3_600_000 + 10;
+	await sizer.tick();
+	assert.deepEqual(asked, [["/x/a"]]);
+	assert.equal(sizes.get("/x/a"), 900);
+	clock += 100;
+	assert.equal(sizer.tick(), null, "just measured: not again");
+});
