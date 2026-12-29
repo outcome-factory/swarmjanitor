@@ -18,7 +18,7 @@ import { statusRows, writeStatus } from "./status.mjs";
  * and the sizing alone took 6.1 percent of one core over a day. 2 s is about 2 s of CPU in two minutes, 1.6 percent of a core;
  * a pass keeps its finished batches, so the sizing still reaches every folder, only over more passes.
  */
-export const SIZER_MARKS = { budgetMs: 2_000, gapMs: 120_000, startMs: 60_000 };
+const SIZER_MARKS = { budgetMs: 2_000, gapMs: 120_000, startMs: 60_000 };
 
 /** A parent with at least this many unsized children has them measured in batches of one du each, not one du for each child. */
 const BULK_MIN = 8;
