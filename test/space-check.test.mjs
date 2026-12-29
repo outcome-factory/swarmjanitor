@@ -120,3 +120,22 @@ test("shared kinds name the group shared, so rows of every big kind leave at mos
 	const sizes2 = Object.fromEntries(rows.map((r) => [r.kept[0], Object.values(r.bytes).reduce((a, b) => a + b, 0)]));
 	for (const r of spaceReadings({ rows }, { measure: (p) => sizes2[p] })) assert.deepEqual([r.ok, r.unknownPct <= 10], [true, true]);
 });
+
+test("a du size beats the walk's older count, so a row of changed and hard-linked folders agrees with du", () => {
+	// Walk counts: a hard-linked cache counted low, a folder that has shrunk since counted high, a nested folder inside an outer one.
+	const du = { "/c/cache": 3890, "/c/loose": 409, "/c/outer": 500 };
+	const sizes = new Map(Object.entries(du));
+	const s = statusRows({ store: new Map(), sizes });
+	const items = [["/c/cache", "dev-caches", 1300], ["/c/loose", "no-rule-folder", 983], ["/c/outer", "rebuildable-folders", 500], ["/c/outer/inner", "rebuildable-folders", 90]];
+	for (const [path, rule, bytes] of items) s.seen({ path, rule }, { keep: "in use", question: 3, bytes });
+	const status = { rows: s.rows({ full: true }) };
+	for (const r of spaceReadings(status, { measure: (p) => du[p] ?? 999 })) assert.equal(r.viewBytes, r.measuredBytes);
+	assert.equal(spaceReadings(status, { measure: (p) => du[p] ?? 999 })[2].ok, true);
+	assert.deepEqual(s.unsized(), []);
+});
+
+test("a folder with a walk count but no du size yet is listed for sizing", () => {
+	const s = statusRows({ store: new Map(), sizes: new Map() });
+	s.seen({ path: "/c/cache", rule: "dev-caches" }, { keep: "in use", question: 3, bytes: 1300 });
+	assert.deepEqual(s.unsized(), ["/c/cache"]);
+});
