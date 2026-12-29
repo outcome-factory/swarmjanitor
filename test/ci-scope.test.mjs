@@ -86,3 +86,9 @@ test("the Linux job runs the Node tests that need no Mac, and the mac job only t
 	assert.match(job("mac"), /node ops\/node-tests\.mjs mac/);
 	assert.doesNotMatch(job("mac"), /npm test/);
 });
+
+test("every run but a pull request has its own ci group, and the Rust-only scope runs each Linux test that names rust/", () => {
+	const ci = readFileSync(fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)), "utf8");
+	assert.match(ci, /group: ci-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}/);
+	assert.match(ci, /mac == 'rust'\n\s+run: node ops\/node-tests\.mjs linux \| xargs grep -l "rust\/"/);
+});
