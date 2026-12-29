@@ -72,7 +72,7 @@ export async function git(args, execImpl) {
 export const isHostRemote = (url) => !url.startsWith("file://") && /^[^/]+:/.test(url);
 
 /** The folder on this disk a remote's address names, or null for a host (`scheme://` or `host:path`). */
-function localRemote(path, url) {
+export function localRemote(path, url) {
 	if (!url.startsWith("file://") && /^[^/]+:/.test(url)) return null;
 	return url.startsWith("file://") ? fileURLToPath(url) : resolve(path, url);
 }

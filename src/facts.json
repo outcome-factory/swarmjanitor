@@ -301,7 +301,7 @@
 			}
 		},
 		"temp-clones": {
-			"about": "a git clone in the scratch, shared temp or user temp folder whose every commit a host remote's branches hold, quiet for the quiet hours",
+			"about": "a git clone in the scratch, shared temp or user temp folder whose every commit a host remote's branches hold or its source folder on this Mac holds on a branch or tag now, quiet for the quiet hours",
 			"subject": "folder",
 			"owner": "none",
 			"judge": "clone",

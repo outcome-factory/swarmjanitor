@@ -158,6 +158,11 @@ test("makers: of-own, pack-filler and Adobe temp folders have a known app, other
 	assert.deepEqual([pack.app, pack.company], ["Pack filler", "Outcome Factory"]);
 	const adobe = at("/var/folders/ab/xyz/T/Adobe Premiere Temp");
 	assert.deepEqual([adobe.app, adobe.company], ["Adobe", "Adobe"]);
+	for (const f of ["osstrich-study-test-a1", "osstrich-study-b2", "osstrich-stateless-tmp-c3", "osstrich-stateless-home-d4", "of-seen-e5", "of-agent-wt-f6", "of-faults-g7", "of-sess-h8", "of-pkg-i9", "of-cause-j0", "of-report-k1", "of-ovl-l2", "of-m3", "pics-n4", "heat-machine-o5"]) {
+		const r = at(`/var/folders/ab/xyz/T/${f}`);
+		assert.notEqual(r.app, UNKNOWN, f);
+		assert.notEqual(r.company, UNKNOWN, f);
+	}
 	for (const p of ["/var/folders/ab/xyz/T/tmp.Ab12Cd", "/var/folders/ab/xyz/T/other-own-1", `/var/folders/ab/xyz/T/my-${PACK}`]) {
 		assert.equal(at(p).app, UNKNOWN, p);
 	}

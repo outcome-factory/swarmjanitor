@@ -87,9 +87,9 @@ impl GitCli {
     /// Why the clone this reads is not saved on a host, or `None` when it is (`cloneSaved` of the Node judge): no
     /// changed, untracked or stashed file, no ignored file that is not a known cache, a remote on a host, every commit
     /// of every branch, tag and the detached HEAD on a branch of such a remote, no linked worktree, no borrowed or lent
-    /// objects, no half-done operation and no lock. A remote that is a folder on this disk saves nothing. Every
+    /// objects, no half-done operation and no lock. A remote that is a folder on this disk is asked live, see `source_holds`. Every
     /// question that git cannot answer keeps the clone. `lent`: another clone borrows its objects.
-    pub fn clone_keep(&self, lent: bool) -> Option<String> {
+    pub fn clone_keep(&self, lent: bool, roots: &[String]) -> Option<String> {
         use std::path::Path;
         let some = |s: &str| Some(s.to_string());
         let path = Path::new(&self.repo);
@@ -195,11 +195,18 @@ impl GitCli {
         let urls = self
             .text(&["config", "--local", "--get-regexp", "^remote\\..*\\.url$"])
             .unwrap_or_default();
-        let hosted = |l: &str| {
-            l.split_once(' ')
-                .is_some_and(|(_, u)| is_host_remote(u.trim()))
-        };
-        if !urls.lines().any(hosted) {
+        let urls: Vec<&str> = urls
+            .lines()
+            .filter_map(|l| l.split_once(' ').map(|(_, u)| u.trim()))
+            .filter(|u| !u.is_empty())
+            .collect();
+        let hosted = urls.iter().any(|u| is_host_remote(u));
+        let sources: Vec<String> = urls
+            .iter()
+            .filter(|u| !is_host_remote(u))
+            .map(|u| local_remote(path, u))
+            .collect();
+        if !hosted && sources.is_empty() {
             return some("it has no remote on a host");
         }
         let missing = "a commit on a branch, tag or detached HEAD is on no branch of a host remote, or git could not say";
@@ -221,29 +228,162 @@ impl GitCli {
             ]) else {
                 return some(missing);
             };
-            shas.extend(
-                refs.lines()
-                    .filter(|s| {
-                        (40..=64).contains(&s.len())
-                            && s.bytes()
-                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                    })
-                    .map(String::from),
-            );
+            shas.extend(refs.lines().filter(|s| is_sha(s)).map(String::from));
         }
-        let mut args = vec![
-            "rev-list",
-            "--count",
-            "--max-count=1",
-            "--all",
-            "HEAD",
-            "--not",
-        ];
-        args.extend(shas.iter().map(String::as_str));
-        match self.text(&args).and_then(|n| n.parse::<u32>().ok()) {
-            Some(0) => None,
-            _ => some(missing),
+        if hosted {
+            let mut args = vec![
+                "rev-list",
+                "--count",
+                "--max-count=1",
+                "--all",
+                "HEAD",
+                "--not",
+            ];
+            args.extend(shas.iter().map(String::as_str));
+            if let Some(0) = self.text(&args).and_then(|n| n.parse::<u32>().ok()) {
+                return None;
+            }
         }
+        if sources.is_empty() {
+            return some(missing);
+        }
+        self.source_holds(&shas, &sources, roots)
+    }
+
+    /// Why the source folders of this clone do not hold its commits, asked of each source itself now (`sourceHolds` of
+    /// the Node judge): every tip of the clone that no host remote branch names must be on a branch or tag of one
+    /// lasting source. A source that is gone, no repository, set to run a command, temporary or a clone this pass may
+    /// remove does not count; a source that borrows objects from this clone keeps it whichever holds the commits.
+    fn source_holds(
+        &self,
+        host: &[String],
+        sources: &[String],
+        roots: &[String],
+    ) -> Option<String> {
+        use std::path::Path;
+        let some = |s: &str| Some(s.to_string());
+        let tips = (|| {
+            let refs = self.text(&["for-each-ref", "--format=%(objectname)"])?;
+            let head = self.text(&["rev-parse", "HEAD"])?;
+            let mut tips: Vec<String> = Vec::new();
+            for sha in refs.lines().chain(std::iter::once(head.as_str())) {
+                if is_sha(sha) && !host.iter().any(|h| h == sha) && !tips.iter().any(|t| t == sha) {
+                    tips.push(sha.to_string());
+                }
+            }
+            Some(tips)
+        })();
+        let Some(tips) = tips.filter(|t| !t.is_empty() && t.len() <= SOURCE_TIPS) else {
+            return some(SOURCE_MISSING);
+        };
+        let reals: Vec<Option<String>> = sources
+            .iter()
+            .map(|d| {
+                std::fs::canonicalize(d)
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string())
+            })
+            .collect();
+        let Ok(clone) = std::fs::canonicalize(&self.repo) else {
+            return some(SOURCE_MISSING);
+        };
+        let clone = clone.to_string_lossy().to_string();
+        if reals.iter().flatten().any(|r| {
+            [format!("{r}/.git"), r.clone()]
+                .iter()
+                .any(|g| borrows_from(Path::new(g), &clone))
+        }) {
+            return some(SOURCE_BORROW);
+        }
+        let mut why: Option<String> = None;
+        for real in &reals {
+            let r = match real {
+                None => Some(SOURCE_UNREADABLE.to_string()),
+                Some(real) => ask_source(real, &clone, &tips, roots),
+            };
+            let w = r?;
+            why.get_or_insert(w);
+        }
+        why.or_else(|| some(SOURCE_MISSING))
+    }
+}
+
+const SOURCE_TIPS: usize = 500;
+const SOURCE_MISSING: &str =
+    "a commit of it is on no branch or tag of its source folder now, or git could not say";
+const SOURCE_UNREADABLE: &str =
+    "its source folder is gone, cannot be read, or is no git repository";
+const SOURCE_TEMPORARY: &str =
+    "its source folder is itself temporary or a clone this pass may remove";
+const SOURCE_BORROW: &str = "its source folder borrows git objects from it";
+
+fn is_sha(s: &str) -> bool {
+    (40..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The folder a remote's address names: `file://` stripped, else the address taken from the clone's folder.
+fn local_remote(clone: &std::path::Path, url: &str) -> String {
+    match url.strip_prefix("file://") {
+        Some(p) => p.to_string(),
+        None if url.starts_with('/') => url.to_string(),
+        None => clone.join(url).to_string_lossy().to_string(),
+    }
+}
+
+/// True when the git folder `git_dir` lists objects of `clone` among its alternates.
+fn borrows_from(git_dir: &std::path::Path, clone: &str) -> bool {
+    let objects = git_dir.join("objects");
+    let Ok(text) = std::fs::read_to_string(objects.join("info").join("alternates")) else {
+        return false;
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .any(|l| crate::liveness::within(&objects.join(l).to_string_lossy(), clone))
+}
+
+/// Why the source folder `real` does not hold every tip now, asked of the source itself; `None` when it does.
+fn ask_source(real: &str, clone: &str, tips: &[String], roots: &[String]) -> Option<String> {
+    let some = |s: &str| Some(s.to_string());
+    if real == clone
+        || clone.starts_with(&format!("{real}/"))
+        || real.split('/').any(|n| n == ".outcome-factory")
+        || roots.iter().any(|r| crate::liveness::within(real, r))
+    {
+        return some(SOURCE_TEMPORARY);
+    }
+    let src = GitCli::new(real);
+    let Some(ids) = src.text(&["rev-parse", "--absolute-git-dir", "--is-bare-repository"]) else {
+        return some(SOURCE_UNREADABLE);
+    };
+    let mut lines = ids.lines();
+    let (git_dir, bare) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let top = if bare == "true" {
+        canon(std::path::Path::new(git_dir))
+    } else {
+        canon(&std::path::Path::new(git_dir).join(".."))
+    };
+    if top != canon(std::path::Path::new(real)) {
+        return some(SOURCE_UNREADABLE);
+    }
+    let Some(keys) = src.text(&["config", "--list", "--show-scope", "--name-only"]) else {
+        return some(SOURCE_UNREADABLE);
+    };
+    if keys.lines().any(|line| {
+        let (scope, key) = line.split_once('\t').unwrap_or((line, ""));
+        (scope == "local" || scope == "worktree") && unsafe_key(key)
+    }) {
+        return some(SOURCE_UNREADABLE);
+    }
+    let mut args = vec!["rev-list", "--count", "--max-count=1"];
+    args.extend(tips.iter().map(String::as_str));
+    args.extend(["--not", "--branches", "--tags"]);
+    match src.text(&args).as_deref() {
+        Some("0") => None,
+        _ => some(SOURCE_MISSING),
     }
 }
 

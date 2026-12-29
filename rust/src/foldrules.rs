@@ -111,7 +111,83 @@ pub(crate) fn keep(why: &str) -> Verdict {
     Verdict::keep(why)
 }
 
-/// dev-caches: space is low, a plain folder, worth removing, not in use; then Go's module cache needs a go to run.
+/// A tool that makes its cache again as soon as it runs (`DEV_CACHE_MAKERS` of `src/judge.mjs`): a cache whose path ends in
+/// the tail stays while a process of one of the programs runs.
+const DEV_CACHE_MAKERS: [(&str, &[&str]); 8] = [
+    (".npm/_cacache", &["npm", "npx"]),
+    (".npm/_npx", &["npm", "npx"]),
+    (".cache/pre-commit", &["pre-commit"]),
+    (".cache/gh", &["gh"]),
+    ("Library/Caches/go-build", &["go"]),
+    ("pkg/mod", &["go"]),
+    (
+        "Library/Caches/org.swift.swiftpm",
+        &["swift", "swift-build", "swift-package", "xcodebuild"],
+    ),
+    (
+        "Library/Developer/Xcode/DerivedData",
+        &["xcodebuild", "swift-build"],
+    ),
+];
+
+/// The program, or the script it runs (`node .../npm-cli.js`), is one of `names`.
+fn runs_one_of(command: &str, names: &[&str]) -> bool {
+    command.split_whitespace().take(2).any(|t| {
+        let base = t.rsplit('/').next().unwrap_or("");
+        let base = base
+            .strip_suffix(".js")
+            .or_else(|| base.strip_suffix(".mjs"))
+            .unwrap_or(base);
+        names
+            .iter()
+            .any(|n| base == *n || base.strip_suffix("-cli") == Some(n))
+    })
+}
+
+fn maker_runs(path: &str, look: &Look) -> Option<&'static str> {
+    let makers = DEV_CACHE_MAKERS
+        .iter()
+        .find(|(tail, _)| path.ends_with(&format!("/{tail}")))?
+        .1;
+    let procs = look.procs.as_ref()?;
+    procs
+        .iter()
+        .any(|p| runs_one_of(&p.command, makers))
+        .then_some("a program that makes it again is running")
+}
+
+/// `DEV_CACHE_USED_MS`: a cache whose file changed within this time stays.
+const DEV_CACHE_USED_MS: i64 = 60 * 60 * 1000;
+
+/// `usedLately`: a file in the folder (its modified time, not its change time) is newer than an hour, or could not be read.
+fn used_lately(path: &str, look: &Look) -> Option<&'static str> {
+    let since = look.now_ms - DEV_CACHE_USED_MS;
+    let mut stack = vec![std::path::PathBuf::from(path)];
+    while let Some(cur) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&cur) else {
+            return Some(USED_LATELY);
+        };
+        if m.mtime() * 1000 + m.mtime_nsec() / 1_000_000 > since {
+            return Some(USED_LATELY);
+        }
+        if m.is_dir() {
+            let Ok(entries) = fs::read_dir(&cur) else {
+                return Some(USED_LATELY);
+            };
+            for e in entries {
+                match e {
+                    Ok(e) => stack.push(e.path()),
+                    Err(_) => return Some(USED_LATELY),
+                }
+            }
+        }
+    }
+    None
+}
+
+const USED_LATELY: &str = "a file in it changed within the last hour, or that could not be checked";
+
+/// dev-caches: space is low, a plain folder, worth removing, not in use, its maker not running, nothing changed lately; then Go's module cache needs a go to run.
 pub fn judge_dev_cache(c: &DevCache, look: &Look) -> Verdict {
     if !look.read {
         return keep("the look could not be read, so the judge leaves the item alone");
@@ -126,6 +202,9 @@ pub fn judge_dev_cache(c: &DevCache, look: &Look) -> Verdict {
         return keep("it is under 1 MB, too small to free anything");
     }
     if let Some(w) = in_use(&c.path, look).or_else(|| unreadable_inside(look)) {
+        return keep(w);
+    }
+    if let Some(w) = maker_runs(&c.path, look).or_else(|| used_lately(&c.path, look)) {
         return keep(w);
     }
     if c.go_mod_cache && c.go_bin.is_none() {
