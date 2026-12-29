@@ -90,6 +90,14 @@ impl Guards {
         }
     }
 
+    /// Keeps the last fseventsd restart in `path` across an engine restart.
+    pub fn with_state(mut self, path: std::path::PathBuf) -> Self {
+        self.fseventsd =
+            std::mem::replace(&mut self.fseventsd, Fseventsd::new(Cfg::default(), None))
+                .with_state(path);
+        self
+    }
+
     fn read_gap(&self) -> i64 {
         match self.fseventsd.mb() {
             Some(mb) if mb < self.marks.fseventsd_calm_mb => self.marks.calm_every_ms,
