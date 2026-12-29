@@ -182,9 +182,9 @@ test("an empty folder is sized as 0 and never asked again; one du cannot read ge
 	assert.deepEqual(status.unsized(), ["/x/shut"]);
 });
 
-test("the shipped sizing marks keep the sizing wall time of any minute under 8 seconds", async () => {
-	// A niced du uses about half a second of CPU for each second it runs (10 s of CPU in a 20 s pass, measured in the engine log),
-	// so 8 s of sizing in a minute is about 4 s of CPU: 7 percent of one core, under the 15 percent mark.
+test("the shipped sizing marks keep the sizing wall time of any minute under 2 seconds", async () => {
+	// A niced du on a Mac with idle cores uses a whole second of CPU for each second it runs (a live 8 s pass cost 6.4 to 9 s of CPU, read
+	// from the engine's own minute lines), so 8 s of sizing every 2 minutes cost 6.1 percent of one core over a day. 2 s is a quarter of that.
 	const store = new Map();
 	feed(statusRows({ store }), ["/x/a"]);
 	let clock = 0;
@@ -203,5 +203,5 @@ test("the shipped sizing marks keep the sizing wall time of any minute under 8 s
 		for (const [a, b] of spans) inMinute += Math.max(0, Math.min(b, from + 60_000) - Math.max(a, from));
 		worst = Math.max(worst, inMinute);
 	}
-	assert.ok(worst <= 8000, `the busiest minute holds ${worst} ms of sizing`);
+	assert.ok(worst <= 2000, `the busiest minute holds ${worst} ms of sizing`);
 });

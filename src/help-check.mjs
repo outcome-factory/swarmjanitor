@@ -33,10 +33,33 @@ export function plainNumbers(dir, from, to) {
 
 	// A removal of a folder that is removed again within a day won nothing; so does an ended process seen again within 10 minutes.
 	const done = all.filter((l) => l.act?.done);
-	const cameBack = (l) => done.some((o) => o !== l && t(o) > t(l) && t(o) - t(l) <= DAY && o.act.act === l.act.act && o.act.target === l.act.target);
+	// A process is the same one by rule and name, without its pid; a folder by its path.
+	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}` : `folder:${a.target}`);
+	// The done lines of each kind of act and key, oldest first: a line looks only at the later ones of its own group (the whole log for each line cost 11 s of CPU in an hour line).
+	const groups = new Map();
+	for (const l of [...done].sort((x, y) => t(x) - t(y))) {
+		const g = `${l.act.act}|${keyOf(l.act)}`;
+		if (groups.has(g)) groups.get(g).push(l);
+		else groups.set(g, [l]);
+	}
+	const cameBack = (l) => {
+		const list = groups.get(`${l.act.act}|${keyOf(l.act)}`);
+		for (let i = list.indexOf(l) + 1; i < list.length; i++) {
+			if (t(list[i]) - t(l) > DAY) return false;
+			if (t(list[i]) > t(l)) return true;
+		}
+		return false;
+	};
+	const respawns = new Map();
+	for (const o of all) {
+		if (o.relief !== "respawning") continue;
+		const name = String(o.name).replace(/^\d+\s*\((.*)\)$/, "$1");
+		if (respawns.has(name)) respawns.get(name).push(t(o));
+		else respawns.set(name, [t(o)]);
+	}
 	const respawned = (l) => {
 		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
-		return all.some((o) => o.relief === "respawning" && String(o.name).replace(/^\d+\s*\((.*)\)$/, "$1") === name && t(o) >= t(l) && t(o) - t(l) <= 600_000);
+		return (respawns.get(name) ?? []).some((at) => at >= t(l) && at - t(l) <= 600_000);
 	};
 	const won = inside.filter((l) => l.act?.done && !cameBack(l) && !(l.act.act === "end" && respawned(l)));
 	const removals = won.filter((l) => l.act.act === "remove" && l.act.freedBytes > 0);
