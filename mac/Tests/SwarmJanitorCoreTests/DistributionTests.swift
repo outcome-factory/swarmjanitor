@@ -32,6 +32,18 @@ private let lines: [ClearedLine] = [
         }
     }
 
+    @Test func axisTicksReadInTheUnitOfTheTotalsWithNoScientificNotation() {
+        for v in [0.0, 5.0e9, 1.0e10, 1.5e10, 1.0e11] {
+            let label = Distribution.axisLabel(v, .space)
+            #expect(label.hasSuffix(" GB") && !label.contains("E") && !label.contains("e"), "\(label)")
+        }
+        #expect(Distribution.axisLabel(1.5e10, .space) == "15 GB")
+        #expect(Distribution.axisLabel(1.0e11, .space) == "100 GB")
+        #expect(Distribution.axisLabel(5.0e8, .space) == "0.5 GB")
+        #expect(Distribution.axisLabel(1500, .memory) == "1,500 MB")
+        #expect(Distribution.axisLabel(1200, .count) == "1,200")
+    }
+
     @Test func periodsCutTheLines() {
         func count(_ p: Period) -> Int { Distribution.within(lines, p, now: now, calendar: utc).count }
         #expect(count(.today) == 5)

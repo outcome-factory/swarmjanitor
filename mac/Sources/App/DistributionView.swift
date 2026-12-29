@@ -123,10 +123,23 @@ struct DistributionView: View {
                     }
                 }
             }
+            .chartYAxis {
+                AxisMarks { v in
+                    AxisGridLine()
+                    AxisValueLabel { if let d = v.as(Double.self) { Text(Distribution.axisLabel(d, model.measure)) } }
+                }
+            }
             .frame(height: 140)
             if !disk.isEmpty {
                 Text("Free disk").font(.subheadline).foregroundStyle(.secondary)
-                Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }.frame(height: 70)
+                Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }
+                    .chartYAxis {
+                        AxisMarks { v in
+                            AxisGridLine()
+                            AxisValueLabel { if let d = v.as(Double.self) { Text(Distribution.axisLabel(d, .space)) } }
+                        }
+                    }
+                    .frame(height: 70)
             }
         }
     }

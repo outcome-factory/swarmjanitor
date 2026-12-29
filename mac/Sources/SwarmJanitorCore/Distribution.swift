@@ -105,6 +105,26 @@ public enum Distribution {
         bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
+    /// One tick on a chart's value axis, in the unit of the totals: gigabytes for space (the same 1000-based unit as
+    /// fileSize), MB for memory, a plain whole number for count. Never scientific notation.
+    public static func axisLabel(_ value: Double, _ measure: Measure) -> String {
+        switch measure {
+        case .space: return "\(plain(value / 1_000_000_000)) GB"
+        case .memory: return "\(plain(value)) MB"
+        case .count: return plain(value)
+        }
+    }
+
+    private static func plain(_ v: Double) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "en_US")
+        f.usesGroupingSeparator = true
+        f.minimumFractionDigits = 0
+        f.maximumFractionDigits = abs(v) < 10 ? 1 : 0
+        return f.string(from: NSNumber(value: v)) ?? "\(v)"
+    }
+
     /// The key of a line that holds no value for a split. It is a part like any other, never dropped.
     public static let unknown = "unknown"
 
