@@ -153,6 +153,21 @@ public enum Dashboard {
         return "\(hours) \(hours == 1 ? "hour" : "hours") of history"
     }
 
+    /// How many hours stand behind a period when it is short, or nil.
+    static func shortHours(_ s: Snapshot, _ period: Period) -> Int? {
+        let reached = s.scorecard?.windows.first { $0.window == period.rawValue }?.coveredHours
+            ?? s.counts?.periods.first { $0.period == period.countsKey }?.coveredHours
+        guard let hours = reached, hours < period.hours else { return nil }
+        return hours
+    }
+
+    /// "1/7 days": what is covered over what the period names.
+    public static func ratio(_ s: Snapshot, _ period: Period) -> String? {
+        guard let h = shortHours(s, period) else { return nil }
+        if period.hours >= 24 { return "\(Int((Double(h) / 24).rounded()))/\(period.hours / 24) days" }
+        return "\(h)/\(period.hours) hours"
+    }
+
     /// The line beside the period in the window: "Week: 1 day of history", or nil when the period is whole.
     public static func periodNote(_ s: Snapshot, _ period: Period) -> String? {
         history(s, period).map { "\(period.title): \($0)" }
@@ -244,11 +259,16 @@ public enum Dashboard {
         public var bytes: Double?
         /// "1 day of history" when the period reaches back less than its length: the bar is marked with it, never shown as a whole period.
         public var history: String?
+        /// The share of the period its history covers, 0 to 1, or nil when the period is whole: the coverage track under the bar is filled to it.
+        public var share: Double?
+        /// "1/7 days" or "5/6 hours": the short form under the track, which fits one line in a bar column.
+        public var ratio: String?
     }
 
     /// The graph of space saved: one bar for each period; a period with no number has no bar height and reads "not measured".
     public static func graph(_ s: Snapshot) -> [Bar] {
-        Period.allCases.map { p in Bar(period: p, bytes: s.scorecard?.windows.first { $0.window == p.rawValue }?.numbers.diskFreedBytes, history: history(s, p)) }
+        Period.allCases.map { p in Bar(period: p, bytes: s.scorecard?.windows.first { $0.window == p.rawValue }?.numbers.diskFreedBytes, history: history(s, p),
+                share: shortHours(s, p).map { min(1, Double($0) / Double(p.hours)) }, ratio: ratio(s, p)) }
     }
 
     // MARK: Run now

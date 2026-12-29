@@ -60,10 +60,14 @@ struct SpaceGraph: View {
         HStack(alignment: .bottom, spacing: 10) {
             ForEach(bars, id: \.period) { bar in
                 VStack(spacing: 3) {
-                    ShortBar(chosen: bar.period == chosen, short: bar.history != nil, measured: bar.bytes != nil,
+                    ShortBar(chosen: bar.period == chosen, measured: bar.bytes != nil,
                              height: top > 0 ? max(22, 56 * CGFloat((bar.bytes ?? 0) / top)) : 8)
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                     Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let share = bar.share, let ratio = bar.ratio {
+                        CoverageTrack(share: share, chosen: bar.period == chosen)
+                        Text(ratio).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(width: barColumnWidth)
                 .accessibilityElement(children: .ignore)
@@ -75,25 +79,32 @@ struct SpaceGraph: View {
     }
 }
 
-/// One bar of the graph. A period that reaches back less than its length is outlined and hatched, so the shape and not the colour alone says it is not whole.
+/// One bar of the graph. Every bar is a solid capsule at its GB height, so the height reads as the amount and nothing else.
+/// A period that reaches back less than its length also has a coverage track under it, filled to the share of the period its history covers.
 struct ShortBar: View {
     let chosen: Bool
-    let short: Bool
     let measured: Bool
     let height: CGFloat
 
     var body: some View {
-        let tint: Color = chosen ? .accentColor : .secondary
-        ZStack {
-            if short {
-                Hatch().foregroundStyle(tint.opacity(0.85)).clipShape(Capsule())
-                Capsule().strokeBorder(tint, lineWidth: 1)
-            } else {
-                Capsule().fill(chosen ? Color.accentColor : Color.secondary.opacity(0.4))
-            }
+        Capsule().fill(chosen ? Color.accentColor : Color.secondary.opacity(0.4))
+            .frame(width: 22, height: height)
+            .opacity(measured ? 1 : 0.25)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A thin track the width of the bar column: filled to `share`, open for the rest.
+struct CoverageTrack: View {
+    let share: Double
+    let chosen: Bool
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule().strokeBorder(Color.secondary, lineWidth: 1)
+            Capsule().fill(chosen ? Color.accentColor : Color.secondary).frame(width: max(4, 44 * share))
         }
-        .frame(width: 22, height: height)
-        .opacity(measured ? 1 : 0.25)
+        .frame(width: 44, height: 6)
         .accessibilityHidden(true)
     }
 }

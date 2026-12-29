@@ -57,6 +57,9 @@ import Testing
         #expect(Dashboard.periodNote(s, .day) == nil && Dashboard.periodNote(s, .sixHours) == nil)
         #expect(Dashboard.periodNotes(s) == ["Week: 1 day of history", "Month: 10 days of history"])
         #expect(Dashboard.graph(s).map(\.history) == [nil, nil, "1 day of history", "10 days of history"])
+        // The coverage track under a short bar is filled to the share covered: 1 of 7 days, 10 of 30 days; whole bars have none.
+        #expect(Dashboard.graph(s).map(\.ratio) == [nil, nil, "1/7 days", "10/30 days"])
+        #expect(Dashboard.graph(s).map { $0.share.map { ($0 * 100).rounded() } } == [nil, nil, 14, 33])
         // Every picker choice has a Cleared value, the 6 hours and the month too.
         #expect(Dashboard.saved(s, .sixHours)[0].value == "9")
         #expect(Dashboard.saved(s, .month)[0].value == "212")
