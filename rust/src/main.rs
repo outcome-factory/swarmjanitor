@@ -117,7 +117,8 @@ fn main() {
             None,
             dir.join("services-acted.json").exists(),
             0,
-        ),
+        )
+        .with_state(dir.join("fseventsd.json")),
         settings: swarmjanitor::services::settings(
             std::fs::read_to_string(dir.join("services.json"))
                 .ok()
