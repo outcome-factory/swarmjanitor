@@ -15,7 +15,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { appendResults } from "./results.mjs";
+import { appendResults, readResults } from "./results.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
 const SPACE_CASES = ["agent", "session", "kind"];
@@ -76,4 +76,16 @@ export function spaceCheck({ dir, measure = duBytes, now = Date.now } = {}) {
 	const readings = spaceReadings(status, { measure });
 	appendResults(dir, readings.map(({ case: c, ok, unknownPct }) => ({ check: "space-view", case: c, ok, unknownPct })), now());
 	return readings;
+}
+
+const HOUR = 3_600_000;
+
+/**
+ * The hourly run (src/daemon.mjs): writes one fresh set of the 3 `space-view` lines, unless the last set is under an hour
+ * old. It reads the walk's status.json, so no second walk; a throw is the caller's to log. Gives the readings, or null when skipped.
+ */
+export function spaceHour({ dir, now = Date.now(), measure } = {}) {
+	const last = readResults(dir).filter((r) => r.check === "space-view").map((r) => Date.parse(r.at)).filter(Number.isFinite);
+	if (last.length && now - Math.max(...last) < HOUR) return null;
+	return spaceCheck({ dir, measure, now: () => now });
 }

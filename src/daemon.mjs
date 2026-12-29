@@ -118,6 +118,7 @@ import { checkHours, checkSplits, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { scoreHour } from "./score-check.mjs";
+import { spaceHour } from "./space-check.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 import { createFactsLog, plantPrograms, writeChoiceHour } from "./choices.mjs";
 import { setFactsSink } from "./judge.mjs";
@@ -962,6 +963,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				scoreHour({ dir });
 			} catch (e) {
 				log({ scoreHour: "failed", error: String(e?.message ?? e) });
+			}
+			// The 3 space-view lines once an hour, from the walk's status.json (space-check.mjs); a fault is one log line.
+			try {
+				spaceHour({ dir });
+			} catch (e) {
+				log({ spaceHour: "failed", error: String(e?.message ?? e) });
 			}
 			try {
 				checkHelp(dir);
