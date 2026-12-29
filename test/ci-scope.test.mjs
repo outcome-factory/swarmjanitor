@@ -92,3 +92,12 @@ test("every run but a pull request has its own ci group, and the Rust-only scope
 	assert.match(ci, /group: ci-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}/);
 	assert.match(ci, /mac == 'rust'\n\s+run: node ops\/node-tests\.mjs linux \| xargs grep -l "rust\/"/);
 });
+
+test("the ci job does not run after a cancel, so a newer push leaves it cancelled, not red", () => {
+	const gate = ci.slice(ci.indexOf("\n  ci:\n"));
+	assert.match(gate, /^ {4}if: \$\{\{ !cancelled\(\) \}\}$/m);
+	assert.doesNotMatch(gate, /always\(\)/);
+	// A failing or wrongly skipped job still fails it.
+	assert.match(gate, /test "\$LINUX" = success/);
+	assert.match(gate, /test "\$MAC" = success/);
+});
