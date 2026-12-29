@@ -88,6 +88,14 @@ test("cli-session-end: the command leaves the notice for the given process", () 
 	assert.equal(spawnSync(process.execPath, [BIN, "session-end", "--pid", "x"], { env: { ...process.env, HOME: home } }).status, 64);
 });
 
+test("cli-session-end-no-pid: without --pid the command refuses and records nothing", () => {
+	const home = mkdtempSync(join(tmpdir(), "home-"));
+	const r = spawnSync(process.execPath, [BIN, "session-end"], { encoding: "utf8", env: { ...process.env, HOME: home } });
+	assert.equal(r.status, 64);
+	assert.match(r.stderr, /session-end needs --pid/);
+	assert.equal(existsSync(join(home, ".swarmjanitor", "ended")), false);
+});
+
 const waitFor = async (ok, ms = 20_000) => {
 	const end = Date.now() + ms;
 	while (!ok()) {
