@@ -114,7 +114,7 @@ test("no text in the app is smaller than 11 pt", () => {
 	}
 });
 
-test("four graph columns and their gaps fit the 320 pt window with the 'Not measured yet' label wrapped on two lines in every column", () => {
+test("four graph columns and their gaps fit the 320 pt window with the 'Not measured yet' label wrapped on one line under the graph, not in each column", () => {
 	const win = front.find(([f]) => f === "Sources/App/Window.swift")[1];
 	const col = Number(/let barColumnWidth: CGFloat = (\d+)/.exec(win)?.[1]);
 	const gap = Number(/HStack\(alignment: \.top, spacing: (\d+)\)/.exec(win)?.[1]);
@@ -122,7 +122,7 @@ test("four graph columns and their gaps fit the 320 pt window with the 'Not meas
 	const usable = 320 - 2 * 14;
 	assert.ok(4 * col + 3 * gap <= usable, `${4 * col + 3 * gap} pt of columns exceeds ${usable} pt`);
 	assert.ok(col < 90, "a column narrower than 'Not measured yet' on one line forces it to wrap");
-	assert.match(win, /\.frame\(height: 28, alignment: \.top\)/, "every column reserves two lines for its value, so the titles and values line up");
-	assert.match(win, /\.lineLimit\(2\)\.multilineTextAlignment\(\.center\)/);
+	assert.match(win, /\.frame\(height: 14, alignment: \.top\)/, "every column reserves one line for its value, so the titles and values line up");
+	assert.match(win, /Format\.notMeasured\)"\)\.font\(\.system\(size: 11\)\)/, "unknown periods are named once under the graph");
 	assert.match(win, /\.frame\(width: barColumnWidth\)/);
 });

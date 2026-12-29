@@ -42,6 +42,19 @@ import Testing
         #expect(SpaceView.note(.engineOff) == Format.notMeasured)
     }
 
+    @Test func clearedIsOnlyShownForAPeriodTheEngineCounts() {
+        let s = snapshot()
+        #expect(Dashboard.saved(s, .day).map(\.label).first == "Cleared")
+        #expect(Dashboard.saved(s, .week).map(\.label).first == "Cleared")
+        for p in [Dashboard.Period.sixHours, .month] { #expect(!Dashboard.saved(s, p).map(\.label).contains("Cleared")) }
+    }
+
+    @Test func bothCpuRowsUseOneWording() {
+        let n = Scorecard.Numbers(cpuFreed: 0, ownCpuPct: 0)
+        let rows = Dictionary(uniqueKeysWithValues: ScorecardView.rows(n).map { ($0.label, $0.value) })
+        #expect(rows["CPU saved"] == "0 percent of one core" && rows["Its own CPU"] == "0 percent of one core")
+    }
+
     @Test func theHotCountIsARowLikeTheOthers() {
         let w = ScorecardView.window(snapshot().scorecard!, for: .day)!
         #expect(ScorecardView.hotRow(w) == .init(label: "Times the Mac went hot", value: "1"))
@@ -71,7 +84,7 @@ import Testing
 @Suite struct KindRowsTests {
     @Test func eachKindIsARowWithItsCountAndSizeOnTheRight() {
         let plan = try! JSONDecoder().decode(Plan.self, from: Data(#"{"things":5,"bytes":0,"sized":0,"kinds":[{"kind":"temp","label":"Temporary files","things":3,"bytes":0,"sized":0},{"kind":"caches","label":"Caches","things":2,"bytes":0,"sized":2}]}"#.utf8))
-        #expect(Dashboard.kindRows(plan) == [.init(label: "Temporary files", value: "3, Not measured yet"), .init(label: "Caches", value: "2, 0 B")])
+        #expect(Dashboard.kindRows(plan) == [.init(label: "Temporary files", value: "3 things · Not measured yet"), .init(label: "Caches", value: "2 things · 0 B")])
         #expect(Dashboard.kindRows(nil).isEmpty)
     }
 }

@@ -82,7 +82,7 @@ public enum ScorecardView {
             Row(label: "Memory saved", value: Format.megabytes(n.memoryFreedMb)),
             Row(label: "CPU saved", value: Format.cores(n.cpuFreed)),
             Row(label: "Its own memory", value: Format.megabytes(n.ownMemoryMb)),
-            Row(label: "Its own CPU", value: Format.percent(n.ownCpuPct)),
+            Row(label: "Its own CPU", value: Format.cores(n.ownCpuPct)),
             Row(label: "Processes stopped", value: Format.count(n.processesStopped)),
             Row(label: "Times it stepped in", value: Format.count(n.stepIns)),
         ]

@@ -24,7 +24,7 @@ import Testing
         let byLabel = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
         #expect(byLabel["Space saved"] == "52.4 MB")
         #expect(byLabel["Memory saved"] == "512 MB")
-        #expect(byLabel["Its own CPU"] == "0.6 percent")
+        #expect(byLabel["Its own CPU"] == "0.6 percent of one core")
         #expect(byLabel["Processes stopped"] == "2")
         #expect(byLabel["Times it stepped in"] == "5")
     }

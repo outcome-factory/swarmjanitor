@@ -154,7 +154,7 @@ public enum Dashboard {
 
     /// The kinds as rows: the kind's name on the left, its count and size on the right, like every other number.
     public static func kindRows(_ plan: Plan?) -> [Row] {
-        (plan?.kinds ?? []).map { Row(label: $0.label, value: "\(Format.count($0.things)), \(size($0))") }
+        (plan?.kinds ?? []).map { Row(label: $0.label, value: "\(Format.count($0.things)) things · \(size($0))") }
     }
 
     /// A kind's size: not measured when none of its folders was sized, "x of y sized" when only some were, never "0 bytes" for an unsized kind.
@@ -181,7 +181,9 @@ public enum Dashboard {
     public static func saved(_ s: Snapshot, _ period: Period) -> [Row] {
         let numbers = s.scorecard?.windows.first { $0.window == period.rawValue }?.numbers
         let counted = period.countsKey.flatMap { key in s.counts?.periods.first { $0.period == key } }
-        return [Row(label: "Cleared", value: Format.count(counted?.cleared)),
+        // The engine counts what it cleared only for the day and the week: a period it does not cover has no Cleared row.
+        let cleared = period.countsKey == nil ? [] : [Row(label: "Cleared", value: Format.count(counted?.cleared))]
+        return cleared + [
                 Row(label: "Space saved", value: Format.size(numbers?.diskFreedBytes)),
                 Row(label: "Memory saved", value: Format.megabytes(numbers?.memoryFreedMb)),
                 Row(label: "CPU saved", value: Format.cores(numbers?.cpuFreed)),

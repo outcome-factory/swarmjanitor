@@ -69,29 +69,36 @@ struct SpaceGraph: View {
 
     var body: some View {
         let top = bars.compactMap { $0.bytes }.max() ?? 0
+        let area: CGFloat = top > 0 ? 44 : 10
+        let unknown = bars.filter { $0.bytes == nil }.map { $0.period.title }
+        VStack(alignment: .leading, spacing: 4) {
         HStack(alignment: .top, spacing: 0) {
             ForEach(bars, id: \.period) { bar in
                 VStack(spacing: 3) {
                     // The bar sits on one baseline; a period with no number draws no shape at all (no empty pill).
                     ZStack(alignment: .bottom) {
                         Color.clear
-                        if let bytes = bar.bytes, bytes > 0 {
+                        if let bytes = bar.bytes {
                             Capsule()
                                 .fill(bar.period == chosen ? Color.accentColor : Color.secondary.opacity(0.4))
-                                .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
+                                .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat(bytes / top)) : 3)
                         }
                     }
-                    .frame(height: 44)
+                    .frame(height: area)
                     Text(bar.period.title).font(.system(size: 11, weight: bar.period == chosen ? .semibold : .regular)).lineLimit(1)
                         .foregroundStyle(bar.period == chosen ? Color.primary : Color.secondary)
-                    Text(Format.size(bar.bytes)).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary).frame(height: 28, alignment: .top)
+                    Text(bar.bytes == nil ? " " : Format.size(bar.bytes)).font(.system(size: 11)).lineLimit(1)
+                        .foregroundStyle(.secondary).frame(height: 14, alignment: .top)
                 }
                 .frame(width: barColumnWidth)
                 .accessibilityElement(children: .combine)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        if !unknown.isEmpty {
+            Text("\(unknown.joined(separator: ", ")): \(Format.notMeasured)").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        }
     }
 }
 
@@ -180,7 +187,7 @@ struct HelpSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("How much it helped").font(.headline)
+            Text("How much it helped · \(period.title)").font(.headline)
             if let help, let w = HelpView.window(help, for: period) {
                 ForEach(HelpView.rows(w, explain: help.explain)) { HelpRowView(row: $0) }
             } else if loaded {
@@ -198,7 +205,7 @@ struct ScorecardSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Scorecard").font(.headline)
+            Text("Scorecard · \(period.title)").font(.headline)
             switch card {
             case .none: Text("Reading the scorecard…").font(.callout).foregroundStyle(.secondary)
             case .some(.engineOff): Text(Format.notMeasured).font(.callout).foregroundStyle(.secondary)
@@ -224,6 +231,9 @@ struct HotGraph: View {
             let hot = ScorecardView.hotRow(window)
             ValueRow(label: hot.label, value: hot.value)
             if let bars = ScorecardView.bars(window) {
+                if bars.isEmpty {
+                    Text("No hot times").font(.system(size: 11)).foregroundStyle(.secondary)
+                } else {
                 Canvas { ctx, size in
                     ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(.secondary))
                     for bar in bars {
@@ -238,10 +248,11 @@ struct HotGraph: View {
                 .frame(height: 48)
                 .accessibilityLabel(bars.isEmpty ? "No hot times in this period" : "Hot times: \(bars.map { "\($0.kind) \($0.seconds) seconds" }.joined(separator: ", "))")
                 HStack(alignment: .firstTextBaseline) {
-                    Text(bars.isEmpty ? "No hot times" : ScorecardView.hotLegend).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(ScorecardView.hotLegend).font(.system(size: 11)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Text("Start → now").font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
+                }
                 }
             }
         }
