@@ -141,6 +141,9 @@ test("before-window: 7 days up to now by default, or around --from and --to", ()
 	assert.deepEqual(windowOf([], now), WINDOW);
 	assert.deepEqual(windowOf(["--to", at("21T00:00:00.000")], 0), WINDOW);
 	assert.deepEqual(windowOf(["--from", at("14T00:00:00.000")], 0), WINDOW);
+	assert.deepEqual(windowOf(["--before", at("21T00:00:00.000")], 0), WINDOW);
+	assert.notDeepEqual(windowOf(["--before", at("20T00:00:00.000")], 0), windowOf(["--before", at("27T00:00:00.000")], 0));
+	assert.match(windowOf(["--before", "soon"]).error, /need a date/);
 	assert.match(windowOf(["--to", "soon"]).error, /need a date/);
 	assert.match(windowOf(["--from", at("21T00:00:00.000"), "--to", at("14T00:00:00.000")]).error, /before --to/);
 	assert.equal(duration(45), "45 s");
