@@ -27,6 +27,7 @@ function world(rows) {
 	return {
 		state,
 		processes: async () => (state.gone ? [] : rows),
+		alive: () => !state.gone,
 		kill: (pid, sig) => state.sent.push(`${sig} ${pid}`),
 		sleep: async (ms) => {
 			state.t += ms;
@@ -60,6 +61,17 @@ test("act: a process that stops is not force-ended; one that ignores the stop fo
 	assert.deepEqual(await endProcess({ pid: 77, startKey: "1000" }, stubborn), { ended: "forced" });
 	assert.deepEqual(stubborn.state.sent, ["SIGTERM 77", "SIGKILL 77"]);
 	assert.ok(stubborn.state.t >= 10_000, `force-ended after ${stubborn.state.t} ms`);
+});
+
+test("act: endProcess reads the process list only while the process is alive", async () => {
+	let lists = 0;
+	let polls = 0;
+	const w = world([{ pid: 79, startKey: "1000" }]);
+	w.processes = async () => (lists++, [{ pid: 79, startKey: "1000" }]);
+	w.alive = () => ++polls < 3;
+	assert.deepEqual(await endProcess({ pid: 79, startKey: "1000" }, w), { ended: "stopped" });
+	// One read before the signal, two in the polls that still found it alive; none once the signal-0 call said it was gone.
+	assert.equal(lists, 3);
 });
 
 test("act: an id reused during the wait is not force-ended", async () => {
@@ -501,7 +513,7 @@ test("act-batch-removal: a folder that holds a checkout is deleted right after i
 		item(plain, async () => (events.push(`check plain, checkout ${existsSync(repo) ? "still there" : "already gone"}`), {})),
 	]);
 	// Without the change the checkout waits for the batch and is still there when the second check runs.
-	assert.deepEqual(events, ["check repo", "remove repo", "check plain, checkout already gone"]);
+	assert.deepEqual(events, ["check repo", "remove repo", "check plain, checkout already gone", "check plain, checkout already gone"]);
 	assert.deepEqual(batches, [["plain"]]);
 	assert.deepEqual(results.map((r) => r.removed), [true, true]);
 
@@ -513,6 +525,28 @@ test("act-batch-removal: a folder that holds a checkout is deleted right after i
 	const kept = await act.many([item(repo2, async () => (existsSync(join(repo2, "a", "new.txt")) ? "work not saved" : {}))]);
 	assert.deepEqual(kept, [{}]);
 	assert.ok(existsSync(join(repo2, "a", "new.txt")));
+});
+
+test("act-many: a file written deep in a folder after its check keeps it out of the batch", async () => {
+	const root = scratch("recheck");
+	const a = join(root, "a");
+	const b = join(root, "b");
+	mkdirSync(join(a, "deep"), { recursive: true });
+	mkdirSync(b);
+	const batches = [];
+	const removeMany = async (paths) => (batches.push(paths.map((p) => p.slice(root.length + 1))), paths.forEach((p) => rmSync(p, { recursive: true })), []);
+	const act = realAct({ report: { act: () => {}, acts: () => {} }, removeMany, remove: async (p) => rmSync(p, { recursive: true }), size: async () => 1 });
+	let checks = 0;
+	const check = async () => (existsSync(join(a, "deep", "work.txt")) ? "work not saved" : {});
+	const item = (f, c) => ({ path: f, rule: "old", verdict: { remove: "old" }, item: { path: f, check: c }, judged: folderPrint(f) });
+	const results = await act.many([
+		item(a, check),
+		// The second folder's check runs after the first passed; work lands deep in the first meanwhile.
+		item(b, async () => (checks++, writeFileSync(join(a, "deep", "work.txt"), "x"), {})),
+	]);
+	assert.deepEqual(batches, [["b"]]);
+	assert.ok(existsSync(join(a, "deep", "work.txt")), "the folder with new work is kept");
+	assert.equal(results[0].removed, undefined);
 });
 
 test("act-many-shared: a folder of hard-linked files removed through many gives the measured rise, not the listed size", async () => {

@@ -48,7 +48,7 @@ export function createActs() {
  * `processes()` gives a fresh list in that same shape. Gives `{ ended: "stopped" | "forced" }`, or
  * `{ ended: false, why }` when the id now belongs to another process or none.
  */
-export async function endProcess({ pid, startKey }, { processes, kill = (p, s) => process.kill(p, s), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), waitMs = STOP_WAIT_MS, pollMs = POLL_MS } = {}) {
+export async function endProcess({ pid, startKey }, { processes, kill = (p, s) => process.kill(p, s), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), waitMs = STOP_WAIT_MS, pollMs = POLL_MS, alive = isAlive } = {}) {
 	const same = async () => {
 		const list = await processes();
 		// A list that cannot be read is no proof the process is still the same one: nothing more is sent.
@@ -65,7 +65,8 @@ export async function endProcess({ pid, startKey }, { processes, kill = (p, s) =
 	// grace at once and force-end a process that was still saving its work.
 	for (let waited = 0; waited < waitMs; waited += pollMs) {
 		await sleep(pollMs);
-		if (!(await same())) return { ended: "stopped" };
+		// A signal-0 call says it is gone without a process list; the list is read only while it is alive.
+		if (!alive(pid) || !(await same())) return { ended: "stopped" };
 	}
 	try {
 		kill(pid, "SIGKILL");
@@ -218,11 +219,20 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 		}
 	}
 	const going = [];
-	ready.forEach((r, i) => {
-		if (!r.go || alone.has(i)) return;
-		if (folderPrint(entries[i].item.path) === r.before) going.push(entries[i].item.path);
-		else ready[i] = { go: false, result: { removed: false, ...(existsNow(entries[i].item.path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
-	});
+	for (const [i, r] of ready.entries()) {
+		if (!r.go || alone.has(i)) continue;
+		const path = entries[i].item.path;
+		if (folderPrint(path) !== r.before) {
+			ready[i] = { go: false, result: { removed: false, ...(existsNow(path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
+			continue;
+		}
+		// The first check may be long past: work written deep inside does not change the top folder's print, so the
+		// folder's own keep check runs again just before it joins the batch.
+		const again = await mayRemove(entries[i].item, r.before);
+		touch();
+		if (again.go) going.push(path);
+		else ready[i] = again;
+	}
 	// Each linked worktree's repository, read before its folder goes: pruned once, after the batch.
 	const repos = new Map(going.map((p) => [p, linkedRepoOf(p)]));
 	const left = new Set(going.length ? await removeMany(going) : []);
