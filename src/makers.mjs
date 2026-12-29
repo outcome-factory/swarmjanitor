@@ -55,7 +55,7 @@ const NAMED_BY_FOLDER = new Set(["worktrees", "session-scratch"].map((n) => rule
 const BOARD_RULES = new Set(["finished-board-runs", "listed-run-folders", "closed-ticket-folders"].map((n) => ruleFacts(n).name));
 
 /** The kinds that no owner reader names: a tool of no known kind made them, so agent and session read "other tool" (one row for each kind, not for each folder). */
-export const OTHER_TOOL = "other tool";
+const OTHER_TOOL = "other tool";
 const UNNAMED_KINDS = new Set(["no-rule-folder", "uv-cache-entries", "temp-clones", "private-tmp-folders", "temp-entries"]);
 
 const underRoot = (path, roots) => typeof path === "string" && (roots ?? []).some((r) => typeof r === "string" && r && path.startsWith(r.endsWith(sep) ? r : r + sep));
