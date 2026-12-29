@@ -640,7 +640,7 @@ pub fn to_json(n: &Numbers) -> String {
     )
 }
 
-/// The window from `--from` and `--to`: neither gives the 7 days up to now, one gives 7 days after or before it.
+/// The window from `--before` (the same as `--to`), `--from` and `--to`: neither gives the 7 days up to now, one gives 7 days after or before it.
 pub fn window_of(args: &[String], now: f64) -> Result<(f64, f64), &'static str> {
     let value = |name: &str| {
         args.iter()
@@ -648,9 +648,21 @@ pub fn window_of(args: &[String], now: f64) -> Result<(f64, f64), &'static str> 
             .and_then(|i| args.get(i + 1))
             .map(|v| date_parse(v))
     };
-    let (from, to) = (value("--from"), value("--to"));
-    if from.is_some_and(f64::is_nan) || to.is_some_and(f64::is_nan) {
-        return Err("--from and --to need a date, such as 2026-12-21 or 2026-12-21T09:00:00-05:00");
+    let (from, mut to) = (value("--from"), value("--to"));
+    // A bare `--before` (no date after it) just picks this report, as it always did.
+    let bare = args
+        .iter()
+        .position(|a| a == "--before")
+        .is_some_and(|i| args.get(i + 1).is_none_or(|v| v.starts_with("--")));
+    let before = if bare { None } else { value("--before") };
+    if to.is_none() {
+        to = before;
+    }
+    if from.is_some_and(f64::is_nan)
+        || to.is_some_and(f64::is_nan)
+        || before.is_some_and(f64::is_nan)
+    {
+        return Err("--before, --from and --to need a date, such as 2026-12-21 or 2026-12-21T09:00:00-05:00");
     }
     let to = if from.is_none() && to.is_none() {
         Some(now)
