@@ -9,7 +9,7 @@
  *   - a job that was loaded once and is not loaded now is loaded again, and logged as `error-tickets:NotLoaded`;
  *   - a pass that failed (its JSON line in error-tickets.log has `error` or `failed`) is logged as
  *     `error-tickets:PassFailed`, once for each failed pass;
- *   - no pass for 2 hours is started at once; still none an hour later is logged as `error-tickets:Stale`.
+ *   - no pass for 2 hours is started at once (a pass that hangs is ended first, `kickstart -k`); still none an hour later is logged as `error-tickets:Stale`.
  * Each of those is an error class: with metrics on it goes to PostHog, where the loop files its fix ticket on its next
  * pass, and a class with no ticket after an hour turns the outcome's proof check red. Neither a key nor a path is logged.
  */
@@ -112,7 +112,7 @@ export function createErrorTicketsWatch({ dir, root, log, launchctl, uid, now = 
 			if (kicked) return log({ errorTickets: "stale", error: "no error-ticket pass for over 2 hours", class: "error-tickets:Stale" });
 			kicked = true;
 			try {
-				kickstart(ERROR_TICKETS_LABEL, { launchctl, uid });
+				kickstart(ERROR_TICKETS_LABEL, { launchctl, uid, restart: true });
 			} catch {
 				// the next check names it
 			}
