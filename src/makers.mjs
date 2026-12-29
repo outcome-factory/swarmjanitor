@@ -58,6 +58,10 @@ const BOARD_RULES = new Set(["finished-board-runs", "listed-run-folders", "close
 const OTHER_TOOL = "other tool";
 const UNNAMED_KINDS = new Set(["no-rule-folder", "uv-cache-entries", "temp-clones", "private-tmp-folders", "temp-entries"]);
 
+/** The kinds no one agent owns by nature (a shared browser copy, a package or build cache): agent and session read "shared", so only a real unknown stays in the unknown share. */
+const SHARED = "shared";
+const SHARED_KINDS = new Set(["chrome-copies", "playwright-browsers", "rebuildable-folders", "dev-caches", "module-caches", "idle-node-modules"]);
+
 const underRoot = (path, roots) => typeof path === "string" && (roots ?? []).some((r) => typeof r === "string" && r && path.startsWith(r.endsWith(sep) ? r : r + sep));
 
 const readerOf = (agent) => (typeof agent === "string" ? agent.replace(/ \d+$/, "") : null);
@@ -85,7 +89,7 @@ export function makerOf({ subject = "folder", path, command, rule, agent, sessio
 		type,
 		source: !subjectIsProcess && typeof path === "string" ? source(path) : UNKNOWN,
 		agent: reader?.agent ?? (readerOf(agent) || (byBoard ? "board" : agentByFolder(rule, isFolder ? path : null))),
-		session: typeof session === "string" && session ? session : (named ?? (isFolder && UNNAMED_KINDS.has(rule) ? OTHER_TOOL : UNKNOWN)),
+		session: typeof session === "string" && session ? session : (named ?? (isFolder && UNNAMED_KINDS.has(rule) ? OTHER_TOOL : isFolder && SHARED_KINDS.has(rule) ? SHARED : UNKNOWN)),
 	};
 }
 
@@ -98,6 +102,7 @@ function agentByFolder(rule, path) {
 	if (typeof path !== "string") return UNKNOWN;
 	if (rule === "session-scratch") return "claude";
 	if (UNNAMED_KINDS.has(rule)) return OTHER_TOOL;
+	if (SHARED_KINDS.has(rule)) return SHARED;
 	if (rule !== "worktrees") return UNKNOWN;
 	if (path.includes(`${sep}.claude${sep}worktrees${sep}`)) return "desktop";
 	return /[/\\]\.outcome-factory[/\\]/.test(path) ? "board" : "manual";

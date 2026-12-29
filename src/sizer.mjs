@@ -24,6 +24,10 @@ const SIZER_MARKS = { budgetMs: 2_000, gapMs: 120_000, startMs: 60_000 };
 const BULK_MIN = 8;
 const BULK_BATCH = 25;
 
+/** A kept size older than this is measured again (a folder that changes would otherwise keep its first size for ever), at most REFRESH_MAX folders each pass. */
+const REFRESH_AGE_MS = 6 * 3_600_000;
+const REFRESH_MAX = 25;
+
 export const sizesFile = (dir) => join(dir, "sizes.json");
 
 /** The kept sizes as a Map; empty when the file is missing or unreadable. */
@@ -120,6 +124,10 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => false, now = Date.now, marks = SIZER_MARKS, pass = sizePass, write = writeStatus, onEnd = () => {} }) {
 	let running = null;
 	let nextAt = now() + marks.startMs;
+	// When each kept size was measured, in memory: a size loaded at start counts from the start, so a restart causes no burst.
+	const born = now();
+	const sizedAt = new Map();
+	const ageOf = (p) => sizedAt.get(p) ?? born;
 	return {
 		sizes,
 		tick() {
@@ -127,9 +135,13 @@ export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => fa
 			nextAt = now() + marks.gapMs;
 			const status = statusRows({ store, sizes });
 			const unsized = status.unsized();
-			if (unsized.length === 0) return null;
-			running = pass({ dir, sizes, unsized, keep: status.isLeft, hot, now, marks })
+			// The oldest kept sizes past their age join the folders with no size, so a size never stays as an old walk left it.
+			const stale = [...sizes.keys()].filter((p) => status.isLeft(p) && now() - ageOf(p) >= REFRESH_AGE_MS).sort((a, b) => ageOf(a) - ageOf(b)).slice(0, REFRESH_MAX);
+			if (unsized.length === 0 && stale.length === 0) return null;
+			const list = [...unsized, ...stale];
+			running = pass({ dir, sizes, unsized: list, keep: status.isLeft, hot, now, marks })
 				.then((measured) => {
+					if (measured) for (const p of list) if (sizes.has(p)) sizedAt.set(p, now());
 					if (measured) write(dir, status.rows());
 					return measured;
 				})

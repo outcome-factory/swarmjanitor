@@ -79,7 +79,7 @@ test("session-scratch and worktrees rows name an agent and a session, and the th
 });
 
 test("the readings fail when 11 percent of the bytes have no agent", () => {
-	const status = walked([scratch(1, 890), ["/x/unruled-1", "dev-caches", 110]]);
+	const status = walked([scratch(1, 890), ["/x/unruled-1", "plain-copies", 110]]);
 	const sizes = { "/tmp/claude-501/-proj/sess-1": 890, "/x/unruled-1": 110 };
 	const [agent, session] = spaceReadings(status, { measure: (p) => sizes[p] });
 	assert.equal(agent.unknownPct, 11);
@@ -106,4 +106,17 @@ test("big kinds with no owner reader name an agent and session, and a folder ins
 	const status = { rows: [big("no-rule-folder", "/a/one", 600), big("uv-cache-entries", "/a/two", 400), outer, big("rebuildable-folders", "/a/wt/node_modules", 0)] };
 	const m2 = (p) => ({ "/a/one": 600, "/a/two": 400, "/a/wt/node_modules": 204 }[p] ?? null);
 	for (const r of spaceReadings(status, { measure: m2 })) assert.deepEqual([r.ok, r.unknownPct], [true, 0]);
+});
+
+test("shared kinds name the group shared, so rows of every big kind leave at most 10 percent unknown", async () => {
+	const { makerOf } = await import("../src/makers.mjs");
+	const kinds = ["chrome-copies", "rebuildable-folders", "playwright-browsers", "dev-caches"];
+	for (const rule of kinds) {
+		const m = makerOf({ path: "/tmp/x/one", rule }, { source: () => "unknown" });
+		assert.deepEqual([m.agent, m.session], ["shared", "shared"], rule);
+	}
+	const rows = kinds.map((k, i) => row("shared", "shared", k, `/a/${k}`, 1000 * (i + 1)));
+	rows.push(row("other tool", "other tool", "no-rule-folder", "/a/loose", 700), row(null, null, "worktrees", "/a/real-unknown", 100));
+	const sizes2 = Object.fromEntries(rows.map((r) => [r.kept[0], Object.values(r.bytes).reduce((a, b) => a + b, 0)]));
+	for (const r of spaceReadings({ rows }, { measure: (p) => sizes2[p] })) assert.deepEqual([r.ok, r.unknownPct <= 10], [true, true]);
 });
