@@ -35,7 +35,7 @@ final class DistributionModel: ObservableObject {
 
     func format(_ v: Double) -> String {
         switch measure {
-        case .space: return ByteCountFormatter.string(fromByteCount: Int64(v), countStyle: .file)
+        case .space: return Distribution.fileSize(Int64(v))
         case .memory: return "\(Int(v.rounded())) MB"
         case .count: return "\(Int(v.rounded()))"
         }
@@ -103,7 +103,7 @@ struct DistributionView: View {
                         Text(part.key).frame(width: 150, alignment: .leading)
                         ProgressView(value: part.share).frame(maxWidth: 220)
                         Text(model.format(part.value)).monospacedDigit()
-                        Text("\(part.lines) items").foregroundStyle(.secondary)
+                        Text(Distribution.itemCount(part.lines)).foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(.plain)

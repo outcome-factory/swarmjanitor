@@ -319,6 +319,32 @@ test("update-auto: a release tag on a commit that is not on origin/main leaves t
 	assert.ok(!calls.some((c) => c.includes("checkout")));
 }, );
 
+test("update-log-class: a refused release and a rollback each write one engine log line with a class that starts with update:", () => {
+	const classes = (dir) => readFileSync(join(dir, "engine.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l).class);
+	const dir = newHome();
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	update({ dir, root, auto: true, git: fakeGit({ head: "c1", release: "c2", unmerged: true }), launchctl: () => {}, uid: 501, dry });
+	assert.deepEqual(classes(dir), ["update:Refused"]);
+	// A rollback: c2 loads in the dry start but no engine runs at three runs in a row.
+	const dir2 = newHome();
+	const root2 = newHome();
+	mkdirSync(join(root2, ".git"));
+	write(join(dir2, "settings.json"), { autoUpdate: true });
+	const state = { head: "c1", release: "c1" };
+	const git = fakeGit(state);
+	const run = () => update({ dir: dir2, root: root2, auto: true, git, launchctl: () => {}, uid: 501, dry });
+	runningOn(dir2, "c1");
+	run();
+	state.release = "c2";
+	rmSync(join(dir2, "engine.pid"));
+	run();
+	run();
+	run();
+	assert.deepEqual(classes(dir2), ["update:Rollback"]);
+});
+
 test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
 	const dir = newHome();
 	const root = newHome();

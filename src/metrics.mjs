@@ -14,9 +14,10 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { countable } from "./makers.mjs";
+import { writeText } from "./state-file.mjs";
 import { platform } from "./platform/index.mjs";
 
 const ENDPOINT = "https://us.i.posthog.com/batch/";
@@ -31,7 +32,7 @@ export const METRIC_MARKS = { usageEveryMs: 60 * 60_000, dailyEveryMs: 24 * 60 *
 /** Where an error can happen: the first part of its class. */
 export const PLACES = ["fast-loop", "slow-loop", "verdict", "guard-fseventsd", "guard-spotlight", "guard-services", "probe", "relief", "report", "error-tickets", "canary", "update"];
 /** The error names a class may carry; any other name is `Error`. */
-const NAMES = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AbortError", "TimeoutError", "Exited", "NotLoaded", "PassFailed", "Stale"];
+const NAMES = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AbortError", "TimeoutError", "Exited", "NotLoaded", "PassFailed", "Stale", "Refused", "FetchFailed", "RollbackFailed", "Rollback"];
 const CODE = /^(E[A-Z0-9]{2,20}|ERR_[A-Z0-9_]{2,60})$/;
 
 /**
@@ -122,7 +123,7 @@ export function metricsOn(dir, env = process.env) {
 /** Saves the choice; off also deletes the install id. */
 export function setMetrics(dir, on) {
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(settingPath(dir), on ? "on\n" : "off\n");
+	writeText(settingPath(dir), on ? "on\n" : "off\n");
 	if (!on) rmSync(idPath(dir), { force: true });
 }
 
@@ -134,7 +135,7 @@ function installId(dir) {
 	} catch {}
 	try {
 		const id = randomUUID();
-		writeFileSync(idPath(dir), `${id}\n`, { mode: 0o600 });
+		writeText(idPath(dir), `${id}\n`, { mode: 0o600 });
 		return id;
 	} catch {
 		return null;

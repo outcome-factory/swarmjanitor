@@ -255,7 +255,7 @@ export function formatBefore(n) {
 }
 
 /**
- * The window from `--from` and `--to` (any date Date.parse reads): with neither, the 7 days up to now; with one, the
+ * The window from `--before` (the same as `--to`), `--from` and `--to` (any date Date.parse reads): with neither, the 7 days up to now; with one, the
  * 7 days after `--from` or before `--to`. Returns { from, to } in ms, or { error }.
  */
 export function windowOf(args, now = Date.now()) {
@@ -271,7 +271,11 @@ export function windowOf(args, now = Date.now()) {
 	};
 	let from = parse("--from");
 	let to = parse("--to");
-	if (Number.isNaN(from) || Number.isNaN(to)) return { error: "--from and --to need a date, such as 2026-12-21 or 2026-12-21T09:00:00-05:00" };
+	// A bare `--before` (no date after it) just picks this report, as it always did.
+	const bare = args.indexOf("--before") >= 0 && (args[args.indexOf("--before") + 1] ?? "--").startsWith("--");
+	const before = bare ? undefined : parse("--before");
+	if (to === undefined) to = before;
+	if (Number.isNaN(from) || Number.isNaN(to) || Number.isNaN(before)) return { error: "--before, --from and --to need a date, such as 2026-12-21 or 2026-12-21T09:00:00-05:00" };
 	if (from === undefined && to === undefined) to = now;
 	if (from === undefined) from = to - WINDOW_DAYS * DAY_MS;
 	if (to === undefined) to = from + WINDOW_DAYS * DAY_MS;

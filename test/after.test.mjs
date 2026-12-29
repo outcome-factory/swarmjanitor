@@ -150,7 +150,8 @@ test("after-cli: `swarmjanitor report --since` prints this Mac's numbers, then t
 		const clean = spawnSync(process.execPath, [BIN, "report", "--since", at("21T00:00:00.000"), "--to", at("28T00:00:00.000")], { encoding: "utf8", timeout: 30_000 });
 		assert.equal(clean.status, 0, clean.stderr);
 		assert.doesNotMatch(clean.stdout, /unknown\s*$/m);
-		assert.equal(clean.stdout.match(/^No history exists yet/gm).length, 2);
+		assert.equal(clean.stdout.match(/^No history exists yet/gm).length, 1);
+		assert.doesNotMatch(clean.stdout, /^Before Swarm Janitor/m);
 		const bad = spawnSync(process.execPath, [BIN, "report", "--since", "soon"], { encoding: "utf8", timeout: 30_000 });
 		assert.equal(bad.status, 64);
 		assert.match(bad.stderr, /needs a date/);

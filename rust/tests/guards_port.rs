@@ -583,3 +583,27 @@ fn the_run_loop_logs_what_the_guards_would_do_and_changes_nothing() {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_second_guard_set_keeps_the_restart_gap_of_the_first() {
+    let dir = std::env::temp_dir().join(format!("sj-fsev-gap-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("fseventsd.json");
+    let mk = || Fseventsd::new(Cfg::default(), None).with_state(file.clone());
+    let mut first = mk();
+    assert_eq!(
+        first.sample(Some(250.0), 10_000_000, true, &Verdict::Remove),
+        ["save-log", "restart-app"]
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "{\"lastRestartAt\":10000000}\n"
+    );
+    let mut second = mk();
+    let acts = second.sample(Some(250.0), 10_000_000 + 60_000, true, &Verdict::Remove);
+    assert!(!acts.iter().any(|a| a.starts_with("restart")), "{acts:?}");
+    let acts = second.sample(Some(250.0), 10_000_000 + 3_600_000, true, &Verdict::Remove);
+    assert!(acts.contains(&"restart-app".to_string()), "{acts:?}");
+    let _ = fs::remove_dir_all(&dir);
+}

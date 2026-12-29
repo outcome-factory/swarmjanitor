@@ -18,6 +18,7 @@
 
 import { join } from "node:path";
 import { jsonlLog } from "./jsonl-log.mjs";
+import { writeJson } from "./state-file.mjs";
 
 export const resultsFile = (dir) => join(dir, "results.jsonl");
 const KEEP_MS = 60 * 24 * 60 * 60_000;
@@ -57,16 +58,16 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 	const keep = () => {
 		try {
 			mkdirSync(dir, { recursive: true });
-			writeFileSync(file, JSON.stringify({ n, stops }));
+			writeJson(file, { n, stops });
 		} catch {}
 	};
 	const base = { check: "removals", engine: "node" };
 	return {
-		checked({ rule = null, stop = false, fault = false } = {}) {
+		checked({ rule = null, stop = false, fault = false, inputs = null, backSec = null } = {}) {
 			n += 1;
 			if (stop) stops += 1;
 			keep();
-			if (fault) appendResult(dir, { ...base, fault: true, rule, item: stop ? "program" : "folder" }, { now });
+			if (fault) appendResult(dir, { ...base, fault: true, rule, item: stop ? "program" : "folder", ...(inputs ? { inputs } : {}), ...(Number.isFinite(backSec) ? { backSec } : {}) }, { now });
 		},
 		lost(names = []) {
 			for (const rule of names) appendResult(dir, { ...base, fault: true, rule, item: "planted" }, { now });

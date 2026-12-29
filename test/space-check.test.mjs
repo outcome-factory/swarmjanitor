@@ -59,3 +59,51 @@ test("the hourly run writes the 3 lines, then skips inside the hour and runs aga
 	assert.equal(spaceHour({ dir, now: t0 + 61 * 60_000, measure }).length, 3);
 	assert.equal(count(), 6);
 });
+
+// A status built by the walk's own code from session-scratch and worktrees folders, then read by the check.
+import { statusRows } from "../src/status.mjs";
+
+function walked(items) {
+	const s = statusRows({ store: new Map(), sizes: new Map() });
+	for (const [path, rule, bytes] of items) s.seen({ path, rule, id: rule === "session-scratch" ? path.split("/").pop() : undefined }, { keep: "in use", question: 3, bytes });
+	return { rows: s.rows({ full: true }) };
+}
+const scratch = (n, bytes) => [`/tmp/claude-501/-proj/sess-${n}`, "session-scratch", bytes];
+const trees = [["/h/repo/.claude/worktrees/wt-a", "worktrees", 300], ["/h/.outcome-factory/cell/scratch/worktrees/abc123", "worktrees", 200], ["/h/code/wt-b", "worktrees", 100]];
+
+test("session-scratch and worktrees rows name an agent and a session, and the three readings pass", () => {
+	const status = walked([scratch(1, 400), scratch(2, 500), ...trees]);
+	const sizes = Object.fromEntries(status.rows.flatMap((r) => r.kept.map((p, i) => [p, r.bytes.kept])));
+	for (const r of spaceReadings(status, { measure: (p) => sizes[p] ?? null })) assert.deepEqual([r.ok, r.unknownPct], [true, 0]);
+	assert.deepEqual(status.rows.map((r) => r.agent).sort(), ["board", "claude", "claude", "desktop", "manual"]);
+});
+
+test("the readings fail when 11 percent of the bytes have no agent", () => {
+	const status = walked([scratch(1, 890), ["/x/unruled-1", "dev-caches", 110]]);
+	const sizes = { "/tmp/claude-501/-proj/sess-1": 890, "/x/unruled-1": 110 };
+	const [agent, session] = spaceReadings(status, { measure: (p) => sizes[p] });
+	assert.equal(agent.unknownPct, 11);
+	assert.equal(agent.ok, false);
+	assert.equal(session.ok, false);
+});
+
+test("a folder gone at measure time is 0 and leaves both sums, so the view still agrees", () => {
+	const status = walked([scratch(1, 400), scratch(2, 500)]);
+	const [agent, , kind] = spaceReadings(status, { measure: (p) => (p.endsWith("sess-2") ? 0 : 400) });
+	assert.equal(kind.ok, true);
+	assert.equal(agent.viewBytes, agent.measuredBytes);
+	assert.equal(agent.viewBytes, 400);
+});
+
+test("big kinds with no owner reader name an agent and session, and a folder inside an unsized outer one leaves both sums", async () => {
+	const { makerOf } = await import("../src/makers.mjs");
+	for (const rule of ["no-rule-folder", "uv-cache-entries", "temp-clones", "private-tmp-folders", "temp-entries"]) {
+		const m = makerOf({ path: "/tmp/x/one", rule }, { source: () => "unknown" });
+		assert.deepEqual([m.agent, m.session], ["other tool", "other tool"]);
+	}
+	const big = (kind, path, bytes) => row("other tool", "other tool", kind, path, bytes);
+	const outer = { ...big("worktrees", "/a/wt", 0), counts: { ...zero(), kept: 1 }, sized: zero() }; // not sized yet: row incomplete
+	const status = { rows: [big("no-rule-folder", "/a/one", 600), big("uv-cache-entries", "/a/two", 400), outer, big("rebuildable-folders", "/a/wt/node_modules", 0)] };
+	const m2 = (p) => ({ "/a/one": 600, "/a/two": 400, "/a/wt/node_modules": 204 }[p] ?? null);
+	for (const r of spaceReadings(status, { measure: m2 })) assert.deepEqual([r.ok, r.unknownPct], [true, 0]);
+});

@@ -895,6 +895,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		timer = setInterval(() => {
 			if (!holdsLock(dir)) return stop(1, "lock lost");
 			self.tick();
+			totals.due();
 			if (stopped) return;
 			engine.tick();
 			sizer.tick();
@@ -990,6 +991,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (stopped) return;
 		stopped = true;
 		code = c;
+		// Save the live totals before anything else ends: an act since the last save must not be lost to a restart.
+		totals.flush();
 		log({ stop: why });
 		clearInterval(timer);
 		clearInterval(hourTimer);

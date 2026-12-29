@@ -569,6 +569,8 @@ async function rebuildable(it) {
 	if (rec.locked) return "locked";
 	if (rec.prunable) return "registration only";
 	if (dirHasLiveCwd(cwds, wt) !== false || holdsAny(open, wt)) return "in use";
+	// A live program that names the checkout (a watcher, a dev server, a build) makes this folder again within minutes.
+	if (Array.isArray(it.look?.procs) && namedByProcess(it.look.procs, [wt, realpathSync(wt)])) return "in use";
 	if (it.deep) return deepRebuildable(it);
 	const files = name === "node_modules" ? ["package.json", LOCKFILES.find((f) => existsSync(join(wt, f))) ?? "no-lockfile"] : ["Package.swift", "Package.resolved"];
 	// An idle checkout's folder goes even with unsaved work, which stays untouched: only the folder is removed.
