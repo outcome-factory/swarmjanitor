@@ -364,7 +364,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const removals = createRemovalsCheck({ dir });
 	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
 	// The heavy-command trial (heavy-trial.mjs): every 10 minutes, kept across restarts in the cache.
-	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses });
+	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses, notify });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
@@ -909,7 +909,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			metrics.tick();
 			if (!canary.halted() && heavyTrial.tick()) {
 				cache.data.heavyAt = Date.now();
-				job("heavy", () => heavyTrial.run()).catch(() => {});
+				job("heavy", () => heavyTrial.run()).catch((e) => log({ heavyTrial: { error: String(e?.message ?? e) } }));
 			}
 			if (canary.tick()) {
 				cache.data.canaryAt = Date.now();
