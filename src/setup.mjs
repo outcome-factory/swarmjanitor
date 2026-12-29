@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MARKS } from "./engine.mjs";
@@ -549,6 +549,13 @@ export async function notifyProblems(problems, notify) {
 	}
 }
 
+/** One engine log line (engine.log beside the lock) for an update problem, class `update:<kind>`; a log that cannot be written stops nothing. */
+const logUpdateProblem = (dir) => (kind, error) => {
+	try {
+		appendFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: new Date().toISOString(), update: "problem", error, class: `update:${kind}` })}\n`);
+	} catch {}
+};
+
 /**
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
  * unless settings.json holds `"autoUpdate": true`. A git checkout moves only to a release (the newest version tag), never
@@ -558,7 +565,7 @@ export async function notifyProblems(problems, notify) {
  * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
-export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir) }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir) }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
 	const state = { ...readJson(stateFile).value };
@@ -571,6 +578,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		} catch {}
 	};
 	const early = [];
+	// Each problem is also one engine log line, so a bad release or a fetch that fails every run is not left to update.log.
+	const problem = (kind, text) => (log(kind, text), text);
 	let moved = false;
 	let installed;
 	try {
@@ -595,10 +604,10 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 				const fault = onMain ? dry(root, candidate) : "";
 				if (!onMain) {
 					state.rejected = candidate;
-					early.push(`not installed ${release} (${candidate}): its commit is not on origin/main; the installed copy keeps running`);
+					early.push(problem("Refused", `not installed ${release} (${candidate}): its commit is not on origin/main; the installed copy keeps running`));
 				} else if (fault) {
 					state.rejected = candidate;
-					early.push(`not installed ${candidate}: its engine does not load (${fault}); the installed copy keeps running`);
+					early.push(problem("Refused", `not installed ${candidate}: its engine does not load (${fault}); the installed copy keeps running`));
 				} else {
 					installed = candidate;
 					moved = true;
@@ -607,7 +616,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			}
 		} else installed = installedVersion(root);
 	} catch (e) {
-		return { changes: [], problems: [`update failed: ${e.message}`] };
+		return { changes: [], problems: [problem("FetchFailed", `update failed: ${e.message}`)] };
 	}
 	const out = (r, withRust = true) => {
 		save();
@@ -640,14 +649,14 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			try {
 				git(["-C", root, "checkout", "-q", "-B", "main", state.good]);
 			} catch (e) {
-				return out({ changes: [], problems: [`rollback to ${state.good} failed: ${e.message}`] }, false);
+				return out({ changes: [], problems: [problem("RollbackFailed", `rollback to ${state.good} failed: ${e.message}`)] }, false);
 			}
 			state.bad = bad;
 			state.fails = 0;
 			try {
 				kickstart(LABEL, { launchctl, uid, restart: true });
 			} catch {}
-			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] }, false);
+			return out({ changes: [`went back to ${state.good}`], problems: [problem("Rollback", `the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`)] }, false);
 		}
 	}
 	// The Node engine restarts only when a file it runs changed between the code it started from and the installed copy: a
