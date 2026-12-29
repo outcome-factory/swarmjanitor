@@ -1,8 +1,7 @@
 /**
  * The Node engine cleans the tree that rust/tests/clean_port.rs plants for the Rust loop, and gives the same folders
  * removed, the same freed bytes in each act line, and the same day sums in report.json: both are pinned by
- * rust/tests/fixtures/clean-expected.json. The `maker` of an act line is not in the fixture (the Rust loop does not
- * write it yet).
+ * rust/tests/fixtures/clean-expected.json. The act line's `maker` and the day's `unknownBytes` are pinned too.
  */
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
@@ -36,12 +35,10 @@ test("Node removes the same folders and writes the same act lines and day sums a
 		await report.stop();
 		const left = readdirSync(root).filter((n) => n.startsWith("g")).sort();
 		assert.deepEqual(left, WANT.left);
-		const normal = lines.map(({ maker, ...rest }) => ({ ...rest, target: rest.target.replace(root, "<root>") }));
+		const normal = lines.map((rest) => ({ ...rest, target: rest.target.replace(root, "<root>") }));
 		assert.deepEqual(normal.sort((a, b) => a.target.localeCompare(b.target)), WANT.acts);
 		const saved = JSON.parse(readFileSync(reportFile(dir), "utf8"));
-		// `unknownBytes` follows the maker, which the Rust loop does not write yet.
-		const sums = Object.fromEntries(Object.entries(saved.acts).map(([rule, { unknownBytes, ...sum }]) => [rule, sum]));
-		assert.deepEqual(sums, WANT.day);
+		assert.deepEqual(saved.acts, WANT.day);
 		for (const name of WANT.left) assert.ok(existsSync(join(root, name, "work.txt")));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
