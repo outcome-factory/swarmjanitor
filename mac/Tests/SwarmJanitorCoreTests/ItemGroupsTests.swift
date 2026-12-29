@@ -26,7 +26,7 @@ import Testing
     @Test func anUnreadGroupSaysSo() {
         let g = ItemGroups.read { _ in nil }
         #expect(g.allSatisfy { !$0.read })
-        #expect(ItemGroups.heading(g[0]) == "Can be cleared now: not read")
+        #expect(ItemGroups.heading(g[0]) == "Can be cleared now: Not measured yet")
     }
 
     @Test func noReasonIsStillSaid() {

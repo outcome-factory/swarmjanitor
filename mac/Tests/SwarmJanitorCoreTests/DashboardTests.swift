@@ -43,8 +43,8 @@ import Testing
         #expect(Dashboard.counts(s) == [.init(label: "Agents running", value: "3"), .init(label: "Stopped, not cleared", value: "2"),
                                         .init(label: "Can be deleted now", value: "15")])
         let day = Dashboard.saved(s, .day)
-        #expect(day.map(\.label) == ["Cleared", "Space saved", "RAM saved", "CPU saved", "Times it stepped in"])
-        #expect(day[0].value == "31" && day[1].value == "104.9 MB" && day[2].value == "512.0 MB" && day[4].value == "5")
+        #expect(day.map(\.label) == ["Cleared", "Space saved", "Memory saved", "CPU saved", "Times it stepped in"])
+        #expect(day[0].value == "31" && day[1].value == "104.9 MB" && day[2].value == "512 MB" && day[4].value == "5")
         #expect(Dashboard.rightNow(s.plan)[0] == "Run now would delete 15 things, freeing 4.2 GB")
         #expect(Dashboard.graph(s).map(\.bytes) == [52428800, 104857600, nil, nil])   // week and month are null in the made-up scorecard
     }
@@ -52,21 +52,21 @@ import Testing
     @Test func aKindWithNothingSizedReadsNotMeasuredNeverZeroBytes() {
         let plan = Data(#"{"things":5,"bytes":0,"sized":0,"kinds":[{"kind":"temp","label":"Temporary files","things":3,"bytes":0,"sized":0},{"kind":"caches","label":"Caches","things":2,"bytes":4000000000,"sized":1}]}"#.utf8)
         let lines = Dashboard.rightNow(snapshot(plan: plan).plan)
-        #expect(lines[1] == "Temporary files: 3, not measured")
-        #expect(lines[2] == "Caches: 2, 4.0 GB (1 of 2 sized)")
+        #expect(lines[1] == "Temporary files: 3, Not measured yet")
+        #expect(lines[2] == "Caches: 2, 4 GB (1 of 2 sized)")
     }
 
     @Test func aNullValueReadsNotMeasuredNeverZero() {
         let s = snapshot()
-        #expect(Dashboard.saved(s, .day)[3].value == "not measured")   // cpuFreed is null in the contract's example
-        #expect(Dashboard.saved(s, .month)[0].value == "not measured") // /v1/counts has no month
+        #expect(Dashboard.saved(s, .day)[3].value == Format.notMeasured)   // cpuFreed is null in the contract's example
+        #expect(Dashboard.saved(s, .month)[0].value == Format.notMeasured) // /v1/counts has no month
         let none = snapshot(scorecard: nil, plan: nil, counts: nil)
-        #expect(Dashboard.counts(none).map(\.value) == ["not measured", "not measured", "not measured"])
-        #expect(Dashboard.saved(none, .week).allSatisfy { $0.value == "not measured" })
-        #expect(Dashboard.rightNow(none.plan) == ["Run now would do: not measured"])
+        #expect(Dashboard.counts(none).map(\.value) == [Format.notMeasured, Format.notMeasured, Format.notMeasured])
+        #expect(Dashboard.saved(none, .week).allSatisfy { $0.value == Format.notMeasured })
+        #expect(Dashboard.rightNow(none.plan) == ["Run now would do: Not measured yet"])
         #expect(Dashboard.graph(none).allSatisfy { $0.bytes == nil })
         let nulls = Data(#"{"things":null,"bytes":null,"kinds":[]}"#.utf8)
-        #expect(Dashboard.rightNow(snapshot(plan: nulls).plan)[0] == "Run now would delete not measured things, freeing not measured")
+        #expect(Dashboard.rightNow(snapshot(plan: nulls).plan)[0] == "Run now would delete Not measured yet things, freeing Not measured yet")
     }
 
     @Test func runNowWordsEachAnswerOfTheEngine() {

@@ -1,7 +1,7 @@
 import Foundation
 
 // The scorecard the window shows, read from GET /v1/scorecard (docs/api/openapi.json) and nothing else. A number the
-// engine does not record yet is null in the answer: it is shown as "Not measured yet", never as a zero.
+// engine does not record yet is null in the answer: it is shown as Format.notMeasured, never as a zero.
 
 public struct Scorecard: Decodable, Equatable, Sendable {
     public struct Numbers: Decodable, Equatable, Sendable {
@@ -40,7 +40,6 @@ public struct Scorecard: Decodable, Equatable, Sendable {
 
 public enum ScorecardView {
     public static let path = "/v1/scorecard"
-    public static let notMeasured = "Not measured yet"
 
     public enum Reading: Equatable, Sendable {
         case card(Scorecard)
@@ -74,26 +73,24 @@ public enum ScorecardView {
     /// Every number of the list with its unit, in the owner's order. The hot times are a graph, so the count is the
     /// graph's caption and not a row here.
     public static func rows(_ n: Scorecard.Numbers) -> [Row] {
-        func count(_ v: Int?) -> String { v.map { String($0) } ?? notMeasured }
-        return [
-            Row(label: "Right", value: count(n.right)),
-            Row(label: "Wrong", value: count(n.wrong)),
-            Row(label: "Finished things missed", value: count(n.missed)),
-            Row(label: "Left alone, could not classify", value: n.unclassifiedGb.map { "\(decimal($0)) GB" } ?? notMeasured),
-            Row(label: "Disk space freed", value: n.diskFreedBytes.map { bytes($0) } ?? notMeasured),
-            Row(label: "Memory freed", value: n.memoryFreedMb.map { "\(decimal($0)) MB" } ?? notMeasured),
-            Row(label: "CPU freed", value: n.cpuFreed.map { "\(decimal($0)) percent of one core" } ?? notMeasured),
-            Row(label: "Its own memory", value: n.ownMemoryMb.map { "\(decimal($0)) MB" } ?? notMeasured),
-            Row(label: "Its own CPU", value: n.ownCpuPct.map { "\(decimal($0)) percent" } ?? notMeasured),
-            Row(label: "Processes stopped", value: count(n.processesStopped)),
-            Row(label: "Times it stepped in", value: count(n.stepIns)),
+        [
+            Row(label: "Right", value: Format.count(n.right)),
+            Row(label: "Wrong", value: Format.count(n.wrong)),
+            Row(label: "Finished things missed", value: Format.count(n.missed)),
+            Row(label: "Left alone, could not classify", value: Format.size(n.unclassifiedGb.map { $0 * 1_000_000_000 })),
+            Row(label: "Space saved", value: Format.size(n.diskFreedBytes)),
+            Row(label: "Memory saved", value: Format.megabytes(n.memoryFreedMb)),
+            Row(label: "CPU saved", value: Format.cores(n.cpuFreed)),
+            Row(label: "Its own memory", value: Format.megabytes(n.ownMemoryMb)),
+            Row(label: "Its own CPU", value: Format.percent(n.ownCpuPct)),
+            Row(label: "Processes stopped", value: Format.count(n.processesStopped)),
+            Row(label: "Times it stepped in", value: Format.count(n.stepIns)),
         ]
     }
 
-    /// The caption of the hot graph.
-    public static func hotCaption(_ w: Scorecard.Window) -> String {
-        guard w.hot != nil, let n = w.numbers.hotTimes else { return "Times the Mac went hot: \(notMeasured)" }
-        return "Times the Mac went hot: \(n)"
+    /// The count of hot times, a row like the others (label left, value right); the graph sits under it.
+    public static func hotRow(_ w: Scorecard.Window) -> Row {
+        Row(label: "Times the Mac went hot", value: w.hot == nil ? Format.notMeasured : Format.count(w.numbers.hotTimes))
     }
 
     public struct Bar: Equatable, Sendable, Identifiable {
@@ -124,17 +121,6 @@ public enum ScorecardView {
             let at = iso.date(from: s.start).map { $0.timeIntervalSince(from) / span } ?? 0
             return Bar(index: i, kind: s.kind, seconds: s.seconds, position: min(max(at, 0), 1))
         }
-    }
-
-    static func decimal(_ v: Double) -> String {
-        v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
-    }
-
-    static func bytes(_ v: Double) -> String {
-        let gb = v / 1_000_000_000, mb = v / 1_000_000
-        if gb >= 1 { return "\(decimal((gb * 10).rounded() / 10)) GB" }
-        if mb >= 1 { return "\(decimal((mb * 10).rounded() / 10)) MB" }
-        return "\(decimal((v / 1000 * 10).rounded() / 10)) KB"
     }
 
     /// The same answer the contract gives for /v1/scorecard, made up for tests and for a run with no engine.

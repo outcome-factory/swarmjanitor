@@ -68,41 +68,42 @@ public enum SpaceView {
         return .groups(by: by, groups, walkedAt: walkedAt)
     }
 
-    /// Decimal units, one decimal at most: 4200000000 is "4.2 GB".
-    public static func size(_ bytes: Double) -> String {
-        let units = ["B", "KB", "MB", "GB", "TB"]
-        var value = max(0, bytes)
-        var unit = 0
-        while value >= 1000 && unit < units.count - 1 { value /= 1000; unit += 1 }
-        if unit == 0 { return "\(Int(value)) B" }
-        let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded() ? "\(Int(rounded)) \(units[unit])" : "\(rounded) \(units[unit])"
-    }
-
     /// The whole size of a group: every state added up.
     public static func total(_ group: SpaceGroup) -> Double {
         group.bytes.clearable + group.bytes.backstop + group.bytes.never + group.bytes.kept
     }
 
-    /// One line for a group: its whole size, then the split by state and how many folders were sized. A size is only
-    /// what the engine's walk measured, so the line says how many folders that was.
-    public static func line(_ group: SpaceGroup) -> String {
+    /// One group of the window: its name and whole size as a row (value on the right, like every other number of the
+    /// window), and under it the split by state and how many folders were sized. A size is only what the engine's walk
+    /// measured, so the detail says how many folders that was.
+    public struct Entry: Equatable, Sendable, Identifiable {
+        public var label: String
+        public var value: String
+        public var detail: String
+        public var id: String { label }
+    }
+
+    public static func entry(_ group: SpaceGroup) -> Entry {
         let b = group.bytes, c = group.counts, s = group.sized
         let counted = Int(c.clearable + c.backstop + c.never + c.kept)
         let sized = Int(s.clearable + s.backstop + s.never + s.kept)
-        return "\(group.key): \(size(total(group))) (\(size(b.clearable)) clear now, \(size(b.backstop)) later, "
-            + "\(size(b.never)) never, \(size(b.kept)) kept; \(sized) of \(counted) folders sized)"
+        return Entry(label: group.key, value: Format.size(total(group)),
+                     detail: "\(Format.size(b.clearable)) clear now, \(Format.size(b.backstop)) later, "
+                         + "\(Format.size(b.never)) never, \(Format.size(b.kept)) kept; \(sized) of \(counted) folders sized")
     }
 
-    /// Lines for the window: the biggest group first.
-    public static func lines(_ reading: Reading) -> [String] {
+    /// The groups, the biggest first; empty when there are none to show.
+    public static func entries(_ reading: Reading) -> [Entry] {
+        guard case .groups(_, let groups, _) = reading else { return [] }
+        return groups.sorted { (total($0), $1.key) > (total($1), $0.key) }.map(entry)
+    }
+
+    /// The note shown instead of rows when there are no groups: the engine is off, unreadable or has found no folders.
+    public static func note(_ reading: Reading?) -> String? {
         switch reading {
-        case .engineOff: return ["Swarm Janitor is not running"]
-        case .unreadable: return ["Space not read"]
-        case .groups(_, let groups, _):
-            if groups.isEmpty { return ["No folders found yet"] }
-            let sorted = groups.sorted { (total($0), $1.key) > (total($1), $0.key) }
-            return sorted.map(line)
+        case .none: return "Reading space…"
+        case .some(.engineOff), .some(.unreadable): return Format.notMeasured
+        case .some(.groups(_, let groups, _)): return groups.isEmpty ? "No folders found yet" : nil
         }
     }
 

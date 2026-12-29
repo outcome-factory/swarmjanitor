@@ -22,8 +22,8 @@ import Testing
         let rows = ScorecardView.rows(card().windows[0].numbers)
         #expect(rows.count == 11)
         let byLabel = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
-        #expect(byLabel["Disk space freed"] == "52.4 MB")
-        #expect(byLabel["Memory freed"] == "512 MB")
+        #expect(byLabel["Space saved"] == "52.4 MB")
+        #expect(byLabel["Memory saved"] == "512 MB")
         #expect(byLabel["Its own CPU"] == "0.6 percent")
         #expect(byLabel["Processes stopped"] == "2")
         #expect(byLabel["Times it stepped in"] == "5")
@@ -32,11 +32,11 @@ import Testing
     @Test func aNumberNotMeasuredSaysSoInsteadOfZero() {
         let rows = ScorecardView.rows(card().windows[0].numbers)
         let byLabel = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
-        for label in ["Right", "Wrong", "Finished things missed", "Left alone, could not classify", "CPU freed"] {
-            #expect(byLabel[label] == ScorecardView.notMeasured)
+        for label in ["Right", "Wrong", "Finished things missed", "Left alone, could not classify", "CPU saved"] {
+            #expect(byLabel[label] == Format.notMeasured)
         }
         let week = ScorecardView.rows(card().windows[2].numbers)
-        #expect(week.allSatisfy { $0.value == ScorecardView.notMeasured })
+        #expect(week.allSatisfy { $0.value == Format.notMeasured })
     }
 
     @Test func hotTimesAreBarsPlacedInTheWindow() {
@@ -45,7 +45,7 @@ import Testing
         #expect(bars?.count == 1)
         #expect(bars?.first?.kind == "memory")
         #expect((bars?.first?.position ?? -1) > 0.8 && (bars?.first?.position ?? 2) < 1)
-        #expect(ScorecardView.hotCaption(w) == "Times the Mac went hot: 1")
+        #expect(ScorecardView.hotRow(w) == .init(label: "Times the Mac went hot", value: "1"))
     }
 
     @Test func memoryAndCpuBarsDifferByLetterNotOnlyColour() {
@@ -58,7 +58,7 @@ import Testing
     @Test func hotTimesNotMeasuredGiveNoGraph() {
         let w = card().windows[2]
         #expect(ScorecardView.bars(w) == nil)
-        #expect(ScorecardView.hotCaption(w) == "Times the Mac went hot: Not measured yet")
+        #expect(ScorecardView.hotRow(w) == .init(label: "Times the Mac went hot", value: "Not measured yet"))
     }
 
     @Test func noEngineAndUnreadableAreNamed() {

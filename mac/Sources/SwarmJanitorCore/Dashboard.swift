@@ -72,7 +72,6 @@ public enum Dashboard {
     public static let planPath = "/v1/plan"
     public static let scorecardPath = "/v1/scorecard"
     public static let runPath = "/v1/run"
-    public static let notMeasured = "not measured"
     public static let socketName = "api.sock"
 
     public enum Reading: Equatable, Sendable {
@@ -101,9 +100,9 @@ public enum Dashboard {
     /// One line each for disk, memory and CPU; empty when there is no state.
     public static func lines(_ reading: Reading) -> [String] {
         guard case .state(let s) = reading else { return [] }
-        let disk = s.disk.freePct.map { "\(Int($0.rounded())) percent of the disk is free" + (s.disk.low ? " (low)" : "") } ?? "Disk not read"
-        let memory = s.memory.pressure.map { "Memory pressure: \($0)" } ?? "Memory not read"
-        let cpu = s.cpu.pct.map { "CPU at \(Int($0.rounded())) percent" } ?? "CPU not read"
+        let disk = s.disk.freePct.map { "\(Int($0.rounded())) percent of the disk is free" + (s.disk.low ? " (low)" : "") } ?? "Disk: \(Format.notMeasured)"
+        let memory = "Memory pressure: " + (s.memory.pressure ?? Format.notMeasured)
+        let cpu = s.cpu.pct.map { "CPU at \(Int($0.rounded())) percent" } ?? "CPU: \(Format.notMeasured)"
         return [disk, memory, cpu]
     }
 
@@ -141,36 +140,29 @@ public enum Dashboard {
 
     // MARK: values: a null or missing answer is "not measured", never 0
 
-    public static func count(_ n: Int?) -> String { n.map(String.init) ?? notMeasured }
-
-    public static func bytes(_ b: Double?) -> String {
-        guard let b else { return notMeasured }
-        let units = ["bytes", "KB", "MB", "GB", "TB"]
-        var value = b, i = 0
-        while value >= 1000 && i < units.count - 1 { value /= 1000; i += 1 }
-        return i == 0 ? "\(Int(value)) bytes" : String(format: "%.1f", value) + " " + units[i]
-    }
-
-    public static func megabytes(_ mb: Double?) -> String { mb.map { bytes($0 * 1_000_000) } ?? notMeasured }
-
-    public static func cpu(_ pct: Double?) -> String { pct.map { String(format: "%.1f", $0) + " percent" } ?? notMeasured }
+    public static func count(_ n: Int?) -> String { Format.count(n) }
 
     // MARK: look B, "right now first"
 
     /// The top of the window: what a click on Run now would do.
     public static func rightNow(_ plan: Plan?) -> [String] {
-        guard let plan else { return ["Run now would do: " + notMeasured] }
-        var lines = ["Run now would delete \(count(plan.things)) things, freeing \(bytes(plan.bytes))"]
-        for k in plan.kinds { lines.append("\(k.label): \(count(k.things)), \(size(k))") }
+        guard let plan else { return ["Run now would do: " + Format.notMeasured] }
+        var lines = ["Run now would delete \(Format.count(plan.things)) things, freeing \(Format.size(plan.bytes))"]
+        for k in plan.kinds { lines.append("\(k.label): \(Format.count(k.things)), \(size(k))") }
         return lines
+    }
+
+    /// The kinds as rows: the kind's name on the left, its count and size on the right, like every other number.
+    public static func kindRows(_ plan: Plan?) -> [Row] {
+        (plan?.kinds ?? []).map { Row(label: $0.label, value: "\(Format.count($0.things)), \(size($0))") }
     }
 
     /// A kind's size: not measured when none of its folders was sized, "x of y sized" when only some were, never "0 bytes" for an unsized kind.
     static func size(_ k: Plan.Kind) -> String {
-        guard let sized = k.sized, let things = k.things else { return bytes(k.bytes) }
-        if sized == 0 && things > 0 { return notMeasured }
-        if sized < things { return "\(bytes(k.bytes)) (\(sized) of \(things) sized)" }
-        return bytes(k.bytes)
+        guard let sized = k.sized, let things = k.things else { return Format.size(k.bytes) }
+        if sized == 0 && things > 0 { return Format.notMeasured }
+        if sized < things { return "\(Format.size(k.bytes)) (\(sized) of \(things) sized)" }
+        return Format.size(k.bytes)
     }
 
     public struct Row: Equatable, Sendable {
@@ -180,20 +172,20 @@ public enum Dashboard {
 
     /// The counts that do not depend on the picker: agents that run, agents stopped and not cleared, things that can be deleted now.
     public static func counts(_ s: Snapshot) -> [Row] {
-        [Row(label: "Agents running", value: count(s.counts?.agents.running)),
-         Row(label: "Stopped, not cleared", value: count(s.counts?.agents.stopped)),
-         Row(label: "Can be deleted now", value: count(s.plan?.things))]
+        [Row(label: "Agents running", value: Format.count(s.counts?.agents.running)),
+         Row(label: "Stopped, not cleared", value: Format.count(s.counts?.agents.stopped)),
+         Row(label: "Can be deleted now", value: Format.count(s.plan?.things))]
     }
 
     /// The numbers of the chosen period: cleared, space, RAM and CPU saved, times it stepped in.
     public static func saved(_ s: Snapshot, _ period: Period) -> [Row] {
         let numbers = s.scorecard?.windows.first { $0.window == period.rawValue }?.numbers
         let counted = period.countsKey.flatMap { key in s.counts?.periods.first { $0.period == key } }
-        return [Row(label: "Cleared", value: count(counted?.cleared)),
-                Row(label: "Space saved", value: bytes(numbers?.diskFreedBytes)),
-                Row(label: "RAM saved", value: megabytes(numbers?.memoryFreedMb)),
-                Row(label: "CPU saved", value: cpu(numbers?.cpuFreed)),
-                Row(label: "Times it stepped in", value: count(numbers?.stepIns ?? counted?.steppedIn))]
+        return [Row(label: "Cleared", value: Format.count(counted?.cleared)),
+                Row(label: "Space saved", value: Format.size(numbers?.diskFreedBytes)),
+                Row(label: "Memory saved", value: Format.megabytes(numbers?.memoryFreedMb)),
+                Row(label: "CPU saved", value: Format.cores(numbers?.cpuFreed)),
+                Row(label: "Times it stepped in", value: Format.count(numbers?.stepIns ?? counted?.steppedIn))]
     }
 
     public struct Bar: Equatable, Sendable {
@@ -201,7 +193,7 @@ public enum Dashboard {
         public var bytes: Double?
     }
 
-    /// The graph of space saved: one bar for each period; a period with no number has no bar height and reads "not measured".
+    /// The graph of space saved: one bar for each period; a period with no number has no bar height and reads "Not measured yet".
     public static func graph(_ s: Snapshot) -> [Bar] {
         Period.allCases.map { p in Bar(period: p, bytes: s.scorecard?.windows.first { $0.window == p.rawValue }?.numbers.diskFreedBytes) }
     }

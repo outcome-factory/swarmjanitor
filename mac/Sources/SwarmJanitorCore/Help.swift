@@ -54,7 +54,6 @@ public struct Help: Decodable, Equatable, Sendable {
 
 public enum HelpView {
     public static let path = "/v1/help"
-    public static let notMeasured = "Not measured yet"
 
     /// The window that matches the period picked in the window: both use the same names ("6h", "1d", "1w", "1mo").
     public static func window(_ help: Help, for period: Dashboard.Period) -> Help.Window? {
@@ -69,36 +68,31 @@ public enum HelpView {
         public var id: String { label }
     }
 
-    /// "2026-12-25 02:00 UTC" from an ISO time.
-    static func when(_ iso: String) -> String {
-        String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ") + " UTC"
-    }
-
     static func hours(_ seconds: Int) -> String {
         if seconds < 120 { return "\(seconds) seconds" }
         if seconds < 7200 { return "\(seconds / 60) minutes" }
-        return "\(ScorecardView.decimal((Double(seconds) / 360).rounded() / 10)) hours"
+        return "\(Format.decimal(Double(seconds) / 3600)) hours"
     }
 
     static func shares(_ list: [Help.Share]?) -> String {
-        guard let list, !list.isEmpty else { return notMeasured }
-        return list.prefix(3).map { "\($0.name) \(ScorecardView.decimal($0.share)) percent" }.joined(separator: ", ")
+        guard let list, !list.isEmpty else { return Format.notMeasured }
+        return list.prefix(3).map { "\($0.name) \(Format.decimal($0.share)) percent" }.joined(separator: ", ")
     }
 
     /// The five numbers of the window, each with its explanation, in the owner's order.
     public static func rows(_ w: Help.Window, explain: Help.Explain) -> [Row] {
         let space = w.space?.bytes.map { total in
-            ScorecardView.bytes(total) + (w.space?.perDayBytes.map { ", \(ScorecardView.bytes($0)) a day" } ?? "")
+            Format.size(total) + (w.space?.perDayBytes.map { ", \(Format.size($0)) a day" } ?? "")
         }
         let full: String? = w.diskFull.flatMap { f in
             guard let at = f.at else { return nil }
-            return (f.kind == "projected" ? "About " : "") + when(at)
+            return (f.kind == "projected" ? "About " : "") + Format.when(at)
         }
         return [
-            Row(label: "Space won", value: space ?? notMeasured, how: explain.space),
-            Row(label: "Disk would have been full", value: full ?? notMeasured, how: explain.diskFull),
-            Row(label: "Memory won", value: w.memory?.mb.map { "\(ScorecardView.decimal($0)) MB" } ?? notMeasured, how: explain.memory),
-            Row(label: "Time the Mac was hot", value: w.hot?.seconds.map(hours) ?? notMeasured, how: explain.hotTime),
+            Row(label: "Space won", value: space ?? Format.notMeasured, how: explain.space),
+            Row(label: "Disk would have been full", value: full ?? Format.notMeasured, how: explain.diskFull),
+            Row(label: "Memory won", value: w.memory?.mb.map { Format.megabytes($0) } ?? Format.notMeasured, how: explain.memory),
+            Row(label: "Time the Mac was hot", value: w.hot?.seconds.map(hours) ?? Format.notMeasured, how: explain.hotTime),
             Row(label: "Made by company", value: shares(w.makers?.companies), how: explain.makerShare),
             Row(label: "Made by source", value: shares(w.makers?.sources), how: explain.makerShare),
         ]

@@ -32,9 +32,16 @@ struct SpaceSection: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            let lines = model.reading.map(SpaceView.lines) ?? ["Reading space…"]
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                Text(line).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let note = SpaceView.note(model.reading) {
+                Text(note).font(.callout).foregroundStyle(.secondary)
+            } else if let reading = model.reading {
+                ForEach(SpaceView.entries(reading)) { entry in
+                    VStack(alignment: .leading, spacing: 1) {
+                        ValueRow(label: entry.label, value: entry.value)
+                        Text(entry.detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
         }
         .accessibilityElement(children: .contain)

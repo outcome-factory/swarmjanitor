@@ -34,22 +34,34 @@ final class Model: ObservableObject {
     }
 }
 
-struct RowView: View {
-    let row: Dashboard.Row
+/// The one row of every number in the window: the label on the leading side, the value on the trailing side with
+/// digits of one width, so each column of values lines up. A value that is not known is in the secondary colour.
+struct ValueRow: View {
+    let label: String
+    let value: String
     var body: some View {
-        HStack {
-            Text(row.label)
-            Spacer()
-            Text(row.value).foregroundStyle(row.value == Dashboard.notMeasured ? .secondary : .primary).monospacedDigit()
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+            Spacer(minLength: 8)
+            Text(value)
+                .foregroundStyle(value == Format.notMeasured ? .secondary : .primary)
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
         }
         .font(.callout)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Four columns of this width and three 10 pt gaps come to 286 pt, inside the 292 pt of a 320 pt window with 14 pt padding;
-/// "not measured" at 11 pt is 72 pt on one line, so it wraps to two lines here.
-let barColumnWidth: CGFloat = 64
+struct RowView: View {
+    let row: Dashboard.Row
+    var body: some View { ValueRow(label: row.label, value: row.value) }
+}
+
+/// Four columns of this width with no gap come to 292 pt, the width of a 320 pt window with 14 pt padding.
+/// "Not measured yet" at 11 pt wraps to two lines here, so every column reserves two lines for its value and the
+/// titles and the values of all four columns start on the same line.
+let barColumnWidth: CGFloat = 73
 
 struct SpaceGraph: View {
     let bars: [Dashboard.Bar]
@@ -57,21 +69,29 @@ struct SpaceGraph: View {
 
     var body: some View {
         let top = bars.compactMap { $0.bytes }.max() ?? 0
-        HStack(alignment: .bottom, spacing: 10) {
+        HStack(alignment: .top, spacing: 0) {
             ForEach(bars, id: \.period) { bar in
                 VStack(spacing: 3) {
-                    Capsule()
-                        .fill(bar.period == chosen ? Color.accentColor : Color.secondary.opacity(0.4))
-                        .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
-                        .opacity(bar.bytes == nil ? 0.25 : 1)
-                    Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
-                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    // The bar sits on one baseline; a period with no number draws no shape at all (no empty pill).
+                    ZStack(alignment: .bottom) {
+                        Color.clear
+                        if let bytes = bar.bytes, bytes > 0 {
+                            Capsule()
+                                .fill(bar.period == chosen ? Color.accentColor : Color.secondary.opacity(0.4))
+                                .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
+                        }
+                    }
+                    .frame(height: 44)
+                    Text(bar.period.title).font(.system(size: 11, weight: bar.period == chosen ? .semibold : .regular)).lineLimit(1)
+                        .foregroundStyle(bar.period == chosen ? Color.primary : Color.secondary)
+                    Text(Format.size(bar.bytes)).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary).frame(height: 28, alignment: .top)
                 }
                 .frame(width: barColumnWidth)
                 .accessibilityElement(children: .combine)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 80, alignment: .bottom)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -88,7 +108,8 @@ struct DashboardView: View {
             } else if let snapshot = model.snapshot {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Right now").font(.subheadline).foregroundStyle(.secondary)
-                    ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text($0).font(.callout) }
+                    Text(Dashboard.rightNow(snapshot.plan)[0]).font(.callout)
+                    ForEach(Dashboard.kindRows(snapshot.plan), id: \.label) { RowView(row: $0) }
                 }
                 HStack {
                     Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)
@@ -112,7 +133,7 @@ struct DashboardView: View {
             Divider()
             ScorecardSection(card: model.snapshot.map(ScorecardView.reading(of:)), period: model.period)
             Divider()
-            HelpSection(help: model.snapshot?.help, period: model.period)
+            HelpSection(help: model.snapshot?.help, period: model.period, loaded: model.snapshot != nil)
             Divider()
             Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
@@ -124,27 +145,46 @@ struct DashboardView: View {
     }
 }
 
+/// A number to repeat with the words that say how it is worked out under it. Its value sits in the same trailing column
+/// as every other value of the window.
+final class OpenFlag: ObservableObject { @Published var open = false }
+
+struct HelpRowView: View {
+    let row: HelpView.Row
+    @StateObject private var flag = OpenFlag()
+    var body: some View {
+        let open = flag.open
+        VStack(alignment: .leading, spacing: 4) {
+            Button { flag.open.toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 12)
+                    ValueRow(label: row.label, value: row.value)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "expanded" : "collapsed")
+            if open {
+                Text(row.how).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 18)
+            }
+        }
+    }
+}
+
 /// How much Swarm Janitor helped: the numbers to repeat, each opening the words that say how it is worked out.
 struct HelpSection: View {
     let help: Help?
     let period: Dashboard.Period
+    /// True once a refresh has answered, so a part with no answer reads "Not measured yet" and not "Reading…" for ever.
+    let loaded: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("How much it helped").font(.headline)
             if let help, let w = HelpView.window(help, for: period) {
-                ForEach(HelpView.rows(w, explain: help.explain)) { row in
-                    DisclosureGroup {
-                        Text(row.how).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    } label: {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(row.label).font(.callout)
-                            Spacer()
-                            Text(row.value).font(.callout).foregroundStyle(row.value == HelpView.notMeasured ? .secondary : .primary).multilineTextAlignment(.trailing)
-                        }
-                    }
-                    .accessibilityElement(children: .contain)
-                }
+                ForEach(HelpView.rows(w, explain: help.explain)) { HelpRowView(row: $0) }
+            } else if loaded {
+                Text(Format.notMeasured).font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("Reading how much it helped…").font(.callout).foregroundStyle(.secondary)
             }
@@ -161,17 +201,12 @@ struct ScorecardSection: View {
             Text("Scorecard").font(.headline)
             switch card {
             case .none: Text("Reading the scorecard…").font(.callout).foregroundStyle(.secondary)
-            case .some(.engineOff): Text("No scorecard: Swarm Janitor is not running").font(.callout).foregroundStyle(.secondary)
+            case .some(.engineOff): Text(Format.notMeasured).font(.callout).foregroundStyle(.secondary)
             case .some(.unreadable): Text("The scorecard is in a form this app does not know").font(.callout).foregroundStyle(.secondary)
             case .some(.card(let c)):
                 if let w = ScorecardView.window(c, for: period) {
                     ForEach(ScorecardView.rows(w.numbers)) { row in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(row.label).font(.callout)
-                            Spacer()
-                            Text(row.value).font(.callout).foregroundStyle(row.value == ScorecardView.notMeasured ? .secondary : .primary)
-                        }
-                        .accessibilityElement(children: .combine)
+                        ValueRow(label: row.label, value: row.value)
                     }
                     HotGraph(window: w)
                 }
@@ -186,7 +221,8 @@ struct HotGraph: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(ScorecardView.hotCaption(window)).font(.callout)
+            let hot = ScorecardView.hotRow(window)
+            ValueRow(label: hot.label, value: hot.value)
             if let bars = ScorecardView.bars(window) {
                 Canvas { ctx, size in
                     ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(.secondary))
@@ -201,10 +237,11 @@ struct HotGraph: View {
                 }
                 .frame(height: 48)
                 .accessibilityLabel(bars.isEmpty ? "No hot times in this period" : "Hot times: \(bars.map { "\($0.kind) \($0.seconds) seconds" }.joined(separator: ", "))")
-                HStack {
+                HStack(alignment: .firstTextBaseline) {
                     Text(bars.isEmpty ? "No hot times" : ScorecardView.hotLegend).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Spacer()
-                    Text("Start → now").font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Text("Start → now").font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                 }
             }
         }

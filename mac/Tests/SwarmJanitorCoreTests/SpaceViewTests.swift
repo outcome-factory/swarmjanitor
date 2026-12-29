@@ -16,9 +16,19 @@ import Testing
         }
     }
 
-    @Test func linesShowTheWholeSizeThenEachStateBiggestFirst() {
+    @Test func entriesShowTheWholeSizeAsAValueThenEachStateBiggestFirst() {
         let reading = SpaceView.read(by: .agent) { _ in SpaceView.madeUp(by: .agent) }
-        #expect(SpaceView.lines(reading) == ["desktop: 4.5 GB (4.2 GB clear now, 310 MB later, 0 B never, 0 B kept; 15 of 23 folders sized)", "unknown: 90 MB (0 B clear now, 90 MB later, 0 B never, 0 B kept; 5 of 7 folders sized)"])
+        #expect(SpaceView.entries(reading) == [
+            .init(label: "desktop", value: "4.5 GB", detail: "4.2 GB clear now, 310 MB later, 0 B never, 0 B kept; 15 of 23 folders sized"),
+            .init(label: "unknown", value: "90 MB", detail: "0 B clear now, 90 MB later, 0 B never, 0 B kept; 5 of 7 folders sized")])
+        #expect(SpaceView.note(reading) == nil)
+    }
+
+    @Test func aNoteReplacesTheRowsWhenThereAreNone() {
+        #expect(SpaceView.note(.engineOff) == Format.notMeasured)
+        #expect(SpaceView.note(.unreadable) == Format.notMeasured)
+        #expect(SpaceView.note(.groups(by: .agent, [], walkedAt: nil)) == "No folders found yet")
+        #expect(SpaceView.entries(.engineOff).isEmpty)
     }
 
     @Test func aGroupWithUnsizedFoldersSaysSo() {
@@ -26,7 +36,7 @@ import Testing
         let group = SpaceGroup(key: "a", counts: SpaceCounts(clearable: 4, backstop: 0, never: 0, kept: 0),
                                bytes: SpaceCounts(clearable: 2000, backstop: 0, never: 0, kept: 0),
                                sized: SpaceCounts(clearable: 3, backstop: 0, never: 0, kept: 0))
-        #expect(SpaceView.line(group) == "a: 2 KB (2 KB clear now, 0 B later, 0 B never, 0 B kept; 3 of 4 folders sized)")
+        #expect(SpaceView.entry(group) == .init(label: "a", value: "2 KB", detail: "2 KB clear now, 0 B later, 0 B never, 0 B kept; 3 of 4 folders sized"))
         #expect(zero.kept == 0)
     }
 
@@ -38,8 +48,8 @@ import Testing
         }
         let big = g("big-kept", kept: 9_000_000, clearable: 0), small = g("small", kept: 0, clearable: 1000)
         #expect(SpaceView.total(big) == 9_005_000)
-        #expect(SpaceView.lines(.groups(by: .agent, [small, big], walkedAt: nil)).map { $0.prefix(9) } == ["big-kept:", "small: 6 "])
-        #expect(SpaceView.line(big) == "big-kept: 9 MB (0 B clear now, 0 B later, 5 KB never, 9 MB kept; 2 of 2 folders sized)")
+        #expect(SpaceView.entries(.groups(by: .agent, [small, big], walkedAt: nil)).map(\.label) == ["big-kept", "small"])
+        #expect(SpaceView.entry(big) == .init(label: "big-kept", value: "9 MB", detail: "0 B clear now, 0 B later, 5 KB never, 9 MB kept; 2 of 2 folders sized"))
     }
 
     @Test func followsPagesAndStopsWhenNothingAnswers() {
@@ -58,10 +68,4 @@ import Testing
         #expect(SpaceView.read(by: .agent) { _ in SpaceView.madeUp(by: .kind) } == .unreadable)
     }
 
-    @Test func sizesUseDecimalUnits() {
-        #expect(SpaceView.size(0) == "0 B")
-        #expect(SpaceView.size(999) == "999 B")
-        #expect(SpaceView.size(1_500_000) == "1.5 MB")
-        #expect(SpaceView.size(4_200_000_000) == "4.2 GB")
-    }
 }

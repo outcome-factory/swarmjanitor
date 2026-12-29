@@ -49,7 +49,7 @@ public enum ItemGroups {
 
     /// The heading of a group: its title and its count, or that it could not be read.
     public static func heading(_ group: Group) -> String {
-        group.read ? "\(group.title) (\(group.total))" : "\(group.title): not read"
+        group.read ? "\(group.title) (\(group.total))" : "\(group.title): \(Format.notMeasured)"
     }
 
     /// One line for an item: the folder's name, then why it is in this group. Never an item without a reason.
