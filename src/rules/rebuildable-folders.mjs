@@ -3,6 +3,9 @@
  * again: git ignores it and tracks nothing in it, the worktree holds no unfinished work, nothing uses it, and the
  * package file and lockfile are committed and unchanged. A worktree the app does not own goes only when space is low.
  *
+ * A Swift `.build` folder or a folder with a valid `CACHEDIR.TAG` file at any depth of a linked worktree or a separate
+ * clone is found too, and judged by `deepRebuildable` in the judge.
+ *
  * An idle checkout's `node_modules` is the rule idle-node-modules's: the judge's check settles that branch too, and
  * this rule keeps what that branch took, so the two never pick one folder for different reasons. Both rules must
  * carry the same `idleDays` for that to hold.
@@ -18,7 +21,7 @@ const idleBranchIsTheOtherRules = (it) => (it.found.idle && it.name === "node_mo
 export default {
 	...ruleFacts("rebuildable-folders"),
 	kind: KINDS.caches,
-	find: (ctx, marks) => rebuildableFolders(ctx, marks),
+	find: (ctx, marks) => rebuildableFolders(ctx, marks, undefined, ["swift", "cachedir"]),
 	checks: [fromLook, ...JUDGE_CHECKS.rebuildable, idleBranchIsTheOtherRules],
 	// The judge's own checks decided what a rebuildable folder needs; nothing is left for idle to ask.
 	idle: () => null,
