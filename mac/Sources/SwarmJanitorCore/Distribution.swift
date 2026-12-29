@@ -248,6 +248,14 @@ public enum Distribution {
         points.compactMap { p in date(p.at).map { (at: $0, freeBytes: p.freeBytes) } }.sorted { $0.at < $1.at }
     }
 
+    /// The value range of the free-disk chart: the data with 15% room above and below, so the line floats in the plot
+    /// and a small change is not stretched to the full height. nil under 3 readings: that is too few to show a trend.
+    public static func diskDomain(_ disk: [(at: Date, freeBytes: Double)]) -> ClosedRange<Double>? {
+        guard disk.count >= 3, let lo = disk.map(\.freeBytes).min(), let hi = disk.map(\.freeBytes).max() else { return nil }
+        let pad = max((hi - lo) * 0.15, hi * 0.05)
+        return max(0, lo - pad)...(hi + pad)
+    }
+
     /// The largest single items cleared, each with when it went and why.
     public static func biggest(_ lines: [ClearedLine], _ measure: Measure = .space, limit: Int = 10) -> [Biggest] {
         only(lines, cleared: true)

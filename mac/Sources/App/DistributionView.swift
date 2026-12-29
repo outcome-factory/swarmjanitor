@@ -65,6 +65,7 @@ struct DistributionView: View {
                 }
             }
             .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 640, minHeight: 560)
         .accessibilityElement(children: .contain)
@@ -81,18 +82,30 @@ struct DistributionView: View {
             Picker("Split by", selection: $model.split) {
                 ForEach(Split.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
             }
+            Spacer(minLength: 0)
         }
         .pickerStyle(.menu)
     }
 
-    private var breadcrumb: some View {
-        HStack {
-            Button("All") { model.path = DrillPath() }.disabled(model.path.steps.isEmpty)
-            ForEach(Array(model.path.steps.enumerated()), id: \.offset) { _, step in Text("› \(step.split.rawValue): \(step.key)") }
-            Spacer()
-            Button("Back") { model.path = model.path.back() }.disabled(model.path.steps.isEmpty)
+    /// Dark enough on white (about 9:1) and light enough on dark; the system link colour is under 4.5:1 on white.
+    private static let linkColour = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(red: 0.55, green: 0.75, blue: 1, alpha: 1) : NSColor(red: 0, green: 0.25, blue: 0.75, alpha: 1)
+    })
+
+    /// At the top it only says where you are; once drilled in, All and Back are the two ways out.
+    @ViewBuilder private var breadcrumb: some View {
+        if model.path.steps.isEmpty {
+            Text("All").foregroundStyle(.secondary)
+        } else {
+            HStack {
+                Button("All") { model.path = DrillPath() }
+                ForEach(Array(model.path.steps.enumerated()), id: \.offset) { _, step in Text("› \(step.split.rawValue): \(step.key)") }
+                Spacer()
+                Button("Back") { model.path = model.path.back() }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Self.linkColour)
         }
-        .buttonStyle(.link)
     }
 
     /// One message for a period with nothing in it, instead of one per section; the controls above stay so the period can change.
@@ -166,7 +179,6 @@ struct DistributionView: View {
                     }
                     .chartXAxis {
                         AxisMarks(values: .stride(by: unit == .hour ? .hour : .day, count: unit == .hour ? 6 : 1)) { _ in
-                            AxisGridLine()
                             AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.abbreviated).day(), centered: unit == .day)
                         }
                     }
@@ -177,11 +189,14 @@ struct DistributionView: View {
             if !disk.isEmpty && !buckets.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Free disk").font(.headline)
-                    Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }
-                        .chartYScale(domain: .automatic(includesZero: false))
+                    if let domain = Distribution.diskDomain(disk) {
+                        Chart(disk, id: \.at) {
+                            LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes))
+                            PointMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)).symbolSize(14)
+                        }
+                        .chartYScale(domain: domain)
                         .chartXAxis {
                             AxisMarks(values: .stride(by: unit == .hour ? .hour : .day, count: unit == .hour ? 6 : 1)) { _ in
-                                AxisGridLine()
                                 AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.abbreviated).day(), centered: unit == .day)
                             }
                         }
@@ -193,6 +208,10 @@ struct DistributionView: View {
                         }
                         .chartXScale(domain: range, range: .plotDimension(startPadding: 8, endPadding: 8))
                         .frame(height: 100)
+                    } else if let last = disk.last {
+                        // Too few readings to draw a trend: say the one number instead of a stub of a line.
+                        Text("\(Distribution.axisLabel(last.freeBytes, .space)) free; a line appears after a few more readings.").foregroundStyle(.secondary)
+                    }
                 }
             }
         }

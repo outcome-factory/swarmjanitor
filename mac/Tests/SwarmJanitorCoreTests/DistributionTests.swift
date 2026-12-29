@@ -138,4 +138,12 @@ private let lines: [ClearedLine] = [
         #expect(Distribution.fileSize(0) == "0 KB")
         #expect(Distribution.fileSize(4_200_000_000).contains("GB"))
     }
+
+    func testDiskDomainPadsTheDataAndNeedsThreeReadings() {
+        let d = Date()
+        XCTAssertNil(Distribution.diskDomain([(at: d, freeBytes: 5), (at: d, freeBytes: 6)]))
+        let domain = Distribution.diskDomain([(at: d, freeBytes: 100), (at: d, freeBytes: 150), (at: d, freeBytes: 200)])
+        XCTAssertEqual(domain?.lowerBound ?? 0, 85, accuracy: 0.001)
+        XCTAssertEqual(domain?.upperBound ?? 0, 215, accuracy: 0.001)
+    }
 }
