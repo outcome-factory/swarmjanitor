@@ -110,7 +110,7 @@ public enum Distribution {
     public static func axisLabel(_ value: Double, _ measure: Measure) -> String {
         switch measure {
         case .space: return "\(plain(value / 1_000_000_000)) GB"
-        case .memory: return megabytes(value)
+        case .memory: return value == 0 ? "0" : megabytes(value)
         case .count: return plain(value)
         }
     }

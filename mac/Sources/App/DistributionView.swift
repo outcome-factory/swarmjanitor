@@ -204,8 +204,8 @@ struct DistributionView: View {
                     Text("Free disk").font(.headline)
                     if let domain = Distribution.diskDomain(disk) {
                         Chart(disk, id: \.at) {
-                            LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes))
-                            PointMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)).symbolSize(14)
+                            LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)).foregroundStyle(Color.secondary)
+                            PointMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)).symbolSize(14).foregroundStyle(Color.secondary)
                         }
                         .chartYScale(domain: domain)
                         .chartXAxis {
