@@ -14,10 +14,11 @@ import { statusRows, writeStatus } from "./status.mjs";
 
 /**
  * The wall time one sizing pass spends, the quiet time after one before the next begins, and the wait after the engine starts.
- * A niced du uses about half a second of CPU for each second it runs: a 20 s pass cost 10 s of CPU, 17 to 21 percent of one
- * core in its minute. 8 s is about 4 s of CPU, 7 percent of a core in the minute, and the 2 minute gap keeps the same sizing time an hour.
+ * A niced du on a Mac with idle cores uses a whole second of CPU for each second it runs: a live 8 s pass cost 6.4 to 9 s of CPU
+ * and the sizing alone took 6.1 percent of one core over a day. 2 s is about 2 s of CPU in two minutes, 1.6 percent of a core;
+ * a pass keeps its finished batches, so the sizing still reaches every folder, only over more passes.
  */
-const SIZER_MARKS = { budgetMs: 8_000, gapMs: 120_000, startMs: 60_000 };
+const SIZER_MARKS = { budgetMs: 2_000, gapMs: 120_000, startMs: 60_000 };
 
 /** A parent with at least this many unsized children has them measured in batches of one du each, not one du for each child. */
 const BULK_MIN = 8;
