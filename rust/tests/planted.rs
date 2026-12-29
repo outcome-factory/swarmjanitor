@@ -591,8 +591,15 @@ fn the_planted_finished_dev_cache_goes_and_the_one_a_process_holds_open_is_kept(
         std::fs::write(d.join("f"), vec![b'x'; 1_500_000]).unwrap();
     }
     let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&root).unwrap());
+    // Two hours on, so the files just planted are not a change of the last hour.
+    let later = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 2 * 3_600_000;
     let look = swarmjanitor::judge::Look {
         read: true,
+        now_ms: later,
         user_id: uid,
         cwds: Some(Vec::new()),
         open_paths: Some(vec![live.join("f").to_string_lossy().to_string()]),

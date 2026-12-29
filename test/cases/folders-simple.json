@@ -596,6 +596,141 @@
 		]
 	},
 	{
+		"id": "dev-caches: an npm cache stays while npm or npx runs",
+		"rule": "dev-caches",
+		"ctx": {
+			"devCacheDirs": [
+				"$ROOT/h/.npm/_cacache"
+			],
+			"goModCacheDir": null,
+			"goBin": null
+		},
+		"tree": [
+			{
+				"path": "h",
+				"type": "dir"
+			},
+			{
+				"path": "h/.npm",
+				"type": "dir"
+			},
+			{
+				"path": "h/.npm/_cacache",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "h/.npm/_cacache/f",
+				"type": "file",
+				"bytes": 1500000,
+				"ageDays": 60
+			}
+		],
+		"processes": [
+			{
+				"pid": 4101,
+				"command": "node /usr/local/lib/node_modules/npm/bin/npm-cli.js install"
+			}
+		],
+		"lowSpace": true,
+		"left": [],
+		"expect": [
+			{
+				"path": "h/.npm/_cacache",
+				"verdict": "keep",
+				"reason": "a program that makes it again is running"
+			}
+		]
+	},
+	{
+		"id": "dev-caches: an npm cache goes when no tool that makes it runs",
+		"rule": "dev-caches",
+		"ctx": {
+			"devCacheDirs": [
+				"$ROOT/h/.npm/_cacache"
+			],
+			"goModCacheDir": null,
+			"goBin": null
+		},
+		"tree": [
+			{
+				"path": "h",
+				"type": "dir"
+			},
+			{
+				"path": "h/.npm",
+				"type": "dir"
+			},
+			{
+				"path": "h/.npm/_cacache",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "h/.npm/_cacache/f",
+				"type": "file",
+				"bytes": 1500000,
+				"ageDays": 60
+			}
+		],
+		"processes": [
+			{
+				"pid": 4102,
+				"command": "/usr/bin/vim notes.txt"
+			}
+		],
+		"lowSpace": true,
+		"left": [],
+		"expect": [
+			{
+				"path": "h/.npm/_cacache",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "dev-caches: a cache whose file changed five minutes ago stays",
+		"rule": "dev-caches",
+		"ctx": {
+			"devCacheDirs": [
+				"$ROOT/h/.npm/_cacache"
+			],
+			"goModCacheDir": null,
+			"goBin": null
+		},
+		"tree": [
+			{
+				"path": "h",
+				"type": "dir"
+			},
+			{
+				"path": "h/.npm",
+				"type": "dir"
+			},
+			{
+				"path": "h/.npm/_cacache",
+				"type": "dir",
+				"ageDays": 0.003
+			},
+			{
+				"path": "h/.npm/_cacache/f",
+				"type": "file",
+				"bytes": 1500000,
+				"ageDays": 0.003
+			}
+		],
+		"lowSpace": true,
+		"left": [],
+		"expect": [
+			{
+				"path": "h/.npm/_cacache",
+				"verdict": "keep",
+				"reason": "a file in it changed within the last hour, or that could not be checked"
+			}
+		]
+	},
+	{
 		"id": "finished-board-runs: a finished run's folder goes, a live run's and a waiting run's stay",
 		"rule": "finished-board-runs",
 		"boards": [
