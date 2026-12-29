@@ -216,14 +216,14 @@ fn clone_tree(tag: &str) -> PathBuf {
 }
 
 fn free_reads() -> fn() -> Option<u64> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static CALLS: AtomicU64 = AtomicU64::new(0);
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static AFTER: AtomicBool = AtomicBool::new(false);
     // The first read is before the removal, the second after it: the disk got back 300 bytes.
     fn read() -> Option<u64> {
-        Some(if CALLS.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
-            5_000
-        } else {
+        Some(if AFTER.fetch_xor(true, Ordering::SeqCst) {
             5_300
+        } else {
+            5_000
         })
     }
     read
