@@ -49,11 +49,19 @@ struct DistributionView: View {
                     Text("Swarm Janitor is not running, or has no history yet.").foregroundStyle(.secondary)
                 } else {
                     breadcrumb
-                    parts(model.cleared, title: "Cleared")
-                    timeline
-                    biggest
-                    parts(model.left, title: "Left alone")
-                    reasons
+                    if model.cleared.isEmpty && model.left.isEmpty {
+                        emptyPeriod
+                    } else {
+                        if model.cleared.isEmpty {
+                            Text("Nothing cleared in this period.").foregroundStyle(.secondary)
+                        } else {
+                            parts(model.cleared, title: "Cleared")
+                            timeline
+                            biggest
+                        }
+                        if !model.left.isEmpty { parts(model.left, title: "Left alone") }
+                        reasons
+                    }
                 }
             }
             .padding(20)
@@ -87,12 +95,20 @@ struct DistributionView: View {
         .buttonStyle(.link)
     }
 
+    /// One message for a period with nothing in it, instead of one per section; the controls above stay so the period can change.
+    private var emptyPeriod: some View {
+        VStack(spacing: 6) {
+            Text("Nothing cleared or left alone in this period").font(.headline)
+            Text("Pick a longer period to see earlier work.").foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 240)
+    }
+
     private func parts(_ lines: [ClearedLine], title: String) -> some View {
         let split = model.activeSplit
         let list = Distribution.parts(lines, by: split, model.measure)
         return VStack(alignment: .leading, spacing: 6) {
             Text("\(title) by \(split.rawValue): \(model.format(Distribution.total(lines, model.measure)))").font(.headline)
-            if list.isEmpty { Text("Nothing in this period.").foregroundStyle(.secondary) }
             ForEach(list, id: \.key) { part in
                 Button { model.path = model.path.opening(split, part.key) } label: {
                     HStack {
@@ -126,13 +142,13 @@ struct DistributionView: View {
         let disk = Distribution.diskLine(model.answer?.disk ?? [])
         let unit: Calendar.Component = model.period == .today ? .hour : .day
         let range = Distribution.chartRange(buckets, disk, unit: unit)
-        let keys = Array(Set(buckets.flatMap { $0.parts.map(\.key) })).sorted()
+        // The legend follows the order of the rows above (largest first); the colours stay tied to the sorted keys.
+        let present = Set(buckets.flatMap { $0.parts.map(\.key) })
+        let keys = Distribution.parts(model.cleared, by: model.activeSplit, model.measure).map(\.key).filter { present.contains($0) }
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("When").font(.headline)
-                if buckets.isEmpty {
-                    Text("Nothing in this period.").foregroundStyle(.secondary)
-                } else {
+                if !buckets.isEmpty {
                     Chart {
                         ForEach(buckets, id: \.start) { b in
                             ForEach(b.parts, id: \.key) { p in
@@ -148,6 +164,12 @@ struct DistributionView: View {
                             AxisValueLabel { if let d = v.as(Double.self) { axisText(Distribution.axisLabel(d, model.measure)) } }
                         }
                     }
+                    .chartXAxis {
+                        AxisMarks(values: .stride(by: unit == .hour ? .hour : .day, count: unit == .hour ? 6 : 1)) { _ in
+                            AxisGridLine()
+                            AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.abbreviated).day(), centered: unit == .day)
+                        }
+                    }
                     .chartXScale(domain: range, range: .plotDimension(startPadding: 8, endPadding: 8))
                     .frame(height: 170)
                 }
@@ -156,6 +178,13 @@ struct DistributionView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Free disk").font(.headline)
                     Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }
+                        .chartYScale(domain: .automatic(includesZero: false))
+                        .chartXAxis {
+                            AxisMarks(values: .stride(by: unit == .hour ? .hour : .day, count: unit == .hour ? 6 : 1)) { _ in
+                                AxisGridLine()
+                                AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.abbreviated).day(), centered: unit == .day)
+                            }
+                        }
                         .chartYAxis {
                             AxisMarks(values: .automatic(desiredCount: 3)) { v in
                                 AxisGridLine()
