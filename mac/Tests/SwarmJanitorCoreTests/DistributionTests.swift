@@ -36,7 +36,7 @@ private let lines: [ClearedLine] = [
         let cleared = Distribution.only(lines, cleared: true)
         #expect(Distribution.stableKeys(cleared, by: .app) == ["Simulator", "Xcode", "node", "unknown"])
         let buckets = Distribution.timeline(cleared, by: .app, .space, .week, calendar: utc)
-        let disk = Distribution.diskLine([DiskPoint(at: "2026-12-10T00:00:00.000Z", freeBytes: 1), DiskPoint(at: "2026-12-24T09:00:00.000Z", freeBytes: 2)])
+        let disk = Distribution.diskLine([DiskPoint(at: "2020-01-01T00:00:00.000Z", freeBytes: 1), DiskPoint(at: "2026-12-24T09:00:00.000Z", freeBytes: 2)])
         let range = Distribution.chartRange(buckets, disk, unit: .day, calendar: utc)
         #expect(range.lowerBound == disk[0].at && range.upperBound >= buckets.last!.start.addingTimeInterval(86_400))
     }
@@ -49,13 +49,22 @@ private let lines: [ClearedLine] = [
         #expect(Distribution.axisLabel(1.5e10, .space) == "15 GB")
         #expect(Distribution.axisLabel(1.0e11, .space) == "100 GB")
         #expect(Distribution.axisLabel(5.0e8, .space) == "0.5 GB")
-        #expect(Distribution.axisLabel(1500, .memory) == "1,500 MB")
+        #expect(Distribution.axisLabel(1500, .memory) == "1.5 GB" && Distribution.axisLabel(500, .memory) == "500 MB")
         #expect(Distribution.axisLabel(1200, .count) == "1,200")
     }
 
     @Test func totalsGroupThousandsLikeTheAxis() {
-        #expect(Distribution.measureText(19460, .memory) == "19,460 MB")
-        #expect(Distribution.measureText(1200, .count) == "1,200")
+        #expect(Distribution.measureText(19460, .memory) == "19.5 GB")
+        #expect(Distribution.measureText(1200, .count) == "1,200 items" && Distribution.measureText(1, .count) == "1 item")
+        #expect(Distribution.measureText(44_843, .memory) == "44.8 GB" && Distribution.measureText(640, .memory) == "640 MB")
+    }
+
+    @Test func diskLineEndingBeforeTheLastBarIsNamed() {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+        let day = { (d: Int, h: Int) in cal.date(from: DateComponents(year: 2026, month: 12, day: d, hour: h))! }
+        let disk = [(at: day(27, 9), freeBytes: 1.0), (at: day(28, 15), freeBytes: 2.0)]
+        #expect(Distribution.diskEndsEarly(disk, rangeEnd: day(30, 0), unit: .day, calendar: cal) == day(28, 15))
+        #expect(Distribution.diskEndsEarly(disk, rangeEnd: day(29, 0), unit: .day, calendar: cal) == nil)
     }
 
     @Test func periodsCutTheLines() {
@@ -139,11 +148,11 @@ private let lines: [ClearedLine] = [
         #expect(Distribution.fileSize(4_200_000_000).contains("GB"))
     }
 
-    func testDiskDomainPadsTheDataAndNeedsThreeReadings() {
+    @Test func diskDomainPadsTheDataAndNeedsThreeReadings() {
         let d = Date()
-        XCTAssertNil(Distribution.diskDomain([(at: d, freeBytes: 5), (at: d, freeBytes: 6)]))
+        #expect(Distribution.diskDomain([(at: d, freeBytes: 5), (at: d, freeBytes: 6)]) == nil)
         let domain = Distribution.diskDomain([(at: d, freeBytes: 100), (at: d, freeBytes: 150), (at: d, freeBytes: 200)])
-        XCTAssertEqual(domain?.lowerBound ?? 0, 85, accuracy: 0.001)
-        XCTAssertEqual(domain?.upperBound ?? 0, 215, accuracy: 0.001)
+        #expect(abs((domain?.lowerBound ?? 0) - 85) < 0.001)
+        #expect(abs((domain?.upperBound ?? 0) - 215) < 0.001)
     }
 }

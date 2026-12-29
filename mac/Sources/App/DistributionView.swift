@@ -92,29 +92,33 @@ struct DistributionView: View {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(red: 0.55, green: 0.75, blue: 1, alpha: 1) : NSColor(red: 0, green: 0.25, blue: 0.75, alpha: 1)
     })
 
-    /// At the top it only says where you are; once drilled in, All and Back are the two ways out.
+    /// Every crumb but the last is a link that goes back to it; the last says where you are. "All" is the same link at
+    /// the top, where it changes nothing, so it never looks switched off. There is no separate Back.
     @ViewBuilder private var breadcrumb: some View {
-        if model.path.steps.isEmpty {
-            Text("All").foregroundStyle(.secondary)
-        } else {
-            HStack {
-                Button("All") { model.path = DrillPath() }
-                ForEach(Array(model.path.steps.enumerated()), id: \.offset) { _, step in Text("› \(step.split.rawValue): \(step.key)") }
-                Spacer()
-                Button("Back") { model.path = model.path.back() }
+        let steps = model.path.steps
+        HStack(spacing: 6) {
+            Button("All") { model.path = DrillPath() }
+                .buttonStyle(.plain).foregroundStyle(Self.linkColour)
+            ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                Text("›").foregroundStyle(.secondary)
+                if i == steps.count - 1 {
+                    Text("\(step.split.rawValue): \(step.key)").fontWeight(.semibold)
+                } else {
+                    Button("\(step.split.rawValue): \(step.key)") { var p = DrillPath(); p.steps = Array(steps.prefix(i + 1)); model.path = p }
+                        .buttonStyle(.plain).foregroundStyle(Self.linkColour)
+                }
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Self.linkColour)
+            Spacer(minLength: 0)
         }
     }
 
     /// One message for a period with nothing in it, instead of one per section; the controls above stay so the period can change.
     private var emptyPeriod: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("Nothing cleared or left alone in this period").font(.headline)
             Text("Pick a longer period to see earlier work.").foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, minHeight: 240)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func parts(_ lines: [ClearedLine], title: String) -> some View {
@@ -126,9 +130,9 @@ struct DistributionView: View {
                 Button { model.path = model.path.opening(split, part.key) } label: {
                     HStack {
                         Text(part.key).frame(width: 150, alignment: .leading)
-                        ProgressView(value: part.share).frame(maxWidth: 220)
+                        bar(part.share, colour(part.key))
                         Text(model.format(part.value)).monospacedDigit()
-                        Text(Distribution.itemCount(part.lines)).foregroundStyle(.secondary)
+                        if model.measure != .count { Text(Distribution.itemCount(part.lines)).foregroundStyle(.secondary) }
                     }
                 }
                 .buttonStyle(.plain)
@@ -136,11 +140,20 @@ struct DistributionView: View {
         }
     }
 
+    /// A share of the whole in the colour of its part. A zero share draws nothing, never a sliver.
+    private func bar(_ share: Double, _ colour: Color) -> some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(Color.secondary.opacity(0.15))
+            GeometryReader { g in Capsule().fill(colour).frame(width: share > 0 ? max(4, g.size.width * share) : 0) }
+        }
+        .frame(width: 220, height: 8)
+    }
+
     private static let palette: [Color] = [.blue, .green, .orange, .purple, .pink, .teal, .indigo, .yellow, .mint, .brown]
 
     /// One colour per part, the same in Space, Memory and Count: the slot comes from the sorted keys of every cleared line.
     private func colour(_ key: String) -> Color {
-        let all = Distribution.stableKeys(model.cleared, by: model.activeSplit)
+        let all = Distribution.stableKeys(model.cleared + model.left, by: model.activeSplit)
         let slot = all.firstIndex(of: key) ?? 0
         return Self.palette[slot % Self.palette.count]
     }
@@ -208,6 +221,9 @@ struct DistributionView: View {
                         }
                         .chartXScale(domain: range, range: .plotDimension(startPadding: 8, endPadding: 8))
                         .frame(height: 100)
+                        if let ended = Distribution.diskEndsEarly(disk, rangeEnd: range.upperBound, unit: unit) {
+                            Text("No free-disk reading after \(ended.formatted(date: .abbreviated, time: .shortened)).").font(.subheadline).foregroundStyle(.secondary)
+                        }
                     } else if let last = disk.last {
                         // Too few readings to draw a trend: say the one number instead of a stub of a line.
                         Text("\(Distribution.axisLabel(last.freeBytes, .space)) free; a line appears after a few more readings.").foregroundStyle(.secondary)

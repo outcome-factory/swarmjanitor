@@ -110,27 +110,38 @@ public enum Distribution {
     public static func axisLabel(_ value: Double, _ measure: Measure) -> String {
         switch measure {
         case .space: return "\(plain(value / 1_000_000_000)) GB"
-        case .memory: return "\(plain(value)) MB"
+        case .memory: return megabytes(value)
         case .count: return plain(value)
         }
+    }
+
+    /// Memory in the unit that reads easily: MB under 1,000, GB (1,000 MB, the unit space uses) above, one decimal.
+    public static func megabytes(_ mb: Double) -> String {
+        abs(mb) >= 1000 ? "\(plain(mb / 1000, tenths: true)) GB" : "\(plain(mb)) MB"
     }
 
     /// A total or row value for a measure: file size for space, whole MB or whole count with thousands separators.
     public static func measureText(_ value: Double, _ measure: Measure) -> String {
         switch measure {
         case .space: return fileSize(Int64(value))
-        case .memory: return "\(plain(value.rounded())) MB"
-        case .count: return plain(value.rounded())
+        case .memory: return megabytes(value.rounded())
+        case .count: return "\(plain(value.rounded())) \(value.rounded() == 1 ? "item" : "items")"
         }
     }
 
-    private static func plain(_ v: Double) -> String {
+    /// The last free-disk reading when it is older than the end of the last bar, so the charts can say the line stops there.
+    public static func diskEndsEarly(_ disk: [(at: Date, freeBytes: Double)], rangeEnd: Date, unit: Calendar.Component, calendar: Calendar = .current) -> Date? {
+        guard let last = disk.last?.at, let lastStart = calendar.dateInterval(of: unit, for: rangeEnd.addingTimeInterval(-1))?.start else { return nil }
+        return last < lastStart ? last : nil
+    }
+
+    private static func plain(_ v: Double, tenths: Bool = false) -> String {
         let f = NumberFormatter()
         f.numberStyle = .decimal
         f.locale = Locale(identifier: "en_US")
         f.usesGroupingSeparator = true
         f.minimumFractionDigits = 0
-        f.maximumFractionDigits = abs(v) < 10 ? 1 : 0
+        f.maximumFractionDigits = tenths || abs(v) < 10 ? 1 : 0
         return f.string(from: NSNumber(value: v)) ?? "\(v)"
     }
 
