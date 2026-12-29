@@ -16,9 +16,9 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels a pull request's older run; a run started by hand gets its own group.
+# A newer push cancels a pull request's older run; every other run (the daily one, one started by hand) has its own group, so none cancels another.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -66,6 +66,9 @@ jobs:
       # The Node tests that read files of rust/.
       - if: steps.scope.outputs.mac != 'none'
         run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
+      # Every Linux test file that names a path of rust/ (the lease and lock names shared with the Rust engine), also when only rust/ changed.
+      - if: steps.scope.outputs.mac == 'rust'
+        run: node ops/node-tests.mjs linux | xargs grep -l "rust/" | grep -v '^test/rust-' | xargs node --test --test-timeout=170000 --test-force-exit
       # Every Node test file that acts the same on Linux (ops/node-tests.mjs lists the others, which the `mac` job runs).
       - if: steps.scope.outputs.mac != 'rust'
         run: node ops/node-tests.mjs linux | xargs node --test --test-timeout=170000 --test-force-exit
