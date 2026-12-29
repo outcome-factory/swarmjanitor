@@ -1,9 +1,0 @@
-{
-  "pathAllow": [
-    {
-      "glob": ".github/repo-checks/knip.jsonc",
-      "rules": ["disallowed-file"],
-      "reason": "the config file of the unused-code check that runs on pull requests"
-    }
-  ]
-}
