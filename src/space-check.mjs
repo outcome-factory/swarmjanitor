@@ -14,7 +14,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { appendResults, readResults } from "./results.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
@@ -22,8 +22,14 @@ const SPACE_CASES = ["agent", "session", "kind"];
 const AGREE_PCT = 5;
 const UNKNOWN_MAX_PCT = 10;
 
-/** The bytes under `path` as `du` reports them (allocated blocks); null when it cannot be read. */
+/** The bytes under `path` as `du` reports them (allocated blocks); 0 for a path that is gone; null when it cannot be read. */
 function duBytes(path) {
+	try {
+		lstatSync(path);
+	} catch (e) {
+		if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return 0;
+		return null;
+	}
 	try {
 		const kb = Number.parseInt(execFileSync("/usr/bin/du", ["-sk", path], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }), 10);
 		return Number.isFinite(kb) ? kb * 1024 : null;
@@ -40,18 +46,31 @@ export function spaceReadings(status, { measure = duBytes } = {}) {
 	const rows = Array.isArray(status?.rows) ? status.rows : [];
 	const whole = rows.filter(complete);
 	const paths = new Set(whole.flatMap((row) => STATES.flatMap((st) => row[st] ?? [])));
-	const outer = [...paths].filter((p) => {
+	const isOuter = (p) => {
 		for (let i = p.lastIndexOf("/"); i > 0; i = p.lastIndexOf("/", i - 1)) if (paths.has(p.slice(0, i))) return false;
 		return true;
-	});
-	let measuredBytes = 0;
+	};
+	// Each outer folder is measured once. A folder that is gone at measure time reads 0: the row that listed it cannot be
+	// split into its folders, so it leaves both sums (the view and the separate measure cover the same rows).
+	const measured = new Map();
 	let unreadable = 0;
-	for (const p of outer) {
-		const b = measure(p);
-		if (Number.isFinite(b)) measuredBytes += b;
-		else unreadable++;
+	let viewBytes = 0;
+	let measuredBytes = 0;
+	for (const row of whole) {
+		let sum = 0;
+		let gone = false;
+		for (const p of STATES.flatMap((st) => row[st] ?? [])) {
+			if (!isOuter(p)) continue;
+			if (!measured.has(p)) measured.set(p, measure(p));
+			const b = measured.get(p);
+			if (!Number.isFinite(b)) unreadable++;
+			else if (b === 0 && sumBytes(row) > 0) gone = true;
+			else sum += b;
+		}
+		if (gone) continue;
+		viewBytes += sumBytes(row);
+		measuredBytes += sum;
 	}
-	const viewBytes = whole.reduce((n, row) => n + sumBytes(row), 0);
 	const top = Math.max(viewBytes, measuredBytes);
 	const agree = top > 0 && unreadable === 0 && Math.abs(viewBytes - measuredBytes) <= (top * AGREE_PCT) / 100;
 	return SPACE_CASES.map((name) => {

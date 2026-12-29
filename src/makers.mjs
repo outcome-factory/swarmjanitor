@@ -80,9 +80,22 @@ export function makerOf({ subject = "folder", path, command, rule, agent, sessio
 		company: from?.company ?? UNKNOWN,
 		type,
 		source: !subjectIsProcess && typeof path === "string" ? source(path) : UNKNOWN,
-		agent: reader?.agent ?? (readerOf(agent) || (byBoard ? "board" : UNKNOWN)),
+		agent: reader?.agent ?? (readerOf(agent) || (byBoard ? "board" : agentByFolder(rule, isFolder ? path : null))),
 		session: typeof session === "string" && session ? session : (named ?? UNKNOWN),
 	};
+}
+
+/**
+ * The agent of a folder no owner reader named, from its rule and path: a session-scratch folder lives in the agent's own
+ * temp folder (`claude-<uid>/<project>/<session id>`), a worktree under `.claude/worktrees` is the desktop app's, one
+ * under a board's run folders is the board's, and any other worktree is a manual one. UNKNOWN for every other rule.
+ */
+function agentByFolder(rule, path) {
+	if (typeof path !== "string") return UNKNOWN;
+	if (rule === "session-scratch") return "claude";
+	if (rule !== "worktrees") return UNKNOWN;
+	if (path.includes(`${sep}.claude${sep}worktrees${sep}`)) return "desktop";
+	return /[/\\]\.outcome-factory[/\\]/.test(path) ? "board" : "manual";
 }
 
 /** What metrics may see of a maker: only whether the app is known. */
