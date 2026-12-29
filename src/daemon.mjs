@@ -118,6 +118,7 @@ import { checkHours, checkSplits, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { scoreHour } from "./score-check.mjs";
+import { spaceHour } from "./space-check.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 import { createFactsLog, plantPrograms, writeChoiceHour } from "./choices.mjs";
 import { setFactsSink } from "./judge.mjs";
@@ -848,7 +849,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
 		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };
 	}
-	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
+	const meterFile = join(dir, "self-meter.json");
+	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()), { held: { load: () => JSON.parse(readFileSync(meterFile, "utf8")), save: (o) => writeJson(meterFile, o) } });
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
@@ -882,6 +884,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// One ask a minute: the self line's reading takes the probe's reply, and the compare sample is made from it.
 	sampleNode = async (ask = probe?.cpuMs()) => {
 		const total = (await ask) ?? null;
+		hour.keep();
 		const own = ownCpuMs();
 		compare.sample("node", nodeSample({ footprint: probe?.footprint?.() ?? null, rssMb: process.memoryUsage.rss() / 1048576, ownCpuMs: own, totalCpuMs: total, started: starts.started() }));
 		const preview = readRustReport(dir);
@@ -960,6 +963,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				scoreHour({ dir });
 			} catch (e) {
 				log({ scoreHour: "failed", error: String(e?.message ?? e) });
+			}
+			// The 3 space-view lines once an hour, from the walk's status.json (space-check.mjs); a fault is one log line.
+			try {
+				spaceHour({ dir });
+			} catch (e) {
+				log({ spaceHour: "failed", error: String(e?.message ?? e) });
 			}
 			try {
 				checkHelp(dir);
