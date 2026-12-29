@@ -380,7 +380,7 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		else if (r.changed || r.reloaded) changes.push(`loaded the job ${ERROR_TICKETS_LABEL}`);
 	}
 
-	const finds = findsFinishedConfig(dir);
+	const finds = findsFinishedConfig(dir, dirname(dirname(scriptPath)));
 	if (finds) {
 		const r = await ensureFindsFinishedJob({ home, root: dirname(dirname(scriptPath)), config: finds, nodePath, ...opts });
 		if (r.error) problems.push(r.error);

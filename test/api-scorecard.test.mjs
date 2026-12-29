@@ -84,9 +84,9 @@ test("scorecard: the read starts no walk and answers the same cursor while nothi
 	assert.equal(api.answer("/v1/scorecard", new URLSearchParams(`since=${a.cursor}`)).body.changed, false);
 });
 
-test("scorecard: CPU freed sums the ended processes' CPU once the engine records it, and is null before", () => {
+test("scorecard: CPU freed sums the ended processes' CPU once the engine records it, and is 0 before", () => {
 	const dir = planted();
-	assert.equal(read(dir).body.windows[0].numbers.cpuFreed, null);
+	assert.equal(read(dir).body.windows[0].numbers.cpuFreed, 0);
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
 		{ at: iso(NOW - 2 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, subject: "process", target: "11 server-a", freedMb: 500, freedCpuPct: 12.5 } },

@@ -114,11 +114,14 @@ export function afterNumbers(lines, { from, to }) {
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
-	// A process the log says it ended more than once (same target) is one process.
-	const once = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
-	const endedOnce = once(acts);
+	// A process the log says it ended more than once (same target) is one process, judged by its LAST end in the window
+	// (docs/api/scorecard.md): it stayed gone only when that end did not come back.
+	const lastEnds = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
+	const endedOnce = lastEnds(acts);
+	const wonSet = new Set(won);
+	const endedWon = endedOnce.filter((a) => wonSet.has(a));
 	// Right: a thing cleared (a folder removed, a process ended once) that stayed gone. Wrong: one that came back within a day.
-	const wonOnce = once(won).length + won.filter((a) => a.act === "remove").length;
+	const wonOnce = endedWon.length + won.filter((a) => a.act === "remove").length;
 	const clearedAll = endedOnce.length + removes.length;
 
 	const stays = inside.filter((l) => l.alert).length;
@@ -143,9 +146,9 @@ export function afterNumbers(lines, { from, to }) {
 		cpu,
 		lowestFreeBytes: free.length ? least(free) : null,
 		freedBytes: won.filter((a) => a.act === "remove").reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
-		// The CPU the ended processes were using, in percent of one core, summed: null until some end line carries it.
-		freedCpuPct: lines.some((l) => l.act?.act === "end" && Number.isFinite(l.act.freedCpuPct)) ? Math.round(once(won).reduce((n, a) => n + (Number.isFinite(a.freedCpuPct) ? a.freedCpuPct : 0), 0) * 10) / 10 : null,
-		freedMb: once(won).reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
+		// The CPU the ended processes that stayed gone were using, in percent of one core, summed: 0 when none was recovered.
+		freedCpuPct: Math.round(endedWon.reduce((n, a) => n + (Number.isFinite(a.freedCpuPct) ? a.freedCpuPct : 0), 0) * 10) / 10,
+		freedMb: endedWon.reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
 		ended: endedOnce.length,
 		paused: acts.filter((a) => a.act === "pause").length,
 		removed: { total: removes.length, byKind },
