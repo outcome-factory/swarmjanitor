@@ -191,7 +191,7 @@ export function formatAfter(n, { mac = null } = {}) {
 }
 
 /** The whole report: this Mac's after numbers, then the old tools' before numbers. */
-export const formatReport = ({ mac, after, before }) => `${formatAfter(after, { mac })}\n${formatBefore(before)}`;
+export const formatReport = ({ mac, after, before }) => (after.covered ? `${formatAfter(after, { mac })}\n${formatBefore(before)}` : formatAfter(after, { mac }));
 
 /**
  * The windows from `--since` (the swap, the proof window's start) and `--to` (default now), any date Date.parse
