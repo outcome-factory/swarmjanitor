@@ -5,7 +5,7 @@
  *
  *   node ops/finds-finished.mjs [--count 100] [--settings <folder>]    (macOS: the planted pairs are real processes and folders)
  *
- * It plants with the pairs of test/_lib/planted/ (one finished item and one item to keep for each rule), taking the rules
+ * It plants with the pairs of test/_lib/planted/ (one finished item and one item to keep for each rule) and, for the Docker image kind (no rule), test/_lib/planted-docker.mjs, taking the rules
  * in turn until `count` finished things have been planted, so each kind is planted about the same number of times.
  * It adds one line to results.jsonl through its one writer (src/results.mjs):
  *   { at, check: "finds-finished", engine: "node", cleared, missed }
@@ -99,7 +99,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 			const { RULES_DIR, loadRules } = await import("../src/rules.mjs");
 			const { checkRule } = await import("../test/_lib/planted.mjs");
 			const { rules } = await loadRules(RULES_DIR, JUDGE_KINDS);
-			return { rules, check: (rule) => checkRule(rule, { dir: RULES_DIR }) };
+			const { withDocker } = await import("../test/_lib/planted-docker.mjs");
+			return withDocker(rules, (rule) => checkRule(rule, { dir: RULES_DIR }));
 		};
 		const r = await scheduled({ dir, count, load });
 		console.log(JSON.stringify({ at: new Date().toISOString(), status: r.status, ...(r.error ? { error: r.error } : { cleared: r.cleared, missed: r.missed }) }));
@@ -108,8 +109,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const { JUDGE_KINDS } = await import("../src/judge.mjs");
 	const { RULES_DIR, loadRules } = await import("../src/rules.mjs");
 	const { checkRule } = await import("../test/_lib/planted.mjs");
-	const { rules } = await loadRules(RULES_DIR, JUDGE_KINDS);
-	const r = await findsFinished({ rules, count, dir, check: (rule) => checkRule(rule, { dir: RULES_DIR }) });
+	const { rules: registered } = await loadRules(RULES_DIR, JUDGE_KINDS);
+	const { withDocker } = await import("../test/_lib/planted-docker.mjs");
+	const { rules, check } = withDocker(registered, (rule) => checkRule(rule, { dir: RULES_DIR }));
+	const r = await findsFinished({ rules, count, dir, check });
 	console.log(JSON.stringify({ cleared: r.cleared, missed: r.missed, lost: r.lost, missedByKind: r.byKind }));
 	process.exit(r.ok ? 0 : 1);
 }

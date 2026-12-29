@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" font-family="sans-serif">
+<rect width="640" height="360" fill="#fafafa"/>
+<g fill="#d8d8d8"><circle cx="20" cy="20" r="1.5"/><circle cx="620" cy="20" r="1.5"/><circle cx="20" cy="340" r="1.5"/><circle cx="620" cy="340" r="1.5"/></g>
+<rect x="60" y="24" width="520" height="312" rx="12" fill="#fff" stroke="#999" stroke-width="2"/>
+<text x="84" y="54" font-size="14" font-weight="bold" fill="#222">Docker images</text>
+<text x="84" y="76" font-size="12" fill="#666">Cleared while disk space is low</text>
+<rect x="84" y="96" width="472" height="52" rx="6" fill="#fff" stroke="#999"/>
+<text x="100" y="118" font-size="13" font-weight="bold" fill="#222">python:3.11</text>
+<text x="100" y="138" font-size="12" fill="#333">No container, still in its registry, unused for 24 hours</text>
+<rect x="470" y="108" width="74" height="28" rx="6" fill="#f5a623"/>
+<text x="507" y="127" font-size="12" text-anchor="middle" fill="#222">Cleared</text>
+<rect x="84" y="164" width="472" height="52" rx="6" fill="#fff" stroke="#999"/>
+<text x="100" y="186" font-size="13" font-weight="bold" fill="#222">postgres:17</text>
+<text x="100" y="206" font-size="12" fill="#333">A container uses it</text>
+<rect x="470" y="176" width="74" height="28" rx="6" fill="#eee" stroke="#999"/>
+<text x="507" y="195" font-size="12" text-anchor="middle" fill="#333">Kept</text>
+<rect x="84" y="232" width="472" height="52" rx="6" fill="#fff" stroke="#999"/>
+<text x="100" y="254" font-size="13" font-weight="bold" fill="#222">app:dev</text>
+<text x="100" y="274" font-size="12" fill="#333">Built here, so no registry can give it back</text>
+<rect x="470" y="244" width="74" height="28" rx="6" fill="#eee" stroke="#999"/>
+<text x="507" y="263" font-size="12" text-anchor="middle" fill="#333">Kept</text>
+<text x="84" y="316" font-size="11" fill="#666">Free space counted is what the Mac's disk shows</text>
+</svg>

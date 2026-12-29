@@ -88,6 +88,7 @@ import { createGuards } from "./guards.mjs";
 import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
+import { ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
@@ -99,10 +100,11 @@ import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
+import { DOCKER_MARKS, dockerImagesPass } from "./docker-images.mjs";
 import { RULES_DIR, createRegistry, folderFinders, plainKind, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
-import { createSettings } from "./settings.mjs";
+import { createSettings, touchLease, withEngineLease } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells, passPrint } from "./spells.mjs";
 import { createSizer } from "./sizer.mjs";
@@ -116,6 +118,7 @@ import { checkHours, checkSplits, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
 import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { scoreHour } from "./score-check.mjs";
+import { spaceHour } from "./space-check.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 import { createFactsLog, plantPrograms, writeChoiceHour } from "./choices.mjs";
 import { setFactsSink } from "./judge.mjs";
@@ -324,11 +327,19 @@ function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
 const lineOf = (o) => `${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`;
 const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many: (list) => process.stdout.write(list.map(lineOf).join("")) });
 
+/** Keeps the hourly finds-finished job loaded on a checkout (src/finds-finished-job.mjs); only on the real home folder's settings. */
+async function ensureFindsJobAtHome({ home, dir }) {
+	if (home !== homedir()) return {};
+	const root = dirname(dirname(fileURLToPath(import.meta.url)));
+	const config = findsFinishedConfig(dir, root);
+	return config ? ensureFindsFinishedJob({ home, root, config }) : {};
+}
+
 /**
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -606,6 +617,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// `scope`: the walk asks only the rules whose owner is a session, and keeps every other cached verdict.
 	// `memory`: the walk of a memory spell: only the rebuildable-folder rules (rebuildable: true) are asked, space counts
 	// as low for them, and memory being hot does not end it (its time does).
+	// When the Docker images were last looked at (src/docker-images.mjs): at most every DOCKER_MARKS.lookEveryMs.
+	let dockerAt = 0;
 	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false, memory = false, paced = false } = {}) {
 		const began = performance.now();
 		const mine = epoch;
@@ -628,7 +641,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
 		const judging = !memory && canary.planted().length > 0;
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
-		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0 };
+		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0, docker: 0 };
 		const timed = async (stage, work) => {
 			const t0 = performance.now();
 			if (epoch === mine) Object.assign(at, { stage, stageAt: Date.now() });
@@ -819,11 +832,25 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const whole = !walked.left && !walked.rest && !scope;
 		if (whole) report.sawSlow(held);
 		await writeSt(whole);
+		// Docker images no container uses and a registry still has: recorded each look, removed only while space is low and
+		// only while this engine is the one that cleans. A look that fails is a log line and the walk goes on.
+		if (!scope && !memory && Date.now() - dockerAt >= DOCKER_MARKS.lookEveryMs) {
+			dockerAt = Date.now();
+			await timed("docker", async () => {
+				try {
+					const r = await withEngineLease(dir, "node", () => dockerImagesPass({ dir, lowSpace: seen.lowSpace, stillLow: () => diskMark.pressed(), report, deps: { touch: () => touchLease(dir) } }));
+					if (r?.hosts) log({ docker: { hosts: r.hosts, images: r.seen, removed: r.removed, kept: r.kept, freedBytes: r.freedBytes, ...(r.stopped ? { stopped: r.stopped } : {}) } });
+				} catch (e) {
+					log({ docker: "failed", error: String(e?.message ?? e) });
+				}
+			});
+		}
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
 		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };
 	}
-	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
+	const meterFile = join(dir, "self-meter.json");
+	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()), { held: { load: () => JSON.parse(readFileSync(meterFile, "utf8")), save: (o) => writeJson(meterFile, o) } });
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
@@ -836,6 +863,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
+	findsJob({ home: dirname(dir), dir })
+		.then((r) => r.error && log({ findsJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
+		.catch((e) => log({ findsJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
 	checkTickets();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
@@ -854,6 +884,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// One ask a minute: the self line's reading takes the probe's reply, and the compare sample is made from it.
 	sampleNode = async (ask = probe?.cpuMs()) => {
 		const total = (await ask) ?? null;
+		hour.keep();
 		const own = ownCpuMs();
 		compare.sample("node", nodeSample({ footprint: probe?.footprint?.() ?? null, rssMb: process.memoryUsage.rss() / 1048576, ownCpuMs: own, totalCpuMs: total, started: starts.started() }));
 		const preview = readRustReport(dir);
@@ -932,6 +963,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				scoreHour({ dir });
 			} catch (e) {
 				log({ scoreHour: "failed", error: String(e?.message ?? e) });
+			}
+			// The 3 space-view lines once an hour, from the walk's status.json (space-check.mjs); a fault is one log line.
+			try {
+				spaceHour({ dir });
+			} catch (e) {
+				log({ spaceHour: "failed", error: String(e?.message ?? e) });
 			}
 			try {
 				checkHelp(dir);
