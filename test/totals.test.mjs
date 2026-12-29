@@ -78,7 +78,7 @@ test("a log filled once gives the same totals as the log, and each full hour get
 	rmSync(dir, { recursive: true });
 });
 
-test("a live hour that differs from the log is written with ok false", () => {
+test("a live hour that differs from the log is written with ok false, then rewritten from the log with ok true", () => {
 	const dir = tmp();
 	const r = rng(3);
 	const lines = [];
@@ -93,7 +93,59 @@ test("a live hour that differs from the log is written with ok false", () => {
 		totals.add(l.act, clock);
 	}
 	const written = checkHours(dir, { now: T0 + 2 * HOUR + 60_000, totals });
-	assert.deepEqual(written, [{ check: "history-hour", case: "2026-12-20T01", ok: false }]);
+	assert.deepEqual(written, [{ check: "history-hour", case: "2026-12-20T01", ok: false }, { check: "history-hour", case: "2026-12-20T01", ok: true }]);
+	assert.deepEqual(readTotals(dir, { days: 2, now: T0 + 2 * HOUR }).total, plainSum(lines.slice(0, 20)));
+	rmSync(dir, { recursive: true });
+});
+
+test("an act logged after the last save and then a restart leaves the kept totals equal to the log", () => {
+	const dir = tmp();
+	const r = rng(21);
+	const lines = [];
+	let clock = T0 + HOUR;
+	const totals = createTotals({ dir, now: () => clock });
+	for (let i = 0; i < 10; i++) {
+		clock = T0 + HOUR + i * 1000;
+		const act = record(r, 1);
+		lines.push({ at: new Date(clock).toISOString(), act });
+		totals.add(act, clock);
+	}
+	// Quiet spell: the last acts are dirty, and the engine's tick saves them once the last save is old.
+	clock += 61_000;
+	totals.due();
+	const stored = readTotals(dir, { days: 2, now: clock }).total;
+	assert.deepEqual(stored, plainSum(lines));
+	// An act just before the stop is saved by the stop.
+	const last = record(r, 1);
+	lines.push({ at: new Date(clock + 1).toISOString(), act: last });
+	totals.add(last, clock + 1);
+	totals.flush();
+	writeFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: new Date(T0).toISOString(), start: 1 })}\n${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	assert.deepEqual(checkHours(dir, { now: T0 + 3 * HOUR }).map((w) => [w.case, w.ok]), [["2026-12-20T01", true], ["2026-12-20T02", true]]);
+	assert.deepEqual(readTotals(dir, { days: 2, now: T0 + 3 * HOUR }).total, plainSum(lines));
+	rmSync(dir, { recursive: true });
+});
+
+test("a stored hour that was checked and is wrong is rewritten from the log and then reads ok", () => {
+	const dir = tmp();
+	const r = rng(5);
+	const lines = [];
+	for (let h = 1; h <= 3; h++) for (let i = 0; i < 12; i++) lines.push({ at: new Date(T0 + h * HOUR + i * 60_000).toISOString(), act: record(r, h) });
+	writeFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: new Date(T0).toISOString(), start: 1 })}\n${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const now = T0 + 4 * HOUR;
+	assert.ok(checkHours(dir, { now }).every((w) => w.ok));
+	// Hour 2 is later stored wrong (an act lost at a restart).
+	const wrong = new Map();
+	const h2 = new Map();
+	for (const l of lines.filter((x) => hourOf(Date.parse(x.at)) === "2026-12-20T02").slice(0, 11)) addAct(h2, Date.parse(l.at), l.act);
+	wrong.set("2026-12-20T02", h2.get("2026-12-20T02"));
+	storeHours(dir, wrong);
+	assert.notDeepEqual(readTotals(dir, { days: 2, now }).total, plainSum(lines));
+	assert.deepEqual(checkHours(dir, { now }), [{ check: "history-hour", case: "2026-12-20T02", ok: true }]);
+	assert.deepEqual(readTotals(dir, { days: 2, now }).total, plainSum(lines));
+	const results = readFileSync(join(dir, "results.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.case === "2026-12-20T02");
+	assert.equal(results.at(-1).ok, true);
+	assert.deepEqual(checkHours(dir, { now }), []);
 	rmSync(dir, { recursive: true });
 });
 

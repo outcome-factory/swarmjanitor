@@ -214,6 +214,10 @@ export function createTotals({ dir, now = Date.now }) {
 				flush();
 			} catch {}
 		},
+		/** Saves what changed when the last save is `SAVE_EVERY_MS` old: called on the engine's tick, so acts before a quiet spell are saved too. */
+		due() {
+			if (dirty.size && now() - savedAt >= SAVE_EVERY_MS) this.flush();
+		},
 		/** Keeps the free disk space the engine read at `at` as the last reading of its hour (read from the platform each hour, no new walk). */
 		free(bytes, at = now()) {
 			try {
@@ -396,15 +400,27 @@ export function checkHours(dir, { now = Date.now(), totals = null } = {}) {
 		.sort()
 		.at(-1);
 	const written = [];
-	for (let t = hourStart(first) + HOUR_MS; hourOf(t) < current; t += HOUR_MS) {
-		const hour = hourOf(t);
-		if (done !== undefined && hour <= done) continue;
-		const kept = storedDay(dayOf(hour)).get(hour);
-		const ok = signature(kept) === signature(logged.get(hour));
+	const write = (hour, ok) => {
 		const line = { check: "history-hour", case: hour, ok };
 		appendResult(dir, line, { now: () => now });
 		written.push(line);
+	};
+	const repair = new Map();
+	for (let t = hourStart(first) + HOUR_MS; hourOf(t) < current; t += HOUR_MS) {
+		const hour = hourOf(t);
+		const seen = done !== undefined && hour <= done;
+		const same = signature(storedDay(dayOf(hour)).get(hour)) === signature(logged.get(hour));
+		if (same && seen) continue;
+		if (same) write(hour, true);
+		else {
+			// The log still holds this whole hour (it starts after the first, partial one): it is the truth. A wrong hour is
+			// written down once as false, rewritten from the log, and then a new line says ok: the newest line of an hour counts.
+			if (!seen) write(hour, false);
+			repair.set(hour, logged.get(hour) ?? newHour());
+			write(hour, true);
+		}
 	}
+	if (repair.size) storeHours(dir, repair);
 	pruneTotals(dir, now);
 	return written;
 }
