@@ -22,10 +22,12 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
 import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
 import { commitsMissingFromRemote, git, isHostRemote, localRemote } from "./probes.mjs";
+import { hasCacheTag, installTime, isPythonEnv, readFolder, settingNames } from "./deepfolders.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
 import { RELIEF, holdsBytes } from "./relief.mjs";
@@ -561,12 +563,13 @@ const worktreeGoes = (it) => ({ remove: `${it.memo.over ? "its session is over" 
 async function rebuildable(it) {
 	const { wt, name, rec, owned, lowSpace, cwds, open, execImpl } = it;
 	if (!Array.isArray(cwds) || !Array.isArray(open)) return OPEN_FILES_FAILED;
-	const st = lstatSync(join(wt, name));
+	const st = lstatSync(it.deep ? it.path : join(wt, name));
 	if (st.isSymbolicLink()) return "a link";
 	if (!st.isDirectory()) return "not a directory";
 	if (rec.locked) return "locked";
 	if (rec.prunable) return "registration only";
 	if (dirHasLiveCwd(cwds, wt) !== false || holdsAny(open, wt)) return "in use";
+	if (it.deep) return deepRebuildable(it);
 	const files = name === "node_modules" ? ["package.json", LOCKFILES.find((f) => existsSync(join(wt, f))) ?? "no-lockfile"] : ["Package.swift", "Package.resolved"];
 	// An idle checkout's folder goes even with unsaved work, which stays untouched: only the folder is removed.
 	if (it.now !== undefined && (await idleLongEnough(wt, backstopOf(it), execImpl, join(wt, name)))) {
@@ -599,6 +602,68 @@ async function rebuildable(it) {
 		} catch {
 			return "package file or lockfile not committed and unchanged";
 		}
+	}
+	return null;
+}
+
+/** The files a background job or a tool server is set up in: a launchd job, an agent setting, a tool-server list. */
+const settingFiles = (it) => {
+	const home = it.home ?? homedir();
+	const dirs = [join(home, "Library", "LaunchAgents"), "/Library/LaunchAgents", "/Library/LaunchDaemons"];
+	const out = [join(home, ".claude.json"), join(home, ".claude", "settings.json"), join(it.wt, ".mcp.json"), join(it.wt, ".claude", "settings.json"), join(it.wt, ".claude", "settings.local.json")];
+	for (const d of dirs)
+		try {
+			for (const n of readdirSync(d)) if (n.endsWith(".plist")) out.push(join(d, n));
+		} catch {}
+	return out;
+};
+
+/**
+ * A packages or build-output folder that a tool made, at any depth of a linked worktree or a separate clone. It goes
+ * only while space is low, after its checkout was quiet for the low-space idle time, and only with its proof: the
+ * install record and a committed, unchanged lockfile (node_modules), a committed package file (Swift .build), or a
+ * valid CACHEDIR.TAG. Everything else keeps it, even when git ignores it. Never touches any other file of the checkout.
+ */
+async function deepRebuildable(it) {
+	const { wt, path, execImpl, deep } = it;
+	const rel = path.slice(wt.length + 1);
+	const dir = dirname(path);
+	if (!it.lowSpace) return "no owner and space is not low";
+	if (it.now === undefined) return "the time cannot be read";
+	if (!Array.isArray(it.look?.procs)) return "processes could not be checked";
+	if (namedByProcess(it.look.procs, [wt, realpathSync(wt)])) return "in use";
+	const named = settingNames(settingFiles(it), wt);
+	if (named) return "a background job or tool server setting names the checkout";
+	if (!(await idleLongEnough(wt, backstopOf(it), execImpl, path))) return "its checkout changed since the last restart or within the idle days";
+	it.found.idle = true;
+	try {
+		await git(["-C", wt, "check-ignore", "-q", rel], execImpl);
+	} catch {
+		return "not ignored by git";
+	}
+	try {
+		if (await git(["-C", wt, "ls-files", "--", rel], execImpl)) return "git tracks files in it";
+	} catch {
+		return "git tracks files in it";
+	}
+	if (isPythonEnv(path)) return "a Python environment";
+	if (deep.kind === "cachedir" && !hasCacheTag(path)) return "its cache mark is not valid";
+	const files = deep.kind === "node_modules" ? ["package.json", LOCKFILES.find((f) => existsSync(join(dir, f))) ?? "no-lockfile"] : deep.kind === "swift" ? ["Package.swift"] : [];
+	for (const f of files) {
+		try {
+			await git(["-C", dir, "ls-files", "--error-unmatch", "--", f], execImpl);
+			if (await git(["--no-optional-locks", "-C", dir, "status", "--porcelain", "--", f], execImpl)) throw new Error("changed");
+		} catch {
+			return "package file or lockfile not committed and unchanged";
+		}
+	}
+	const seen = readFolder(path);
+	if (seen.unreadable || seen.tooBig) return "it could not be read through";
+	if (seen.repo) return "it holds a git repository";
+	if (deep.kind === "node_modules") {
+		const at = installTime(path);
+		if (at === null) return "no install record";
+		if (seen.newest > at) return "a file in it changed after the install record was written";
 	}
 	return null;
 }

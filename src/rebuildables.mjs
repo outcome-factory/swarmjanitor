@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
 import { platform, isInside } from "./platform/index.mjs";
+import { findDeep } from "./deepfolders.mjs";
 import { pathKeys } from "./probes.mjs";
 import { findCodeRepos, repoAnswers } from "./worktrees-find.mjs";
 
@@ -109,11 +110,11 @@ export async function visited(ctx = {}) {
 		listedKeys = new Set(reg.entries.flatMap((e) => (typeof e.path === "string" ? pathKeys(e.path) : [])));
 		for (const base of new Set(reg.entries.map((e) => e.baseRepo).filter((r) => typeof r === "string"))) {
 			const repo = await resolveRepo(base, { home, execImpl, gitMemo: ctx.gitMemo });
-			if (repo) repos.set(repo.realRepo, repo);
+			if (repo) repos.set(repo.realRepo, { ...repo, worked: true });
 		}
 		for (const p of findCodeRepos(ctx.repoRoots ?? defaultRepoRoots([...repos.values()], home)).found) {
 			const repo = await resolveRepo(p, { home, execImpl, gitMemo: ctx.gitMemo });
-			if (repo && !repos.has(repo.realRepo)) repos.set(repo.realRepo, repo);
+			if (repo && !repos.has(repo.realRepo)) repos.set(repo.realRepo, { ...repo, worked: false });
 		}
 	}
 	const value = { repos: [...repos.values()], listedKeys };
@@ -125,12 +126,17 @@ export async function visited(ctx = {}) {
 const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k) => listedKeys.has(k));
 
 /**
- * The `node_modules` and Swift `.build` folders of the linked worktrees (never a repository's main checkout) of the
- * visited repositories, as items the judge's `rebuildable` checks read. `names` limits which folders.
+ * The `node_modules` and Swift `.build` folders at the top of the linked worktrees (never a repository's main checkout)
+ * of the visited repositories, as items the judge's `rebuildable` checks read. `names` limits which folders.
+ *
+ * `deepKinds` (any of `node_modules`, `swift`, `cachedir`) adds the folders of those kinds at any depth of a linked
+ * worktree or of a separate clone (a repository found under the repo roots that the app does not work in; the main
+ * checkout of a repository the app works in is never read). Each carries `deep: { kind }` and is the judge's `deepKeep`.
  */
-export async function rebuildableFolders(ctx, marks, names = ["node_modules", ".build"]) {
+export async function rebuildableFolders(ctx, marks, names = ["node_modules", ".build"], deepKinds = []) {
 	const { repos, listedKeys } = await visited(ctx);
 	const out = [];
+	const done = new Set();
 	for (const repo of new Map(repos.map((r) => [r.realRepo, r])).values()) {
 		for (const rec of repo.records) {
 			let wt;
@@ -139,12 +145,18 @@ export async function rebuildableFolders(ctx, marks, names = ["node_modules", ".
 			} catch {
 				continue;
 			}
-			if (wt === repo.realRepo) continue;
-			for (const name of names) {
-				const path = join(wt, name);
-				if (!lstatOk(path)) continue;
-				out.push({ path, wt, name, rec, repo: repo.realRepo, owned: isOwned(wt, listedKeys), idleDays: marks.idleDays, bootMs: bootOf(ctx), execImpl: execOf(ctx) });
-			}
+			const main = wt === repo.realRepo;
+			if (main && repo.worked !== false) continue;
+			if (done.has(wt)) continue;
+			done.add(wt);
+			const base = { home: ctx.home, wt, rec, repo: repo.realRepo, owned: isOwned(wt, listedKeys), idleDays: marks.idleDays, bootMs: bootOf(ctx), execImpl: execOf(ctx) };
+			if (!main)
+				for (const name of names) {
+					const path = join(wt, name);
+					if (lstatOk(path)) out.push({ ...base, path, name });
+				}
+			if (deepKinds.length)
+				for (const f of findDeep(wt, { kinds: deepKinds, skipTop: main ? [] : names })) out.push({ ...base, path: f.path, name: f.name, deep: { kind: f.kind } });
 		}
 	}
 	return out;

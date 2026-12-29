@@ -13,7 +13,7 @@ use crate::liveness::{dir_has_live_cwd, within};
 use crate::types::{Folder, GitAnswer, Item, Kind, OwnerAnswer, Process, Verdict};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One day in milliseconds.
 pub const DAY_MS: i64 = 24 * 60 * 60_000;
@@ -174,8 +174,16 @@ pub(crate) enum Change {
 
 /// The first change after `since` in the folder or anything inside it (`changeAfter`). No link is followed.
 pub(crate) fn change_after(path: &str, since: i64) -> Change {
+    change_after_skip(path, since, None)
+}
+
+/// `change_after`, leaving out the folder at `skip` (a full path) and everything inside it.
+pub(crate) fn change_after_skip(path: &str, since: i64, skip: Option<&str>) -> Change {
     let mut stack = vec![PathBuf::from(path)];
     while let Some(cur) = stack.pop() {
+        if skip.is_some_and(|s| cur == Path::new(s)) {
+            continue;
+        }
         let Ok(m) = fs::symlink_metadata(&cur) else {
             return Change::Unreadable;
         };
