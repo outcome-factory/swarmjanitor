@@ -115,8 +115,9 @@ export async function runHeavyTrial({ view, variant, readProcesses = readProcess
  * The trial's clock. `tick()` gives true when 10 minutes have passed since the last (`lastAt`, kept by the engine across
  * restarts) and none runs; `run()` then runs the next variant and logs its line; `stop()` removes what is planted.
  */
-export function createHeavyTrial({ log = () => {}, view, now = Date.now, everyMs = HEAVY_EVERY_MS, lastAt = -Infinity, readProcesses = readProcessesNow, variants = VARIANTS } = {}) {
+export function createHeavyTrial({ log = () => {}, view, now = Date.now, everyMs = HEAVY_EVERY_MS, lastAt = -Infinity, readProcesses = readProcessesNow, variants = VARIANTS, notify = () => {}, trial = runHeavyTrial } = {}) {
 	let last = lastAt;
+	let failing = false;
 	let running = false;
 	let turn = 0;
 	let stopped = false;
@@ -130,8 +131,12 @@ export function createHeavyTrial({ log = () => {}, view, now = Date.now, everyMs
 			if (running) return null;
 			running = true;
 			try {
-				const line = await runHeavyTrial({ view, variant: variants[turn++ % variants.length], readProcesses, now });
+				const line = await trial({ view, variant: variants[turn++ % variants.length], readProcesses, now });
 				if (!stopped) log({ heavyTrial: line });
+				// A failing verdict (the runaway not ended, the kept command ended, or an error) tells the owner once, when it begins.
+				const bad = Boolean(line.error) || line.ended === false || line.keptAlive === false;
+				if (bad && !failing && !stopped) await notify({ title: "Swarm Janitor", body: `Heavy-command trial failed: ${line.error ?? (line.ended === false ? "the runaway command was not ended" : "a command that must be kept was ended")}. The rule may be wrong.` });
+				failing = bad;
 				return line;
 			} finally {
 				running = false;
