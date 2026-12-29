@@ -74,7 +74,10 @@ fn run_loop(tag: &str, engine: &str) -> (PathBuf, PathBuf, Vec<String>) {
         format!("{{\"engine\":\"{engine}\"}}\n"),
     )
     .unwrap();
-    let mut judge = CleaningJudge::new(Planted { asked: Vec::new() }, Cleaner::new(&state, 1_000));
+    let mut judge = CleaningJudge::new(
+        Planted { asked: Vec::new() },
+        Cleaner::new(&state, swarmjanitor::log::now_ms()),
+    );
     judge.size = size_of;
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
@@ -157,7 +160,7 @@ fn the_loop_removes_what_the_judge_lets_go_and_keeps_node_s_lines_and_sums() {
     // The day's sums, as `report.json` keeps them.
     let report = json::parse(&fs::read_to_string(state.join("report.json")).unwrap()).unwrap();
     assert_eq!(report.get("acts").unwrap(), want.get("day").unwrap());
-    assert_eq!(report.get("dayFrom").and_then(Json::as_int), Some(1_000));
+    assert!(report.get("dayFrom").and_then(Json::as_int).unwrap() > 1_000);
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
@@ -190,6 +193,119 @@ fn with_the_setting_at_node_nothing_is_removed_and_nothing_is_logged() {
     }
     assert!(acts.is_empty(), "{acts:?}");
     assert!(!state.join("report.json").exists());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+fn cleaner_state(tag: &str) -> PathBuf {
+    let state = std::env::temp_dir().join(format!("sj-clean-{tag}-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("settings.json"), "{\"engine\":\"rust\"}\n").unwrap();
+    state
+}
+
+fn clone_tree(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("sj-clean-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("a.code_sign_clone")).unwrap();
+    fs::write(root.join("a.code_sign_clone/f"), "x").unwrap();
+    fs::create_dir_all(root.join("plain")).unwrap();
+    fs::write(root.join("plain/f"), "x").unwrap();
+    root
+}
+
+fn free_reads() -> fn() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    // The first read is before the removal, the second after it: the disk got back 300 bytes.
+    fn read() -> Option<u64> {
+        Some(if CALLS.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+            5_000
+        } else {
+            5_300
+        })
+    }
+    read
+}
+
+#[test]
+fn a_cloned_folders_bytes_are_what_the_free_disk_rose_by_and_never_more_than_listed() {
+    let root = clone_tree("clone");
+    let state = cleaner_state("clone");
+    let mut c = Cleaner::new(&state, 1_000).with_free_disk(free_reads(), 0);
+    let path = root
+        .join("a.code_sign_clone")
+        .to_string_lossy()
+        .into_owned();
+    let mut check = || Ok(swarmjanitor::act::Check::Go { bytes: None });
+    let mut size = |_: &Path| Some(1000u64);
+    let judged = swarmjanitor::run::folder_print(&path);
+    let line = c
+        .remove(
+            &path,
+            judged.as_deref(),
+            "chrome-copies",
+            "old",
+            &mut check,
+            &mut size,
+        )
+        .unwrap();
+    assert!(
+        line.contains("\"freedBytes\":300,\"listedBytes\":1000"),
+        "{line}"
+    );
+    assert_eq!(c.sums()[0].1.freed_bytes, 300);
+    // A plain folder is counted as listed: no free-disk read, no listedBytes.
+    let plain = root.join("plain").to_string_lossy().into_owned();
+    let judged = swarmjanitor::run::folder_print(&plain);
+    let line = c
+        .remove(
+            &plain,
+            judged.as_deref(),
+            "worktrees",
+            "old",
+            &mut check,
+            &mut size,
+        )
+        .unwrap();
+    assert!(line.contains("\"freedBytes\":1000}"), "{line}");
+    assert!(!line.contains("listedBytes"));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn the_day_line_comes_after_24_hours_with_the_sums_and_starts_a_new_day() {
+    let root = clone_tree("day");
+    let state = cleaner_state("day");
+    let mut c = Cleaner::new(&state, 1_000);
+    let mut check = || Ok(swarmjanitor::act::Check::Go { bytes: None });
+    let mut size = |_: &Path| Some(1000u64);
+    let plain = root.join("plain").to_string_lossy().into_owned();
+    let judged = swarmjanitor::run::folder_print(&plain);
+    c.remove(
+        &plain,
+        judged.as_deref(),
+        "worktrees",
+        "old",
+        &mut check,
+        &mut size,
+    )
+    .unwrap();
+    assert!(c.day_line(1_000 + 86_399_999).is_none());
+    let line = c.day_line(1_000 + 86_400_000).unwrap();
+    assert_eq!(
+        line,
+        "{\"day\":{\"from\":\"1970-01-01T00:00:01.000Z\",\"to\":\"1970-01-02T00:00:01.000Z\",\"acts\":{\"worktrees\":{\"count\":1,\"freedBytes\":1000,\"freedMb\":0,\"unknownBytes\":0}},\"unknownShare\":0,\"unmatched\":{\"folders\":[],\"processes\":[]}}}"
+    );
+    assert!(c.sums().is_empty());
+    assert!(c.day_line(2_000 + 86_400_000).is_none());
+    let report = json::parse(&fs::read_to_string(state.join("report.json")).unwrap()).unwrap();
+    assert_eq!(
+        report.get("dayFrom").and_then(Json::as_int),
+        Some(86_401_000)
+    );
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }

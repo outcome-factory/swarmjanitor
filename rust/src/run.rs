@@ -163,6 +163,10 @@ pub trait Judge {
     /// The plain copies this walk found, each with the known repository it copies (copy path, repository path). A judge
     /// that knows the `plain-copies` rule asks that repository's git about the copy; the default ignores the list.
     fn note_plain(&mut self, _copies: Vec<(String, String)>) {}
+    /// The day line of the report when a day has passed since the last one, with the day's sums; the default has none.
+    fn day_line(&mut self, _now: i64) -> Option<String> {
+        None
+    }
     /// Removes the folder `path` the judge let go (`judged` its print when it was judged, `why` the judge's reason) and
     /// gives the `act` log object, or `None` when nothing was done or logged. The default removes nothing.
     fn act_remove(
@@ -753,6 +757,9 @@ fn walk_once<W: Write>(
     drop(std::mem::take(&mut slow.asked));
     if let Some(j) = job.judge.as_deref_mut() {
         j.end();
+        if let Some(line) = j.day_line(now) {
+            log.write_object(&line);
+        }
     }
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {

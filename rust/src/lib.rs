@@ -53,6 +53,8 @@ pub mod lookconf;
 pub mod lookloop;
 pub mod lookprint;
 pub mod lookread;
+pub mod makers;
+pub mod minire;
 pub mod names;
 pub mod owners;
 pub mod ownlook;

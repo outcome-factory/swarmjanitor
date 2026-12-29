@@ -3,13 +3,17 @@
 //! more), and keeps what `src/act.mjs` and `src/report.mjs` keep: one `act` log line for each folder, and the day's sums
 //! by rule in `report.json` (`dayFrom` and `acts`, with the alert times left as they were).
 //!
+//! The act line carries the folder's `maker` (`makers.rs`), read before the folder goes. A cloned or hard-linked
+//! folder's bytes are corrected by the rise in free disk (`freedBytes` of `src/act.mjs`), and the day line comes 24
+//! hours after the day began (`day_line`), as `src/report.mjs` writes it.
+//!
 //! The loop reaches a `Cleaner` only through a `CleaningJudge`; no job of the engine builds one yet, so nothing cleans
-//! with Rust until a later ticket wires it. Left to that part: the act line's `maker`, the free-disk correction of
-//! cloned and hard-linked folders, the order of `relief`, and the day line at the end of a day.
+//! with Rust until a later ticket wires it.
 
 use crate::act::{Acts, Check, Removal};
 use crate::json::{self, Json};
 use crate::log::Obj;
+use crate::makers::UNKNOWN;
 use crate::run::Judge;
 use crate::types::Verdict;
 use std::cell::RefCell;
@@ -25,7 +29,15 @@ pub const REPORT_FILE: &str = "report.json";
 pub struct Sum {
     pub count: i64,
     pub freed_bytes: i64,
+    /// The freed space whose app nothing showed; `None` for sums saved with no maker.
+    pub unknown_bytes: Option<i64>,
 }
+
+/// One day: how long it lasts, as `REPORT_MARKS.dayMs`.
+pub const DAY_MS: i64 = 24 * 60 * 60_000;
+
+/// Reads the free bytes of the data volume; `None` when it cannot be read.
+pub type FreeDisk = fn() -> Option<u64>;
 
 /// What the check of a folder says, asked again at the moment of the removal.
 pub type Recheck<'a> = &'a mut dyn FnMut() -> Result<Check, ()>;
@@ -37,6 +49,8 @@ pub struct Cleaner {
     sums: Vec<(String, Sum)>,
     /// `alertedAt` and `memAlertedAt` as the file held them: the alerts are not this module's.
     alerts: [Json; 2],
+    free: Option<FreeDisk>,
+    settle_ms: u64,
 }
 
 /// The folder's size in bytes as `du` counts it: blocks of 512 bytes, links not followed, a file with several links once.
@@ -79,6 +93,10 @@ impl Cleaner {
                         Sum {
                             count: at("count"),
                             freed_bytes: at("freedBytes"),
+                            unknown_bytes: s
+                                .get("unknownBytes")
+                                .and_then(Json::as_int)
+                                .map(|n| n.max(0)),
                         },
                     ));
                 }
@@ -98,7 +116,16 @@ impl Cleaner {
             day_from,
             sums,
             alerts: [alert("alertedAt"), alert("memAlertedAt")],
+            free: None,
+            settle_ms: 1000,
         }
+    }
+
+    /// Reads the free disk before and `settle_ms` after a removal of cloned or hard-linked files, to correct its bytes.
+    pub fn with_free_disk(mut self, free: FreeDisk, settle_ms: u64) -> Cleaner {
+        self.free = Some(free);
+        self.settle_ms = settle_ms;
+        self
     }
 
     pub fn with_acts(mut self, acts: Acts) -> Cleaner {
@@ -124,6 +151,14 @@ impl Cleaner {
         size: &mut dyn FnMut(&Path) -> Option<u64>,
     ) -> Option<String> {
         let target = Path::new(path);
+        // The maker reads the folder's git config: before the folder goes, or the read finds nothing.
+        let maker = crate::makers::maker_of(false, path, rule, crate::makers::git_source);
+        let shared = self.free.is_some() && (is_clone_folder(path) || holds_shared_files(target));
+        let free_before = if shared {
+            self.free.and_then(|f| f())
+        } else {
+            None
+        };
         let mut sized = || match check()? {
             Check::Go { bytes: None } => Ok(Check::Go {
                 bytes: size(target),
@@ -136,15 +171,28 @@ impl Cleaner {
             .str("subject", "folder")
             .str("target", path)
             .str("rule", rule)
-            .str("why", why);
+            .str("why", why)
+            .raw("maker", &maker.render());
         let rec = match &result {
             Removal::Removed { bytes } => {
                 let mut o = head.raw("done", "true");
-                o = match bytes {
-                    Some(b) => o.int("freedBytes", *b as i64),
+                let mut listed = None;
+                let mut freed = *bytes;
+                if let (Some(b), Some(before), Some(free)) = (*bytes, free_before, self.free) {
+                    std::thread::sleep(std::time::Duration::from_millis(self.settle_ms));
+                    if let Some(after) = free() {
+                        listed = Some(b);
+                        freed = Some(b.min(after.saturating_sub(before)));
+                    }
+                }
+                o = match freed {
+                    Some(b) => o.int("freedBytes", b as i64),
                     None => o.raw("freedBytes", "null"),
                 };
-                self.count(rule, bytes.unwrap_or(0) as i64);
+                if let Some(l) = listed {
+                    o = o.int("listedBytes", l as i64);
+                }
+                self.count(rule, freed.unwrap_or(0) as i64, maker.app == UNKNOWN);
                 o
             }
             Removal::Gone => head.raw("done", "false").raw("gone", "true"),
@@ -161,37 +209,75 @@ impl Cleaner {
         Some(Obj::new().raw("act", &rec.build()).build())
     }
 
-    fn count(&mut self, rule: &str, bytes: i64) {
+    fn count(&mut self, rule: &str, bytes: i64, unknown: bool) {
+        let more = if unknown { bytes } else { 0 };
         match self.sums.iter_mut().find(|(r, _)| r == rule) {
             Some((_, s)) => {
                 s.count += 1;
                 s.freed_bytes += bytes;
+                s.unknown_bytes = Some(s.unknown_bytes.unwrap_or(0) + more);
             }
             None => self.sums.push((
                 rule.to_string(),
                 Sum {
                     count: 1,
                     freed_bytes: bytes,
+                    unknown_bytes: Some(more),
                 },
             )),
         }
         self.save();
     }
 
-    /// The day's state as `report.json` holds it. A save that fails is dropped: the next act writes it again.
-    fn save(&self) {
+    /// The day line when 24 hours have passed since the day began (`day` of `src/report.mjs`): the acts summed by rule
+    /// and the share of the freed space whose app is unknown. The folders and processes no rule matched are not read
+    /// by this engine yet, so they are listed empty. The next day starts now, with no sums.
+    pub fn day_line(&mut self, now: i64) -> Option<String> {
+        // Node's report counts and writes the day only while its engine cleans: so does this one.
+        if now - self.day_from < DAY_MS
+            || crate::engineswitch::read_engine(&self.dir) != crate::engineswitch::Engine::Rust
+        {
+            return None;
+        }
+        let freed: i64 = self.sums.iter().map(|(_, s)| s.freed_bytes).sum();
+        let tracked = self.sums.iter().any(|(_, s)| s.unknown_bytes.is_some());
+        let mut day = Obj::new()
+            .str("from", &crate::log::iso(self.day_from))
+            .str("to", &crate::log::iso(now))
+            .raw("acts", &self.acts_json());
+        if freed > 0 && tracked {
+            let unknown: i64 = self.sums.iter().filter_map(|(_, s)| s.unknown_bytes).sum();
+            let share = (unknown as f64 / freed as f64 * 1000.0).round() / 1000.0;
+            day = day.opt_num("unknownShare", Some(share));
+        }
+        let day = day.raw("unmatched", "{\"folders\":[],\"processes\":[]}");
+        self.day_from = now;
+        self.sums.clear();
+        self.save();
+        Some(Obj::new().raw("day", &day.build()).build())
+    }
+
+    fn acts_json(&self) -> String {
         let mut acts = Obj::new();
         for (rule, s) in &self.sums {
-            let one = Obj::new()
+            let mut one = Obj::new()
                 .int("count", s.count)
                 .int("freedBytes", s.freed_bytes)
-                .int("freedMb", 0)
-                .build();
-            acts = acts.raw(rule, &one);
+                .int("freedMb", 0);
+            if let Some(u) = s.unknown_bytes {
+                one = one.int("unknownBytes", u);
+            }
+            acts = acts.raw(rule, &one.build());
         }
+        acts.build()
+    }
+
+    /// The day's state as `report.json` holds it. A save that fails is dropped: the next act writes it again.
+    fn save(&self) {
+        let acts = self.acts_json();
         let text = Obj::new()
             .int("dayFrom", self.day_from)
-            .raw("acts", &acts.build())
+            .raw("acts", &acts)
             .raw("alertedAt", &self.alerts[0].render())
             .raw("memAlertedAt", &self.alerts[1].render())
             .build();
@@ -201,6 +287,37 @@ impl Cleaner {
             out.write_all(b"\n")
         });
     }
+}
+
+/// Chrome's code-signing copies are cloned files: they share blocks with their original.
+fn is_clone_folder(path: &str) -> bool {
+    path.split('/').any(|n| n.ends_with(".code_sign_clone"))
+}
+
+/// A folder holds a file with a link count above 1, within the first 2000 entries (`holdsSharedFiles`).
+fn holds_shared_files(path: &Path) -> bool {
+    let mut left = 2000i32;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            left -= 1;
+            if left < 0 {
+                return false;
+            }
+            let Ok(m) = e.path().symlink_metadata() else {
+                continue;
+            };
+            if m.is_dir() {
+                stack.push(e.path());
+            } else if m.nlink() > 1 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A judge with a `Cleaner`: it answers as the judge inside does, and lets the loop remove the folders it let go.
@@ -248,6 +365,9 @@ impl<J: Judge> Judge for CleaningJudge<J> {
     }
     fn note_plain(&mut self, copies: Vec<(String, String)>) {
         self.inner.note_plain(copies);
+    }
+    fn day_line(&mut self, now: i64) -> Option<String> {
+        self.cleaner.day_line(now)
     }
     fn act_remove(
         &mut self,
