@@ -406,6 +406,9 @@ struct Groups {
     copies: Vec<(String, Vec<u64>)>,
     held: usize,
     out: Vec<(String, String)>,
+    /// The names of each repository asked so far in this walk, as hashes (a repository with none is `None`): a walk
+    /// of many groups asks each repository once, not once for each group, so its files are read once.
+    tops: std::collections::HashMap<usize, Option<Vec<u64>>>,
 }
 
 impl Groups {
@@ -439,7 +442,13 @@ impl Groups {
     }
 
     fn flush(&mut self, known: &Found, top: &mut TopNames) {
-        copy_group(std::mem::take(&mut self.copies), known, top, &mut self.out);
+        copy_group(
+            std::mem::take(&mut self.copies),
+            known,
+            top,
+            &mut self.out,
+            &mut self.tops,
+        );
         self.held = 0;
     }
 
@@ -454,6 +463,7 @@ fn copy_group(
     known: &Found,
     top: &mut TopNames,
     out: &mut Vec<(String, String)>,
+    tops: &mut std::collections::HashMap<usize, Option<Vec<u64>>>,
 ) {
     let mut of: Vec<Option<String>> = vec![None; copies.len()];
     let mut left = copies.len();
@@ -462,10 +472,14 @@ fn copy_group(
             break;
         }
         let r = known.get(i);
-        let Some(t) = top(&r).filter(|t| !t.is_empty()) else {
+        let t = tops.entry(i).or_insert_with(|| {
+            top(&r)
+                .filter(|t| !t.is_empty())
+                .map(|t| t.iter().map(|n| name_hash(n)).collect())
+        });
+        let Some(t) = t.as_deref() else {
             continue;
         };
-        let t: Vec<u64> = t.iter().map(|n| name_hash(n)).collect();
         for (k, (_, names)) in copies.iter().enumerate() {
             if of[k].is_none() && t.iter().all(|h| names.binary_search(h).is_ok()) {
                 of[k] = Some(r.clone());
@@ -575,6 +589,42 @@ mod tests {
             .collect();
         assert_eq!(ends, [("c1", "r1"), ("c2", "r2"), ("c3", "r1")]);
         assert_eq!(asked.get(), 2, "one question for each repository");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_repository_is_asked_once_in_a_walk_however_many_groups_the_copies_make() {
+        let root = tmp("askonce-groups");
+        for d in ["r1/.git", "r2/.git"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // More copies than one group holds, so the walk makes several groups.
+        let copies = GROUP_COPIES * 2 + 3;
+        for i in 0..copies {
+            let d = root.join(format!("c{i:05}"));
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("z.txt"), "").unwrap();
+        }
+        let r = root.to_string_lossy().into_owned();
+        let found = find_found(std::slice::from_ref(&r));
+        let asked = std::cell::Cell::new(0);
+        let mut top = |repo: &str| {
+            asked.set(asked.get() + 1);
+            Some(vec![if repo.ends_with("r1") {
+                "a.txt"
+            } else {
+                "b.txt"
+            }
+            .to_string()])
+        };
+        let got = plain_copies_walked(std::slice::from_ref(&r), &found, &mut top);
+        // No copy holds the names of a repository, so every group asks every repository.
+        assert!(got.is_empty());
+        assert_eq!(
+            asked.get(),
+            2,
+            "one question for each repository, not one for each group"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
