@@ -753,7 +753,7 @@ test("daemon-stop-saves: a walk saves the cache as it goes, and a stop saves it 
 test("pass-removes-many: a pass that finds 250 folders to remove ends within its time, and the clearing after it removes the rest, one at a time, each judged again first", async () => {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	const dir = mkdtempSync(join(tmpdir(), "pass-many-"));
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "pass-many-root-")));
+	const root = realpathSync(makeTempDir(join(tmpdir(), "pass-many-root-")));
 	const COUNT = 250;
 	for (let i = 0; i < COUNT; i++) mkdirSync(join(root, `f${i}`));
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
