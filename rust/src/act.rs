@@ -9,15 +9,17 @@
 //!
 //! The system is a trait (`Os`), so a test gives a fake and ends no real process but its own children.
 
-use crate::engineswitch::{with_lease, Engine, Refused, LEASE_WAIT};
+use crate::engineswitch::{touch_lease, with_lease, Engine, Refused, LEASE_WAIT};
 use crate::sys::{self, Priority, Sent};
 use crate::types::Process;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a process may ignore the stop before it is force-ended.
 pub const STOP_WAIT_MS: u64 = 10_000;
 const POLL_MS: u64 = 250;
+/// How often a folder removal renews the act lease, so a very large folder never leaves it stale.
+const RENEW_EVERY: Duration = Duration::from_secs(3);
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 const SIGSTOP: i32 = 17;
@@ -80,18 +82,26 @@ pub enum Ended {
     No(String),
 }
 
-fn same(os: &mut dyn Os, t: &Target) -> bool {
-    // A list that cannot be read is no proof the process is still the same one: nothing more is sent.
-    os.processes().is_some_and(|l| {
+/// Whether the id still belongs to the process: `None` when the list cannot be read, which proves neither.
+fn same_known(os: &mut dyn Os, t: &Target) -> Option<bool> {
+    os.processes().map(|l| {
         l.iter()
             .any(|p| p.pid == t.pid && p.started_ms == t.started_ms)
     })
 }
 
+fn same(os: &mut dyn Os, t: &Target) -> bool {
+    same_known(os, t) == Some(true)
+}
+
+const UNREAD: &str = "the process list could not be read";
+
 /// Ends the process `t` while its id still belongs to it.
 fn end_process(os: &mut dyn Os, t: &Target, wait_ms: u64, poll_ms: u64) -> Ended {
-    if !same(os, t) {
-        return Ended::No(GONE.to_string());
+    match same_known(os, t) {
+        None => return Ended::No(UNREAD.to_string()),
+        Some(false) => return Ended::No(GONE.to_string()),
+        Some(true) => {}
     }
     match os.signal(t.pid, SIGTERM) {
         Sent::Gone => return Ended::Stopped,
@@ -102,8 +112,10 @@ fn end_process(os: &mut dyn Os, t: &Target, wait_ms: u64, poll_ms: u64) -> Ended
     while waited < wait_ms {
         os.sleep(poll_ms);
         waited += poll_ms;
-        if !same(os, t) {
-            return Ended::Stopped;
+        match same_known(os, t) {
+            None => return Ended::No(UNREAD.to_string()),
+            Some(false) => return Ended::Stopped,
+            Some(true) => {}
         }
     }
     match os.signal(t.pid, SIGKILL) {
@@ -245,6 +257,17 @@ fn remove_folder(
     }
 }
 
+/// Removes the tree at `path`, renewing the lease in `dir` at most once every `every` as the walk enters a subfolder.
+fn remove_renewing(dir: &Path, path: &Path, every: Duration) -> std::io::Result<()> {
+    let mut last = Instant::now();
+    sys::remove_tree_each(path, &mut |_| {
+        if last.elapsed() >= every {
+            touch_lease(dir);
+            last = Instant::now();
+        }
+    })
+}
+
 /// The acts of the Rust engine, in the settings folder `dir`. Each one waits its turn on the lease and runs only
 /// while `settings.json` names "rust".
 pub struct Acts {
@@ -284,7 +307,12 @@ impl Acts {
         judged: Option<&str>,
         check: &mut dyn FnMut() -> Result<Check, ()>,
     ) -> Result<Removal, Refused> {
-        self.gated(|| remove_folder(path, judged, check, &mut |p| sys::remove_tree(p)))
+        let dir = self.dir.clone();
+        self.gated(|| {
+            remove_folder(path, judged, check, &mut |p| {
+                remove_renewing(&dir, p, RENEW_EVERY)
+            })
+        })
     }
 
     /// As `remove`, with the delete itself given (a test's own).
@@ -317,6 +345,7 @@ mod tests {
         rows: Vec<Process>,
         gone: bool,
         gone_on_term: bool,
+        unread: bool,
         calls: Vec<String>,
         slept: u64,
     }
@@ -327,6 +356,7 @@ mod tests {
                 rows,
                 gone: false,
                 gone_on_term: false,
+                unread: false,
                 calls: Vec::new(),
                 slept: 0,
             }
@@ -335,6 +365,9 @@ mod tests {
 
     impl Os for Fake {
         fn processes(&mut self) -> Option<Vec<Process>> {
+            if self.unread {
+                return None;
+            }
             Some(if self.gone {
                 Vec::new()
             } else {
@@ -397,6 +430,31 @@ mod tests {
     }
 
     #[test]
+    fn a_long_removal_renews_the_lease_file_time() {
+        let d = scratch("renew", "rust");
+        let top = d.join("judged");
+        for i in 0..20 {
+            std::fs::create_dir_all(top.join(format!("s{i}/in"))).unwrap();
+        }
+        let lease = d.join(crate::engineswitch::LEASE_FILE);
+        let r = with_lease(&d, Some(Engine::Rust), Duration::from_secs(1), || {
+            let old = std::time::SystemTime::now() - Duration::from_secs(200);
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&lease)
+                .unwrap();
+            f.set_modified(old).unwrap();
+            drop(f);
+            remove_renewing(&d, &top, Duration::ZERO).unwrap();
+            std::fs::metadata(&lease).unwrap().modified().unwrap() > old + Duration::from_secs(100)
+        })
+        .unwrap();
+        assert!(r, "the lease file time did not move during the removal");
+        assert!(!top.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn remove_tree_removes_a_plain_folder_whole() {
         let d = scratch("plain-tree", "rust");
         let top = d.join("judged");
@@ -437,6 +495,19 @@ mod tests {
         );
         assert_eq!(stubborn.calls, ["sig15 77", "sig9 77"]);
         assert_eq!(stubborn.slept, STOP_WAIT_MS);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_end_with_no_readable_list_is_not_reported_as_stopped() {
+        let d = scratch("unread", "rust");
+        let mut os = Fake::new(vec![proc(77, 1000)]);
+        os.unread = true;
+        assert_eq!(
+            Acts::new(&d).end(&mut os, &target(77, 1000, &[])),
+            Ok(Ended::No(UNREAD.to_string()))
+        );
+        assert!(os.calls.is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

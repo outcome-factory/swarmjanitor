@@ -10,7 +10,7 @@ use swarmjanitor::types::{OwnerAnswer, Process, Verdict};
 /// The real readers, except that no pid of this machine counts as a launchd job (the planted pids may be real ones).
 fn test_readers() -> Readers {
     Readers {
-        launchd: |_| Default::default(),
+        launchd: |_| Some(Default::default()),
         ..Readers::default()
     }
 }
@@ -284,8 +284,8 @@ fn ended_session_marks(_: &[Process]) -> std::collections::HashMap<i32, SessionM
         .collect()
 }
 
-fn no_jobs(_: &[Process]) -> std::collections::HashSet<i32> {
-    Default::default()
+fn no_jobs(_: &[Process]) -> Option<std::collections::HashSet<i32>> {
+    Some(Default::default())
 }
 
 #[test]
@@ -735,13 +735,13 @@ fn a_never_touch_pattern_keeps_the_process_it_matches_and_the_rule_ends_the_one_
 
 // ── A job launchd runs is kept by every rule ────────────────────────────────────────────────────────────────────────
 
-fn the_planted_job(_: &[Process]) -> std::collections::HashSet<i32> {
-    [300].into()
+fn the_planted_job(_: &[Process]) -> Option<std::collections::HashSet<i32>> {
+    Some([300].into())
 }
 
 static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn the_planted_job_counted(p: &[Process]) -> std::collections::HashSet<i32> {
+fn the_planted_job_counted(p: &[Process]) -> Option<std::collections::HashSet<i32>> {
     ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     the_planted_job(p)
 }
@@ -772,4 +772,14 @@ fn a_job_launchd_runs_is_kept_by_a_rule_that_names_it_and_a_real_leftover_beside
         "asked once a look"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn launchctl_text_names_the_job_itself_and_no_text_or_an_empty_list_is_no_answer() {
+    // A leftover started by an app carries the app's label but is no line of `launchctl list`: only the job is kept.
+    let text = "PID\tStatus\tLabel\n300\t0\tcom.planted.job\n-\t0\tcom.planted.idle\n";
+    let jobs = swarmjanitor::lookloop::jobs_from_text(text).unwrap();
+    assert!(jobs.contains(&300) && !jobs.contains(&310));
+    assert!(swarmjanitor::lookloop::jobs_from_text("PID\tStatus\tLabel\n").is_none());
+    assert!(swarmjanitor::lookloop::jobs_from_text("").is_none());
 }
