@@ -8,7 +8,7 @@
 //! hours after the day began (`day_line`), as `src/report.mjs` writes it.
 //!
 //! The same `Cleaner` ends or holds the processes the loop's process judge picks (`act_process`): `end` for a remove,
-//! `pause` for a pause, each with the `act` line of `src/act.mjs` (`freedCpuPct` included) and the day's sums.
+//! `pause` for a pause, and `lower`, `pause` or `resume` for a bulk-work rule's pick, each with the `act` line of `src/act.mjs` (`freedCpuPct` included) and the day's sums.
 //!
 //! The loop reaches a folder `Cleaner` through a `CleaningJudge`, and a process one through the `LookJob`.
 
@@ -57,6 +57,8 @@ pub struct Cleaner {
     free: Option<FreeDisk>,
     settle_ms: u64,
     os: Box<dyn Os>,
+    /// The processes this engine lowered (pid and start time).
+    lowered: HashSet<(i32, i64)>,
 }
 
 /// The folder's size in bytes as `du` counts it: blocks of 512 bytes, links not followed, a file with several links once.
@@ -126,6 +128,7 @@ impl Cleaner {
             free: None,
             settle_ms: 1000,
             os: Box::new(RealOs),
+            lowered: HashSet::new(),
         }
     }
 
@@ -223,8 +226,8 @@ impl Cleaner {
         Some(Obj::new().raw("act", &rec.build()).build())
     }
 
-    /// Acts on the process `p` for the verdict the judge gave it: `end` for a remove, `pause` for a pause, a keep does
-    /// nothing. `rule` is the judge's; `now_ms` dates the CPU reading. Gives the `act` line's object, or `None`
+    /// Acts on the process `p` for the verdict the judge gave it: `end` for a remove (`lower`, `pause` or `resume` when
+    /// the rule's act is one of those), `pause` for a pause, a keep does nothing. `rule` is the judge's; `now_ms` dates the CPU reading. Gives the `act` line's object, or `None`
     /// when nothing was done or the lease or the setting refused (Node writes no line then).
     pub fn act_process(
         &mut self,
@@ -234,7 +237,7 @@ impl Cleaner {
         now_ms: i64,
     ) -> Option<String> {
         let (act, why) = match verdict {
-            Verdict::Remove(w) => ("end", w),
+            Verdict::Remove(w) => (gentle_act(rule).unwrap_or("end"), w),
             Verdict::Pause(w) => ("pause", w),
             Verdict::Keep(_) => return None,
         };
@@ -264,17 +267,34 @@ impl Cleaner {
             was: Vec::new(),
         };
         let maker = crate::makers::maker_of(true, &p.command, rule, crate::makers::git_source);
+        // Lowering a process already lowered changes nothing: it is not done and written again each turn.
+        let key = (p.pid, p.started_ms);
+        if act == "lower" && self.lowered.contains(&key) {
+            return None;
+        }
         let (done, refused) = if act == "end" {
             match self.acts.end(&mut *self.os, &target).ok()? {
                 Ended::Stopped | Ended::Forced => (true, None),
                 Ended::No(m) => (false, Some(m)),
             }
         } else {
-            match self.acts.hold(&mut *self.os, &target, Hold::Pause).ok()? {
+            let how = Hold::parse(act)?;
+            match self.acts.hold(&mut *self.os, &target, how).ok()? {
                 Held::Held => (true, None),
                 Held::No(m) => (false, Some(m)),
             }
         };
+        if done {
+            match act {
+                "lower" => {
+                    self.lowered.insert(key);
+                }
+                "resume" => {
+                    self.lowered.remove(&key);
+                }
+                _ => {}
+            }
+        }
         let mut rec = Obj::new()
             .str("act", act)
             .str("subject", "process")
@@ -408,6 +428,14 @@ pub fn cpu_pct(p: &Process, now_ms: i64) -> Option<f64> {
 
 /// The rule name the judge gives a process that no rule matches.
 const NO_RULE: &str = "no-rule-process";
+
+/// The act of a rule that lowers, pauses or resumes instead of ending, from the rule's facts.
+fn gentle_act(rule: &str) -> Option<&'static str> {
+    let r = crate::rulejudge::rule(rule)?;
+    ["lower", "pause", "resume"]
+        .into_iter()
+        .find(|a| r.act == *a)
+}
 
 /// The rule a verdict's reason names (`rule <name>: ...`); `heat` when it names none.
 pub fn rule_of_why(why: &str) -> &str {

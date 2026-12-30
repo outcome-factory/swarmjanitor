@@ -49,6 +49,8 @@ pub struct Readers {
     pub cwd: fn(i32) -> Option<String>,
     /// What git says of the checkout at a path (unsaved work).
     pub git: fn(&str) -> crate::types::GitAnswer,
+    /// The pids among those given that listen on a port or a local socket (a program that serves others).
+    pub listening: fn(&[Process]) -> std::collections::HashSet<i32>,
 }
 
 fn checkout_git(path: &str) -> crate::types::GitAnswer {
@@ -65,6 +67,7 @@ impl Default for Readers {
             total_mb: || crate::sys::total_memory_bytes().map(|b| b as f64 / 1_048_576.0),
             cwd: |pid| read_proc_files(pid).cwd,
             git: checkout_git,
+            listening: crate::listeners::listener_pids,
         }
     }
 }
@@ -80,8 +83,8 @@ pub struct LookSource {
     now_at: Option<i64>,
     /// The folders a headless browser's profile lives under.
     temp_roots: Vec<String>,
-    /// The user's never-touch list holds patterns this part cannot match (no regex). Unknown counts as true, and the
-    /// rules that read that list then find nothing.
+    /// The user's never-touch lists could not be read (no settings read yet, or a file that cannot be parsed). Unknown
+    /// counts as true, and the rules that read a list then keep every process.
     never_touch_set: bool,
     /// The user's `rules.json`, when a settings folder was given; `rules_unreadable` when that file cannot be read.
     conf: crate::ruleread::RuleConf,
@@ -173,7 +176,7 @@ impl LookSource {
     ) -> Self {
         match crate::ruleread::read_conf(dir) {
             Some(c) => {
-                self.never_touch_set = c.never_touch_set;
+                self.never_touch_set = false;
                 self.conf = c;
             }
             None => self.rules_unreadable = true,
@@ -209,7 +212,7 @@ impl LookSource {
         self.critical_since = since;
     }
 
-    /// Says whether the user's never-touch list holds a pattern this part cannot match.
+    /// Says whether the user's never-touch lists cannot be read (every process is then never touched).
     pub fn with_never_touch_set(mut self, set: bool) -> Self {
         self.never_touch_set = set;
         self
@@ -274,21 +277,32 @@ impl LookSource {
         let protected = self.protected(&procs);
         let mut out = Judged::default();
         let mut judged_pids: Vec<i32> = Vec::new();
+        // A bulk rule may lower and then pause the same process; each rule acts once on a process.
+        let mut bulk_done: Vec<(i32, &str)> = Vec::new();
         // A rule asks nothing while the lists it reads are unread: a part that cannot be read keeps.
         if !self.rules_unreadable {
             let (ctx, mut rule_look) = self.rule_inputs(&all, protected.clone());
-            let hits = self.rule_hits(&all, &ctx);
+            let mut hits = self.rule_hits(&all, &ctx);
             // What the hits need beyond the list: each one's ports (a dev server), quiet time and headless jobs.
             self.fill_for_hits(&mut rule_look, &hits, &all);
-            for (rule, p) in &hits {
-                if judged_pids.contains(&p.pid) {
+            let mut bulk_looks = HashMap::new();
+            let first_bulk = hits.len();
+            hits.extend(self.bulk_hits(&all, &rule_look, &mut bulk_looks));
+            for (i, (rule, p)) in hits.iter().enumerate() {
+                let bulk = i >= first_bulk;
+                if judged_pids.contains(&p.pid) || (bulk && bulk_done.contains(&(p.pid, rule))) {
                     continue;
                 }
-                let v = crate::rulejudge::judge_process(rule, p, &rule_look);
+                let look = bulk_looks.get(rule).unwrap_or(&rule_look);
+                let v = crate::rulejudge::judge_process(rule, p, look);
                 if v.is_keep() {
                     continue;
                 }
-                judged_pids.push(p.pid);
+                if bulk {
+                    bulk_done.push((p.pid, rule));
+                } else {
+                    judged_pids.push(p.pid);
+                }
                 out.asked += 1;
                 act(p, &v);
             }
@@ -303,7 +317,7 @@ impl LookSource {
             ..Look::default()
         };
         for p in candidates {
-            if judged_pids.contains(&p.pid) {
+            if judged_pids.contains(&p.pid) || bulk_done.iter().any(|(pid, _)| *pid == p.pid) {
                 continue;
             }
             out.asked += 1;
@@ -317,8 +331,15 @@ impl LookSource {
         out
     }
 
+    /// The never-touch list of `rule`: the user's patterns, or every process when the lists cannot be read.
+    fn never_for(&self, rule: &str) -> crate::bulk::NeverList {
+        let mut list = self.conf.never_touch.get(rule).cloned().unwrap_or_default();
+        list.unreadable |= self.never_touch_set;
+        list
+    }
+
     /// The processes each process rule finds in the list, as the rule's `find` does, with the rule's name. The bulk rules
-    /// are not asked: the acts of this engine end and pause, and never lower or resume.
+    /// are found by `bulk_hits`.
     fn rule_hits(
         &self,
         all: &[Process],
@@ -331,12 +352,71 @@ impl LookSource {
             .filter(|r| !self.conf.off.contains(&r.name))
         {
             let mut ctx = ctx.clone();
+            ctx.never = self.never_for(&r.name);
             if let Some(m) = r.idle_minutes {
                 ctx.idle_minutes = m;
             }
             for p in crate::shapes::find(&r.name, all, &ctx) {
                 hits.push((r.name.as_str(), p));
             }
+        }
+        hits
+    }
+
+    /// The processes the three bulk rules find, each with the look that rule judges them by (its own lists, the heat,
+    /// the listening programs and the working folders of git commands). A rule asks nothing while its bulk list is
+    /// empty (the shipped state), while the heat is unread, or while no process matches the list.
+    fn bulk_hits(
+        &self,
+        all: &[Process],
+        base: &crate::rulejudge::Look,
+        looks: &mut HashMap<&'static str, crate::rulejudge::Look>,
+    ) -> Vec<(&'static str, Process)> {
+        let Some((mem_hot, cpu_hot)) = self.heat else {
+            return Vec::new();
+        };
+        let hot = mem_hot || cpu_hot;
+        let own = std::process::id() as i32;
+        let mine: Vec<Process> = all.iter().filter(|p| p.uid == self.uid).cloned().collect();
+        let mut listening: Option<std::collections::HashSet<i32>> = None;
+        let mut hits = Vec::new();
+        for r in crate::rulejudge::rules()
+            .iter()
+            .filter(|r| crate::ruleread::BULK_RULES.contains(&r.name.as_str()))
+            .filter(|r| !self.conf.off.contains(&r.name))
+        {
+            let resume = r.name == "resume-bulk-work";
+            let marks = self.conf.bulk.get(&r.name).cloned().unwrap_or_default();
+            if hot == resume || marks.bulk.trim().is_empty() || !crate::bulk::any_bulk(&marks, all)
+            {
+                continue;
+            }
+            let mut look = base.clone();
+            look.heat = self.heat;
+            look.self_pid = Some(own);
+            look.skip_pids = std::iter::once(own)
+                .chain(all.iter().filter(|p| p.ppid == own).map(|p| p.pid))
+                .collect();
+            // Which processes a person watches in a terminal is not read here: every process counts as watched, so a
+            // run is paused only when the user's `pauseForeground` mark allows it.
+            look.watched = all.iter().map(|p| p.pid).collect();
+            if !resume {
+                look.listening = Some(
+                    listening
+                        .get_or_insert_with(|| (self.readers.listening)(&mine))
+                        .clone(),
+                );
+            }
+            for pid in crate::bulk::lower_only_pids(&marks, all) {
+                if let Some(dir) = (self.readers.cwd)(pid) {
+                    look.cwds.insert(pid, dir);
+                }
+            }
+            look.bulk_marks = Some(marks.clone());
+            for p in crate::bulk::find(&r.name, all, &marks, &look) {
+                hits.push((r.name.as_str(), p));
+            }
+            looks.insert(r.name.as_str(), look);
         }
         hits
     }
@@ -414,7 +494,6 @@ impl LookSource {
             total_mb,
             now_ms: now,
             temp_roots: self.temp_roots.clone(),
-            never_touch_set: self.never_touch_set,
             boards: boards.clone(),
             headless_pids: jobs.iter().flat_map(|j| j.keys().copied()).collect(),
             hot: mem_hot || cpu_hot,
@@ -435,6 +514,7 @@ impl LookSource {
             boards,
             off: self.conf.off.clone(),
             never_touch_set: self.never_touch_set,
+            never_lists: self.conf.never_touch.clone(),
             marks,
             launchd_pids,
             heat: self.heat,

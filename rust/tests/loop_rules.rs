@@ -445,3 +445,280 @@ fn a_runaway_agent_command_is_ended_only_after_memory_stayed_critical_and_only_w
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&unsaved);
 }
+
+// ── The bulk rules, and a user never-touch list with patterns ───────────────────────────────────────────────────────
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use swarmjanitor::act::Os;
+use swarmjanitor::clean::Cleaner;
+use swarmjanitor::json::{self, Json};
+use swarmjanitor::sys::{Priority, Sent};
+
+type Calls = Rc<RefCell<Vec<String>>>;
+
+/// A system with a process list that records each signal and priority change it is asked for.
+struct Fake {
+    list: Rc<RefCell<Vec<Process>>>,
+    calls: Calls,
+}
+
+impl Os for Fake {
+    fn processes(&mut self) -> Option<Vec<Process>> {
+        Some(self.list.borrow().clone())
+    }
+    fn signal(&mut self, pid: i32, sig: i32) -> Sent {
+        self.calls.borrow_mut().push(format!("signal {pid} {sig}"));
+        Sent::Sent
+    }
+    fn priority(&mut self, pid: i32, how: Priority) -> Sent {
+        self.calls
+            .borrow_mut()
+            .push(format!("priority {pid} {how:?}"));
+        Sent::Sent
+    }
+    fn alive(&mut self, pid: i32) -> bool {
+        self.list.borrow().iter().any(|p| p.pid == pid)
+    }
+    fn sleep(&mut self, _ms: u64) {}
+    fn usage(&mut self, _pid: i32) -> Option<(u64, u64)> {
+        Some((0, 0))
+    }
+}
+
+fn no_listeners(_: &[Process]) -> HashSet<i32> {
+    HashSet::new()
+}
+
+fn no_cwd(_: i32) -> Option<String> {
+    None
+}
+
+/// One turn of the loop's process question with the act of the loop: the `act` lines it writes.
+fn turn(src: &LookSource, cleaner: &mut Cleaner, all: &[Process]) -> Vec<Json> {
+    let mut lines = Vec::new();
+    src.judge_processes_with(
+        &[],
+        all.to_vec(),
+        &mut |_| OwnerAnswer::Unknown,
+        &mut |p, v| {
+            let why = match v {
+                Verdict::Remove(w) | Verdict::Pause(w) | Verdict::Keep(w) => w,
+            };
+            if let Some(line) = cleaner.act_process(p, v, rule_of_why(why), NOW) {
+                lines.push(json::parse(&line).unwrap().get("act").unwrap().clone());
+            }
+        },
+    );
+    lines
+}
+
+fn field(line: &Json, key: &str) -> String {
+    line.get(key)
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn act_state(dir: &std::path::Path, all: &[Process]) -> (Cleaner, Calls) {
+    std::fs::write(dir.join("settings.json"), "{\"engine\":\"rust\"}\n").unwrap();
+    let calls = Calls::default();
+    let os = Fake {
+        list: Rc::new(RefCell::new(all.to_vec())),
+        calls: calls.clone(),
+    };
+    (Cleaner::new(dir, NOW).with_os(Box::new(os)), calls)
+}
+
+const BULK_RULES_JSON: &str = r#"{
+  "lower-bulk-work":{"marks":{"bulk":"^planted-bulk-","neverTouch":"^planted-bulk-keep"}},
+  "pause-bulk-work":{"marks":{"bulk":"^planted-bulk-","neverTouch":"^planted-bulk-keep","pauseForeground":true}},
+  "resume-bulk-work":{"marks":{"bulk":"^planted-bulk-","neverTouch":"^planted-bulk-keep"}}
+}"#;
+
+fn bulk_source(dir: &std::path::Path) -> LookSource {
+    std::fs::write(dir.join("rules.json"), BULK_RULES_JSON).unwrap();
+    let readers = Readers {
+        listening: no_listeners,
+        cwd: no_cwd,
+        ..Readers::default()
+    };
+    source_in(dir, "/Users/test")
+        .with_settings(dir, Vec::new())
+        .with_readers(readers)
+}
+
+#[test]
+fn a_planted_bulk_run_is_lowered_and_paused_while_hot_and_the_run_with_a_never_touch_process_is_left(
+) {
+    let dir = dir_for("bulk-hot");
+    let run = orphan(800, "planted-bulk-run");
+    let keep = orphan(801, "planted-bulk-keep");
+    let all = [run.clone(), keep.clone()];
+    let (mut cleaner, calls) = act_state(&dir, &all);
+    let mut src = bulk_source(&dir);
+    assert!(
+        turn(&src, &mut cleaner, &all).is_empty(),
+        "heat unread: nothing is asked"
+    );
+    src.set_heat(false, true);
+    let lines = turn(&src, &mut cleaner, &all);
+    let acts: Vec<(String, String, String)> = lines
+        .iter()
+        .map(|l| (field(l, "act"), field(l, "rule"), field(l, "target")))
+        .collect();
+    assert_eq!(
+        acts,
+        vec![
+            (
+                "lower".into(),
+                "lower-bulk-work".into(),
+                "800 (planted-bulk-run)".into()
+            ),
+            (
+                "pause".into(),
+                "pause-bulk-work".into(),
+                "800 (planted-bulk-run)".into()
+            ),
+        ]
+    );
+    assert!(lines
+        .iter()
+        .all(|l| l.get("done").and_then(Json::as_bool) == Some(true)));
+    assert_eq!(
+        *calls.borrow(),
+        vec![
+            "priority 800 Lowest".to_string(),
+            "signal 800 17".to_string()
+        ]
+    );
+    // The same turn again lowers nothing twice.
+    calls.borrow_mut().clear();
+    let again = turn(&src, &mut cleaner, &all);
+    assert!(again.iter().all(|l| field(l, "act") != "lower"));
+    assert!(!calls.borrow().iter().any(|c| c.starts_with("priority")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_planted_paused_bulk_run_is_resumed_when_the_mac_is_cool_and_the_one_with_a_never_touch_process_stays(
+) {
+    let dir = dir_for("bulk-cool");
+    let stopped = |pid, cmd| Process {
+        stopped: true,
+        ..orphan(pid, cmd)
+    };
+    let all = [
+        stopped(810, "planted-bulk-run"),
+        stopped(811, "planted-bulk-keep"),
+    ];
+    let (mut cleaner, calls) = act_state(&dir, &all);
+    let mut src = bulk_source(&dir);
+    src.set_heat(false, true);
+    let hot: Vec<String> = turn(&src, &mut cleaner, &all)
+        .iter()
+        .map(|l| field(l, "act"))
+        .collect();
+    assert!(!hot.contains(&"resume".to_string()), "hot: no resume");
+    calls.borrow_mut().clear();
+    src.set_heat(false, false);
+    let lines = turn(&src, &mut cleaner, &all);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(field(&lines[0], "act"), "resume");
+    assert_eq!(field(&lines[0], "rule"), "resume-bulk-work");
+    assert_eq!(field(&lines[0], "target"), "810 (planted-bulk-run)");
+    assert_eq!(*calls.borrow(), vec!["signal 810 19".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bulk_rule_with_no_bulk_list_asks_nothing() {
+    let dir = dir_for("bulk-none");
+    let all = [orphan(820, "planted-bulk-run")];
+    let (mut cleaner, calls) = act_state(&dir, &all);
+    let mut src = source_in(&dir, "/Users/test").with_never_touch_set(false);
+    src.set_heat(false, true);
+    assert!(turn(&src, &mut cleaner, &all).is_empty());
+    assert!(calls.borrow().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn two_groups_files(
+    _: &[Process],
+) -> std::collections::HashMap<i32, Vec<swarmjanitor::shapes::OpenFile>> {
+    let used = swarmjanitor::shapes::OpenFile {
+        kind: "IPv4".into(),
+        dev: "0x1".into(),
+        name: "127.0.0.1:1->127.0.0.1:2".into(),
+    };
+    [
+        (11, vec![used.clone()]),
+        (12, Vec::new()),
+        (21, vec![used]),
+        (22, Vec::new()),
+    ]
+    .into()
+}
+
+#[test]
+fn a_never_touch_pattern_keeps_the_process_it_matches_and_the_rule_ends_the_one_it_does_not() {
+    let dir = dir_for("never-pattern");
+    let (plain, kept) = (
+        "node /opt/tools/files-server",
+        "node /opt/keepme/files-server",
+    );
+    let list = [
+        sized(5, 1, 10, "/opt/tools/codex"),
+        sized(11, 5, 10, plain),
+        sized(12, 5, 10, plain),
+        sized(21, 5, 10, kept),
+        sized(22, 5, 10, kept),
+    ];
+    let readers = Readers {
+        open_files: two_groups_files,
+        ..Readers::default()
+    };
+    let rules = |text: &str| {
+        std::fs::write(dir.join("rules.json"), text).unwrap();
+        let mut src = source_in(&dir, "/Users/test")
+            .with_settings(&dir, Vec::new())
+            .with_readers(readers);
+        src.set_heat(true, false);
+        src
+    };
+    // No list: both idle copies are ended.
+    let both = run_once(&rules("{}"), &list);
+    assert_eq!(
+        both,
+        vec![
+            (12, "idle-tool-servers".to_string()),
+            (22, "idle-tool-servers".to_string())
+        ]
+    );
+    // A pattern: the copy it matches stays, and the one it does not match is still asked.
+    let some = run_once(
+        &rules(r#"{"idle-tool-servers":{"marks":{"neverTouch":"keepme"}}}"#),
+        &list,
+    );
+    assert_eq!(some, vec![(12, "idle-tool-servers".to_string())]);
+    // A list as a JSON array of patterns reads the same way.
+    let array = run_once(
+        &rules(r#"{"idle-tool-servers":{"marks":{"neverTouch":"[\"^node /opt/keepme/\"]"}}}"#),
+        &list,
+    );
+    assert_eq!(array, vec![(12, "idle-tool-servers".to_string())]);
+    // A pattern this matcher cannot read keeps every process.
+    let odd = run_once(
+        &rules(r#"{"idle-tool-servers":{"marks":{"neverTouch":"keep{2}"}}}"#),
+        &list,
+    );
+    assert!(odd.is_empty());
+    // The list of another rule does not keep this rule's processes.
+    let other = run_once(
+        &rules(r#"{"dead-test-runs":{"marks":{"neverTouch":"keepme"}}}"#),
+        &list,
+    );
+    assert_eq!(other, both);
+    let _ = std::fs::remove_dir_all(&dir);
+}
