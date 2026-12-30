@@ -11,7 +11,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isAlive } from "./proc.mjs";
 import { writeJson } from "./state-file.mjs";
@@ -97,7 +97,7 @@ function takeLease(dir) {
 		if (e.code !== "EEXIST") throw e;
 	}
 	// A stale lease is taken over by one taker: the claim file is named by the inode of the stale file and made with an
-	// exclusive create, so of many takers one wins. The winner moves the file to a name of its own by one atomic rename
+	// exclusive create, so of many takers one wins. The winner moves the file to a name of its own by a link and an unlink
 	// (a file that turns out live is put back); the exclusive create above then decides who holds the lease.
 	const mine = join(dir, `${LEASE_FILE}.stale.${process.pid}.${randomBytes(6).toString("hex")}`);
 	let claim;
@@ -111,7 +111,8 @@ function takeLease(dir) {
 			if (e.code === "EEXIST" && Date.now() - statSync(claim).mtimeMs > LEASE_STALE_MS) unlinkSync(claim);
 			return false;
 		}
-		renameSync(leaseFile(dir), mine);
+		linkSync(leaseFile(dir), mine);
+		unlinkSync(leaseFile(dir));
 		if (isStale(statSync(mine), Number.parseInt(readFileSync(mine, "utf8"), 10))) unlinkSync(mine);
 		else {
 			linkSync(mine, leaseFile(dir));
