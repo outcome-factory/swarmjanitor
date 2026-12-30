@@ -12,7 +12,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -60,6 +60,7 @@ test("engine-memory-92k: the engine walks 92,000 candidates three times under it
 	const scratch = join(process.env.CLAUDE_CODE_TMPDIR, `claude-${process.getuid()}`, "-w-demo-repo");
 	for (let i = 0; i < SCRATCH; i++) mkdirSync(join(scratch, `0f1e2d3c-4b5a-4968-8778-${String(i).padStart(12, "0")}`), { recursive: true });
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	let oldest = 0;
 	const watch = setInterval(() => {
 		try {

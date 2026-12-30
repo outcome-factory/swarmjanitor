@@ -2,7 +2,7 @@
  * src/rules/idle-tool-servers.mjs — a tool server copy that never connected. An agent session starts its own copy of
  * each tool server, so a program in many copies that never connected holds memory and does nothing. A copy is idle
  * when it is over 10 minutes old and nothing in its tree ever connected, while another copy of the same command line
- * did: a program with no connected copy may do all its work through its session, so none of its copies counts.
+ * did, and nothing in it listens on a port: a program with no connected copy may do all its work through its session, so none of its copies counts.
  * The rule goes only while the Mac is hot on CPU or memory. While memory is hot it also reaches the copies under an
  * open Claude session (`inSessions`), which the protected list guards otherwise: the session starts a copy again
  * when it needs one, so they go as rebuildable things, largest first, until memory is cool.
@@ -33,7 +33,9 @@ export default {
 		// An unreadable state is no proof.
 		if (!files) return [];
 		const lists = listsOf(marks);
-		const used = (s) => s.tree.some((p) => connected({ proc: p, chain: [...s.tree, ...s.chain] }, files));
+		// A copy is in use when it is connected, or when something in its tree listens on a port: a client may come at any time.
+		const listens = (p) => (files.get(p.pid)?.files ?? []).some((f) => /^IPv[46]$/.test(f.type) && !f.name.includes("->"));
+		const used = (s) => s.tree.some((p) => listens(p) || connected({ proc: p, chain: [...s.tree, ...s.chain] }, files));
 		// The session itself is not looked at: it is often on the never-touch list, and it is never signalled.
 		const kept = (s) => neverEndAny([...s.tree, ...s.chain.slice(0, -1)], lists) !== null;
 		return dups

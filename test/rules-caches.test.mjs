@@ -408,3 +408,12 @@ test("dev-caches: an npm cache stays while npm runs, even when idle, and goes wh
 	const quiet = await sweep(devCaches, devCtx, quietLook({ procs: [{ started: 0, command: "/usr/bin/vim notes.txt" }] }));
 	assert.equal(quiet.get(npmCache).act, "remove");
 });
+
+test("dev-caches: a cache written 3 minutes ago stays, since its tool makes it again at once", async () => {
+	fill();
+	const soon = new Date(Date.now() - 3 * 60_000);
+	utimesSync(join(gh, "sub", "f"), soon, soon);
+	const v = await sweep(devCaches, devCtx, quietLook());
+	assert.equal(v.get(gh).keep, "a file in it changed within the last hour, or that could not be checked");
+	assert.ok(existsSync(join(gh, "sub", "f")));
+});

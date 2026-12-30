@@ -86,6 +86,24 @@ const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : realMb(i
 const isWaste = (item) => (isFolder(item) ? item.verdict?.waste : item.waste) !== false;
 const actOf = (item) => (isFolder(item) ? (item.verdict?.act ?? "remove") : item.act);
 const bySize = (a, b) => sizeOf(b) - sizeOf(a);
+/** The generic folder kinds a fault line may name; any other folder is just "folder", so no name of the owner's leaks. */
+const FOLDER_KINDS = new Set(["node_modules", ".build", "cachedir", "swift"]);
+
+/**
+ * What the rule saw when it let an item go, as a few generic fields for a fault line: the kind (a tool server, a program,
+ * or a folder kind from a short list), and the reading it judged by: a program's age in seconds, a folder's idle flag.
+ * Never a path, a command or a name.
+ */
+function inputsOf(item, at) {
+	if (isFolder(item)) {
+		const name = item.deep?.kind ?? String(item.name ?? "");
+		return { kind: FOLDER_KINDS.has(name) ? name : "folder", idle: item.verdict?.idle === true || item.found?.idle === true };
+	}
+	const age = Number.isFinite(item.started) && item.started > 0 ? Math.max(0, Math.round((at - item.started) / 1000)) : null;
+	return { kind: Number.isFinite(item.copyPid) ? "tool-server" : "program", ...(age === null ? {} : { ageSec: age }) };
+}
+
+const readInputs = (v) => (v && typeof v === "object" && !Array.isArray(v) && typeof v.kind === "string" ? v : null);
 
 function readList(file) {
 	const list = readJson(file);
@@ -146,10 +164,10 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		return false;
 	};
 	/** key -> { at, folder, bytes } of what was ended or removed in the last `respawnMs`. */
-	const ended = new Map((files ? readList(files.ended) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])).map((e) => [e[0], { at: e[1], folder: e[2] === 1, bytes: Number(e[3]) || 0, rule: typeof e[4] === "string" ? e[4] : null }]));
-	/** Keeps the open checks across a restart, as `[key, at, folder (1 or 0), bytes, rule]`: a restart must not drop a removal whose ten minutes are still open. */
+	const ended = new Map((files ? readList(files.ended) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])).map((e) => [e[0], { at: e[1], folder: e[2] === 1, bytes: Number(e[3]) || 0, rule: typeof e[4] === "string" ? e[4] : null, inputs: readInputs(e[5]) }]));
+	/** Keeps the open checks across a restart, as `[key, at, folder (1 or 0), bytes, rule, inputs]`: a restart must not drop a removal whose ten minutes are still open. */
 	const saveEnded = () => {
-		if (files) writeList(files.ended, [...ended].map(([k, e]) => [k, e.at, e.folder ? 1 : 0, e.bytes, e.rule]));
+		if (files) writeList(files.ended, [...ended].map(([k, e]) => [k, e.at, e.folder ? 1 : 0, e.bytes, e.rule, e.inputs]));
 	};
 
 	const save = () => {
@@ -224,7 +242,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			endedDay.set(keyOf(item), now());
 			save();
 		}
-		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item), rule: item.rule ?? null });
+		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item), rule: item.rule ?? null, inputs: inputsOf(item, now()) });
 		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered || r.resumed);
 	};
 	const oneKept = async (item) => {
@@ -262,7 +280,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 				if (back) {
 					const fault = e.folder || startedByOwner(again, list);
 					cameBack(key);
-					onChecked({ rule: e.rule, stop, back: true, fault });
+					onChecked({ rule: e.rule, stop, back: true, fault, inputs: e.inputs, backSec: Math.max(0, Math.round((t - e.at) / 1000)) });
 				} else if (t - e.at > marks.respawnMs) {
 					ended.delete(key);
 					onChecked({ rule: e.rule, stop, back: false, fault: false });

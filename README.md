@@ -279,16 +279,16 @@ The process rules that ship, each ending what it matches (marks in brackets):
 
 | Rule | Ends | Keeps |
 |---|---|---|
-| `orphan-headless-browser` | a browser started headless or by a test with a temporary profile, whose parent is gone (`graceMinutes` 5) | one whose test or tool still runs |
-| `gone-session-leftover` | a process tree an agent session started through its shell or from its scratch folder, once the session is gone (`graceMinutes` 2) | a tree under a live session |
+| `orphan-headless-browser` | a browser started headless or by a test with a temporary profile, whose parent is gone (`graceMinutes` 10) | one whose test or tool still runs |
+| `gone-session-leftover` | a process tree an agent session started through its shell or from its scratch folder, once the session is gone (`graceMinutes` 10) | a tree under a live session |
 | `unconnected-tool-server` | a tool server a package runner (npx, uvx and kin) started, whose client is gone (`graceMinutes` 2) | one whose client runs |
 | `idle-dev-server` | a dev server (a serve command listening on a TCP port) whose CPU time showed no request for `idleMinutes` (60) | one that served a request, or holds a live connection |
 | `quiet-headless-job` | a headless agent job (by its session file) with no transcript output for `quietMinutes` (30) and no live board run | a job a live board run owns; every job when no board is set |
 | `gone-job-app` | a process whose program (or script) sits in a board run's worktree, once that run is over (`graceMinutes` 2) | one whose run is live, a folder no run names, and every one when no board is set |
-| `orphan-test-run` | a test process (a test file, `--test`, a test runner's worker) whose runner is gone (`graceMinutes` 2) | one whose runner runs |
+| `orphan-test-run` | a test process (a test file, `--test`, a test runner's worker) whose runner is gone (`graceMinutes` 10) | one whose runner runs |
 | `idle-simulator` | a booted device simulator no process outside its own tree named for `idleMinutes` (30) | one a session used |
 | `dead-test-runs` | a `node --test` run left by a Claude Code session that has ended, with its session's marks on every process above it | one whose session still runs |
-| `idle-tool-servers` | a tool server copy an agent session started, over `idleMinutes` (10) old, that never connected while another copy with the same command line did | the copy that connected |
+| `idle-tool-servers` | a tool server copy an agent session started, over `idleMinutes` (30) old, that never connected while another copy with the same command line did | the copy that connected |
 | `runaway-agent-command` | one command an agent's shell started that holds over `sharePercent` (40) of the Mac's memory while memory has been critical for `criticalSeconds` (20), and holds no unsaved work | every other command, and one with unsaved work |
 
 The protected list below wins over every rule. A process no rule matches is never ended: the fast line names the five
@@ -352,7 +352,7 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 ### Which engine cleans: the `engine` setting
 
 Every release ships both engines, the Node engine and the Rust engine (`rust/`), and one setting picks the one that
-cleans: `"engine": "node"` (the default) or `"engine": "rust"` in `~/.swarmjanitor/settings.json`, or the command
+cleans: `"engine": "rust"` (the default) or `"engine": "node"` in `~/.swarmjanitor/settings.json`, or the command
 `swarmjanitor engine rust` and `swarmjanitor engine node`; `swarmjanitor engine` alone prints the setting. If the Rust
 engine removes something it should not, or stops, set it back to `node`: no build and no download.
 
@@ -361,9 +361,8 @@ engine removes something it should not, or stops, set it back to `node`: no buil
   engine starts no act, so the two never clean at the same time, also during the switch.
 - The switch writes one key of `settings.json` and keeps every other key, the logs, the day in progress and the alert
   hour. A `settings.json` that is not a JSON object is never overwritten.
-- The Rust acts (`rust/src/act.rs`) are the five acts above with the same checks. The Rust engine's loop does not call
-  them yet; until it does, the Rust engine only reads and logs, and `swarmjanitor engine rust` is refused with a reason
-  so that cleaning never stops.
+- The Rust acts (`rust/src/act.rs`) are the five acts above with the same checks, and the Rust loop calls them. A
+  `settings.json` with no `engine` key names the Rust engine; a value other than `rust` names the Node engine.
 - A Mac with no Rust and no Node can run the release binary `swarmjanitor-rs`: it links only system libraries, and the
   `mac` job of CI runs it with neither on the path.
 
@@ -448,7 +447,7 @@ CI runs both on macOS, Swift first.
 
 The engine log is cut at 5 MB and holds about seven hours, so a window cannot read it each time. `src/totals.mjs` keeps a small history beside it: `totals/<day>.json.gz` in `~/.swarmjanitor`, one file for each UTC day. For each hour and each combination of app, company, type, source, agent, session and rule it keeps what the acts did: `count` (acts that took), `bytes` (space won), `mb` (memory won) and `kept` (acts that did not take, the item was kept). It keeps the five largest single items of each hour by space and by memory too. Acts are added as they happen. At the first start the hours the log still holds are filled from it. A year stays a few MB (the test sets 20 MB as the limit), and a read of 30 days (`readTotals`) takes a few tens of milliseconds. Files older than 400 days go.
 
-At the end of each hour the kept totals of that hour are added up again from the log and compared. One line `{ "at", "check": "history-hour", "case": "<hour in UTC>", "ok" }` goes to `results.jsonl` (the writer in `src/results.mjs`). The first run writes a line for each full hour the log holds, including hours with no act; the hour the log starts in is partial and gets no line. `history.jsonl` is separate: it holds only how many items each rule looked at.
+At the end of each hour the kept totals of that hour are added up again from `acts.jsonl` and compared. That file keeps each act without its target or reason for 60 days and is never rotated with the engine log; the first run seeds it from the log. One line `{ "at", "check": "history-hour", "case": "<hour in UTC>", "ok" }` goes to `results.jsonl` (the writer in `src/results.mjs`). Each run writes a line for each full hour of the last 48 that has none, including hours with no act; the hour the file starts in is partial and gets no line. An hour that differs from the act file is rewritten from it and gets a new line with `ok` true; the newest line of an hour counts. The live totals are saved at every stop and on the tick after a minute. `history.jsonl` is separate: it holds only how many items each rule looked at.
 
 ### How much it helped
 

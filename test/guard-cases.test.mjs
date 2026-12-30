@@ -125,6 +125,7 @@ function actsOf(calls, running) {
 const settingsOf = (c) => {
 	const dir = scratch();
 	writeFileSync(join(dir, "services.json"), JSON.stringify(c.settings ?? {}));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	return { dir, settings: serviceSettings(dir, {}) };
 };
 const judgeDeny = (c) => async (item) => ((c.deny ?? []).includes(item.label) ? { keep: "a rule keeps it" } : { remove: true });

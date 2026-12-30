@@ -212,7 +212,7 @@ fn an_idle_tool_server_needs_heat_open_files_and_a_readable_never_touch_list() {
     );
     assert!(
         pids(&FindCtx {
-            never_touch_set: true,
+            never: swarmjanitor::bulk::NeverList::unreadable(),
             ..ctx.clone()
         })
         .is_empty(),

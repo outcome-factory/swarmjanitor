@@ -147,3 +147,43 @@ test("a pass files at most the cap of 50 fresh classes, and an E-code that is no
 	assert.equal(r.classes, real.length);
 	assert.ok(f.created.every((i) => !/EZQ/.test(i.title)));
 });
+
+test("one dropped connection or 5xx from PostHog or Linear is retried, so the pass does not fail with PassFailed", async () => {
+	const f = fakes({ rows: [["error-tickets:EACCES", ago(120)]] });
+	const inner = f.fetchImpl;
+	let flaky = 0;
+	f.fetchImpl = async (url, init) => {
+		if (url !== LINEAR_URL && flaky++ === 0) throw new TypeError("fetch failed");
+		if (url === LINEAR_URL && JSON.parse(init.body).query.includes("issues(") && flaky++ === 2) return { ok: false, status: 502, json: async () => ({}) };
+		return inner(url, init);
+	};
+	const r = await run(f, { sleep: async () => {} });
+	assert.equal(r.failed, 0);
+	assert.equal(f.created.length, 1);
+});
+
+test("a Linear mutation is never retried after a 5xx: it may have made the ticket", async () => {
+	const f = fakes({ rows: [["error-tickets:EACCES", ago(120)]] });
+	const inner = f.fetchImpl;
+	let creates = 0;
+	f.fetchImpl = async (url, init) => {
+		if (url === LINEAR_URL && JSON.parse(init.body).query.includes("issueCreate")) {
+			creates++;
+			return { ok: false, status: 502, json: async () => ({}) };
+		}
+		return inner(url, init);
+	};
+	const r = await run(f, { sleep: async () => {} });
+	assert.equal(creates, 1);
+	assert.equal(r.failed, 1);
+});
+
+test("a call that keeps failing still fails the pass after 3 tries", async () => {
+	let n = 0;
+	const fetchImpl = async () => {
+		n++;
+		throw new TypeError("fetch failed");
+	};
+	await assert.rejects(pass({ posthogKey: "k", linearKey: "l", parent: "P-1", fetchImpl, sleep: async () => {} }), /fetch failed/);
+	assert.equal(n, 3);
+});

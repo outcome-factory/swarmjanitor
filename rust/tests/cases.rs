@@ -306,7 +306,7 @@ fn check_process_case(c: &Json) -> usize {
         now_ms: l.now_ms,
         idle_minutes: 10.0,
         open_files: open_files(c),
-        never_touch_set: false,
+        never: Default::default(),
         mem_hot: heat(c, "memHot"),
         marks: l.marks.clone(),
         launchd_pids: l.launchd_pids.clone(),
