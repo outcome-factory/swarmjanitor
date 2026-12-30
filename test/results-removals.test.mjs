@@ -47,7 +47,7 @@ test("a folder that is there again and newer than its removal is a fault named b
 	relief.observe();
 	check.hour();
 	const got = lines(dir);
-	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder" });
+	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder", inputs: { kind: "folder", idle: false }, backSec: 0 });
 	assert.equal(got[1].n, 1);
 	assert.ok(!readFileSync(resultsFile(dir), "utf8").includes(path));
 });
@@ -79,7 +79,7 @@ test("a program that runs again under a live owner is a fault; one started by la
 	const got = lines(dir);
 	const faults = got.filter((l) => l.fault);
 	assert.equal(faults.length, 1);
-	assert.deepEqual({ ...faults[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "idle-servers", item: "program" });
+	assert.deepEqual({ ...faults[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "idle-servers", item: "program", inputs: { kind: "program" }, backSec: 120 });
 	// Both came back and were both checked.
 	assert.deepEqual({ n: got.at(-1).n, stops: got.at(-1).stops }, { n: 2, stops: 2 });
 });
@@ -121,7 +121,27 @@ test("a restart in the middle of the ten minutes still counts the removal and fi
 	second.relief.observe({ processes: [] });
 	second.check.hour();
 	const got = lines(dir);
-	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder" });
+	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder", inputs: { kind: "folder", idle: false }, backSec: 780 });
 	assert.deepEqual({ ...got[1], at: undefined }, { at: undefined, check: "removals", engine: "node", n: 3, stops: 1 });
 	assert.ok(!readFileSync(resultsFile(dir), "utf8").includes(path));
+});
+
+test("a fault line names the decision inputs and the seconds until the item came back, and no path or command", async () => {
+	const { dir, check, relief, add } = rig();
+	const started = Date.now() - 3_600_000;
+	await relief.run([{ ...prog(9, "/opt/server --token x", "idle-tool-servers"), started, copyPid: 9 }, { ...folder(join(dir, "back-b"), "rebuildable-folders"), name: "node_modules", verdict: { bytes: 5e6, waste: false, act: "remove", idle: true } }], { pressed: () => true });
+	add(-60_000); // the removal is a minute before the folder is made again
+	mkdirSync(join(dir, "back-b"));
+	const t = add(150_000);
+	relief.observe({ processes: [{ pid: 50, ppid: 1, command: "/Applications/Editor", started: 0 }, { pid: 51, ppid: 50, command: "/opt/server --token x", started: t }] });
+	check.hour();
+	const faults = lines(dir).filter((l) => l.fault);
+	const prog1 = faults.find((l) => l.item === "program");
+	const fold = faults.find((l) => l.item === "folder");
+	assert.deepEqual(prog1.inputs, { kind: "tool-server", ageSec: 3600 });
+	assert.equal(prog1.backSec, 90);
+	assert.deepEqual(fold.inputs, { kind: "node_modules", idle: true });
+	assert.equal(fold.backSec, 90);
+	const text = readFileSync(resultsFile(dir), "utf8");
+	assert.ok(!text.includes("back-b") && !text.includes("--token"));
 });

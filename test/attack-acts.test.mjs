@@ -174,10 +174,10 @@ test("attack: a broken settings file, or one of the other engine, lets no Node a
 		else assert.equal(ran, 1, text);
 		void out;
 	}
-	// A settings file that is a folder, and none at all, mean node: the Rust engine acts under neither.
+	// A settings file that is a folder, and none at all, mean the default, rust: the Node engine acts under neither.
 	const d = scratch();
 	mkdirSync(join(d, "settings.json"));
-	assert.equal(readEngine(d), "node");
+	assert.equal(readEngine(d), "rust");
 });
 
 test("attack: two engines started at once never act together", async () => {

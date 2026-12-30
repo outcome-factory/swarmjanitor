@@ -15,7 +15,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { readSetting } from "./settings.mjs";
+import { engineNamed, readSetting } from "./settings.mjs";
 import { writeAtomic } from "./state-file.mjs";
 
 const FORMAT = 4;
@@ -311,7 +311,7 @@ export function openCache(dir) {
 		list: (name) => listFile(join(dir, `${name}.list`)),
 		save() {
 			// The engine setting names who writes this file: while it names Rust, the Rust loop does and this engine does not.
-			if (readSetting(dir, "engine") === "rust") return;
+			if (engineNamed(readSetting(dir, "engine")) === "rust") return;
 			data.seen = newest(data.seen);
 			// Offsets of files that are gone are not kept.
 			for (const k of ["short", "mentions"]) data[k] = Object.fromEntries(Object.entries(data[k]).filter(([f]) => existsSync(f)));

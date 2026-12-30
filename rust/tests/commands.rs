@@ -240,11 +240,12 @@ fn the_engine_command_shows_and_sets_the_setting_and_keeps_the_other_settings() 
     let c = ctx(&d, 0);
     assert_eq!(
         go(&["engine"], &c),
-        (0, "node\n".to_string(), String::new())
+        (0, "rust\n".to_string(), String::new())
     );
     fs::write(d.join("settings.json"), r#"{"autoUpdate":true}"#).unwrap();
+    assert_eq!(go(&["engine", "node"], &c).1, "node\n");
+    assert_eq!(go(&["engine"], &c).1, "node\n");
     assert_eq!(go(&["engine", "rust"], &c).1, "rust\n");
-    assert_eq!(go(&["engine"], &c).1, "rust\n");
     let text = fs::read_to_string(d.join("settings.json")).unwrap();
     assert!(
         text.contains("\"autoUpdate\":true") && text.contains("\"engine\":\"rust\""),

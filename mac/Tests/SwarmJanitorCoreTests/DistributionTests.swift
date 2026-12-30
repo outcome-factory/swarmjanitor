@@ -105,4 +105,11 @@ private let lines: [ClearedLine] = [
         #expect(Distribution.read({ _ in nil }, period: .all) == nil)
         #expect(Distribution.read({ _ in Data("{}".utf8) }, period: .all) == nil)
     }
+
+    @Test func oneItemAndAZeroSizeReadPlainly() {
+        #expect(Distribution.itemCount(1) == "1 item")
+        #expect(Distribution.itemCount(0) == "0 items" && Distribution.itemCount(2) == "2 items")
+        #expect(Distribution.fileSize(0) == "0 KB")
+        #expect(Distribution.fileSize(4_200_000_000).contains("GB"))
+    }
 }

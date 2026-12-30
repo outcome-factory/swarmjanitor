@@ -97,6 +97,14 @@ public struct DrillPath: Equatable, Sendable {
 }
 
 public enum Distribution {
+    /// "1 item", "3 items": the noun agrees with the number.
+    public static func itemCount(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
+
+    /// A file size in the system's own style, but a zero reads "0 KB", never the word "Zero KB".
+    public static func fileSize(_ bytes: Int64) -> String {
+        bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
     /// The key of a line that holds no value for a split. It is a part like any other, never dropped.
     public static let unknown = "unknown"
 

@@ -319,6 +319,32 @@ test("update-auto: a release tag on a commit that is not on origin/main leaves t
 	assert.ok(!calls.some((c) => c.includes("checkout")));
 }, );
 
+test("update-log-class: a refused release and a rollback each write one engine log line with a class that starts with update:", () => {
+	const classes = (dir) => readFileSync(join(dir, "engine.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l).class);
+	const dir = newHome();
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	update({ dir, root, auto: true, git: fakeGit({ head: "c1", release: "c2", unmerged: true }), launchctl: () => {}, uid: 501, dry });
+	assert.deepEqual(classes(dir), ["update:Refused"]);
+	// A rollback: c2 loads in the dry start but no engine runs at three runs in a row.
+	const dir2 = newHome();
+	const root2 = newHome();
+	mkdirSync(join(root2, ".git"));
+	write(join(dir2, "settings.json"), { autoUpdate: true });
+	const state = { head: "c1", release: "c1" };
+	const git = fakeGit(state);
+	const run = () => update({ dir: dir2, root: root2, auto: true, git, launchctl: () => {}, uid: 501, dry });
+	runningOn(dir2, "c1");
+	run();
+	state.release = "c2";
+	rmSync(join(dir2, "engine.pid"));
+	run();
+	run();
+	run();
+	assert.deepEqual(classes(dir2), ["update:Rollback"]);
+});
+
 test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
 	const dir = newHome();
 	const root = newHome();
@@ -717,7 +743,10 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 	assert.match(text, /<string>io\.github\.swarmjanitor\.rust<\/string>/);
 	assert.match(text, /<string>\/opt\/made-up\/rust\/target\/release\/swarmjanitor-rs<\/string>\s*<string>--dir<\/string>\s*<string>\/Users\/me\/\.swarmjanitor<\/string>/);
 	assert.match(text, /<string>--roots-from-cache<\/string>\s*<string>yes<\/string>/, "the preview walks the roots Node keeps, so its verdicts meet Node's");
+	assert.match(text, /<string>--own-cache<\/string>\s*<string>yes<\/string>/, "the walk owns the cache, so it removes what the judge lets go while the setting names rust");
 	assert.match(text, /\/Users\/me\/\.swarmjanitor\/rust\.log/);
+	const withFacts = rustJobPlist({ binary: "/opt/made-up/swarmjanitor-rs", dir: "/Users/me/.swarmjanitor", facts: "/opt/made-up/src/facts.json" });
+	assert.match(withFacts, /<string>--facts<\/string>\s*<string>\/opt\/made-up\/src\/facts\.json<\/string>/, "the process look reads the protected list, so it can end finished programs");
 	assert.match(text, /<key>KeepAlive<\/key>/);
 	assert.doesNotMatch(text, /engine\.log|engine\.pid|swarmjanitor\.engine/);
 	// The lock is a file of its own in the binary itself.

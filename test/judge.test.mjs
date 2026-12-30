@@ -122,6 +122,8 @@ test("owners: a vanished record is not an archived one, and several at once keep
 	const sessionsDir = join(root, "records", "account");
 	mkdirSync(sessionsDir, { recursive: true });
 	for (const n of ["a", "b", "c"]) writeFileSync(join(sessionsDir, `${n}.json`), JSON.stringify({ cliSessionId: n, cwd: `/w/${n}`, isArchived: false }));
+	mkdirSync(join(root, "cache"), { recursive: true });
+	writeFileSync(join(root, "cache", "settings.json"), JSON.stringify({ engine: "node" }));
 	const cache = openCache(join(root, "cache"));
 	const load = (c = cache) => desktopOwner({ sessionsDir: join(root, "records"), registryPath: null, historyDir: root, cache: c });
 	load();

@@ -33,6 +33,7 @@ pub enum Verdict {
 #[derive(Debug)]
 pub struct Fseventsd {
     cfg: Cfg,
+    state: Option<std::path::PathBuf>,
     saved: bool,
     last_restart_at: Option<i64>,
     mb: Option<f64>,
@@ -42,9 +43,32 @@ impl Fseventsd {
     pub fn new(cfg: Cfg, last_restart_at: Option<i64>) -> Self {
         Fseventsd {
             cfg,
+            state: None,
             saved: false,
             last_restart_at,
             mb: None,
+        }
+    }
+
+    /// Keeps the last restart in `path` (`fseventsd.json`, as Node does): reads it now and writes it when a restart goes.
+    pub fn with_state(mut self, path: std::path::PathBuf) -> Self {
+        let at = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| crate::json::parse(&t))
+            .and_then(|j| j.get("lastRestartAt").and_then(crate::json::Json::as_int));
+        if at.is_some() {
+            self.last_restart_at = at;
+        }
+        self.state = Some(path);
+        self
+    }
+
+    fn write_state(&self, at: i64) {
+        if let Some(path) = &self.state {
+            let _ = crate::replace::replace(path, |w| {
+                use std::io::Write;
+                writeln!(w, "{{\"lastRestartAt\":{at}}}")
+            });
         }
     }
 
@@ -84,14 +108,15 @@ impl Fseventsd {
             acts.push("save-log".to_string());
         }
         if due {
-            acts.push(
-                match (verdict, app) {
-                    (Verdict::Remove, true) => "restart-app",
-                    (Verdict::Remove, false) => "restart-legacy",
-                    _ => "kept",
-                }
-                .to_string(),
-            );
+            let act = match (verdict, app) {
+                (Verdict::Remove, true) => "restart-app",
+                (Verdict::Remove, false) => "restart-legacy",
+                _ => "kept",
+            };
+            if act != "kept" {
+                self.write_state(now);
+            }
+            acts.push(act.to_string());
         }
         acts
     }

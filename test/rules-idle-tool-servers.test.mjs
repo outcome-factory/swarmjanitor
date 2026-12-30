@@ -172,3 +172,28 @@ test("idle-tool-servers: in a memory spell, copies under a running Claude sessio
 	assert.deepEqual(ended, [206, 306], "largest first, and none once memory is back under the cool mark");
 	assert.deepEqual(left.left, ["node /srv/bridge.mjs"]);
 });
+
+test("idle-tool-servers: a copy that listens on a port is in use and stays, while a quiet copy beside it goes", async () => {
+	const base = openFilesOf(idleWorld(), [201, 305]);
+	// 202 only listens (no connection yet); 206 and its child are quiet.
+	const openFiles = async (pids) => {
+		const files = await base(pids);
+		files.set(202, { ...files.get(202), files: [...files.get(202).files, { fd: "5", type: "IPv4", dev: "0x77", name: "*:8080", printed: "*:8080" }] });
+		return files;
+	};
+	const r = await run({ openFiles });
+	assert.deepEqual(r.goes, [206, 306], "the listening copy stays");
+});
+
+test("idle-tool-servers: a copy under 30 minutes old that never connected stays, since its session starts another soon after", async () => {
+	const NEWER = "Wed Nov 25 21:10:00 2026";
+	const procs = table([
+		[100, 1, OLD, "/opt/codex --output-format stream-json"],
+		[201, 100, OLD, "node /srv/bridge.mjs"],
+		[202, 100, NEWER, "node /srv/bridge.mjs"],
+	]);
+	const r = await run({ procs, openFiles: openFilesOf(procs, [201]) });
+	assert.deepEqual(r.goes, [], "a copy 20 minutes old is not ended");
+	const old = table([[100, 1, OLD, "/opt/codex --output-format stream-json"], [201, 100, OLD, "node /srv/bridge.mjs"], [202, 100, OLD, "node /srv/bridge.mjs"]]);
+	assert.deepEqual((await run({ procs: old, openFiles: openFilesOf(old, [201]) })).goes, [202]);
+});

@@ -54,7 +54,11 @@ fn the_binary_runs_alone_and_switches_the_engine_with_no_rust_and_no_node() {
     }
     let (ok, out) = bare_run(&bin, &home, &["--version"]);
     assert!(ok && out.starts_with("swarmjanitor "), "{out}");
-    assert_eq!(bare_run(&bin, &home, &["engine"]), (true, "node\n".into()));
+    assert_eq!(bare_run(&bin, &home, &["engine"]), (true, "rust\n".into()));
+    assert_eq!(
+        bare_run(&bin, &home, &["engine", "node"]),
+        (true, "node\n".into())
+    );
     assert_eq!(
         bare_run(&bin, &home, &["engine", "rust"]),
         (true, "rust\n".into())
@@ -68,6 +72,5 @@ fn the_binary_runs_alone_and_switches_the_engine_with_no_rust_and_no_node() {
         &["--dir", dir.to_str().unwrap(), "--turns", "2"],
     );
     assert!(ok && out.contains("\"event\":\"stop\""), "{out}");
-    assert_eq!(bare_run(&bin, &home, &["engine", "node"]).1, "node\n");
     fs::remove_dir_all(&root).unwrap();
 }

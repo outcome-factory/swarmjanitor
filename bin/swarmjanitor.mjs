@@ -58,7 +58,7 @@ if (no) {
 	const { noteSessionEnd } = await import("../src/daemon.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	const at = args.indexOf("--pid");
-	const pid = at >= 0 ? Number(args[at + 1]) : process.ppid;
+	const pid = at >= 0 ? Number(args[at + 1]) : NaN;
 	if (!Number.isInteger(pid) || pid <= 0) {
 		process.stderr.write("swarmjanitor: session-end needs --pid <a process id>\n");
 		process.exitCode = 64;

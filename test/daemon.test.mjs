@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync as makeTempDir, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,6 +18,13 @@ import { historyFile, readHistory } from "../src/history.mjs";
 import { OVER_CODE, backstopRoots, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 import { get } from "./_lib/openapi.mjs";
+
+// The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
+const mkdtempSync = (prefix) => {
+	const dir = makeTempDir(prefix);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	return dir;
+};
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 
@@ -86,6 +93,14 @@ test("cli-session-end: the command leaves the notice for the given process", () 
 	assert.equal(r.status, 0, r.stderr);
 	assert.ok(existsSync(join(home, ".swarmjanitor", "ended", "777")));
 	assert.equal(spawnSync(process.execPath, [BIN, "session-end", "--pid", "x"], { env: { ...process.env, HOME: home } }).status, 64);
+});
+
+test("cli-session-end-no-pid: without --pid the command refuses and records nothing", () => {
+	const home = mkdtempSync(join(tmpdir(), "home-"));
+	const r = spawnSync(process.execPath, [BIN, "session-end"], { encoding: "utf8", env: { ...process.env, HOME: home } });
+	assert.equal(r.status, 64);
+	assert.match(r.stderr, /session-end needs --pid/);
+	assert.equal(existsSync(join(home, ".swarmjanitor", "ended")), false);
 });
 
 const waitFor = async (ok, ms = 20_000) => {
@@ -395,7 +410,7 @@ function boardScene() {
 	d.exec("CREATE TABLE runs (id TEXT, state TEXT)");
 	d.exec("INSERT INTO runs VALUES ('run-over', 'done'), ('run-live', 'running')");
 	d.close();
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ boards: [{ db, worktrees }] }));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node", boards: [{ db, worktrees }] }));
 	const app = (run) => join(worktrees, "demo-repo", run, ".proof", "Proof.app", "Contents", "MacOS", "Proof");
 	const old = Date.now() - 60 * 60_000;
 	const procs = [
@@ -738,7 +753,7 @@ test("daemon-stop-saves: a walk saves the cache as it goes, and a stop saves it 
 test("pass-removes-many: a pass that finds 250 folders to remove ends within its time, and the clearing after it removes the rest, one at a time, each judged again first", async () => {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	const dir = mkdtempSync(join(tmpdir(), "pass-many-"));
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "pass-many-root-")));
+	const root = realpathSync(makeTempDir(join(tmpdir(), "pass-many-root-")));
 	const COUNT = 250;
 	for (let i = 0; i < COUNT; i++) mkdirSync(join(root, `f${i}`));
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
@@ -903,6 +918,7 @@ process.stdin.on("end", () => process.exit(0));
 		join(rulesDir, "demo-caches.mjs"),
 		`import { readdirSync } from "node:fs";
 import { join } from "node:path";
+
 export default {
 	name: "demo-caches",
 	about: "a demo cache that is made again when needed, unused while space is low",
