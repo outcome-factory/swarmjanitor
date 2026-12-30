@@ -71,6 +71,7 @@ pub mod replace;
 pub mod repofolders;
 pub mod report;
 pub mod rulejudge;
+pub mod ruleread;
 pub mod rules;
 pub mod run;
 pub mod services;
