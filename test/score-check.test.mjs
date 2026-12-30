@@ -2,10 +2,10 @@
 // (the shapes of test/api-scorecard.test.mjs, taken from the engine's own act, self, spell and respawn lines) and a walk status.
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scratchDir } from "./_lib/scratch-dir.mjs";
 import { CASES, scoreCheck } from "../ops/score-check.mjs";
 import { FIELD } from "../src/score-check.mjs";
 import { readFileSync } from "node:fs";
@@ -18,7 +18,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const act = (h, a) => ({ at: iso(NOW - h * HOUR), act: { done: true, ...a } });
 
 function folder({ status = true, cpu = true } = {}) {
-	const dir = mkdtempSync(join(tmpdir(), "score-check-"));
+	const dir = scratchDir("score-check");
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
 		act(2, { act: "remove", rule: "worktrees", target: "/w/one", freedBytes: 3e9 }),
@@ -117,7 +117,7 @@ test("score hour: an empty number is ok:false in its line, never hidden", () => 
 });
 
 test("score check: a planted log with a kept end, a respawned end and two ends of one program gives equal numbers", () => {
-	const dir = mkdtempSync(join(tmpdir(), "score-plant-"));
+	const dir = scratchDir("score-plant");
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
 		// stayed gone
@@ -148,7 +148,7 @@ test("score check: a planted log with a kept end, a respawned end and two ends o
 });
 
 test("score check: a Rust act that is later in time but earlier in the file counts as the last end, and each line carries a reason", () => {
-	const dir = mkdtempSync(join(tmpdir(), "score-order-"));
+	const dir = scratchDir("score-order");
 	const end = (h, rule, freedMb) => ({ at: iso(NOW - h * HOUR), act: { done: true, act: "end", subject: "process", rule, target: `7 (server-e)`, freedMb } });
 	// The Node log holds the later end; the Rust log holds the earlier one, so a list of Node lines then Rust lines puts the earlier end last.
 	writeFileSync(join(dir, "engine.log"), `${[{ at: iso(NOW - 40 * 24 * HOUR), start: true }, end(1, "idle-tool-servers", 200)].map((l) => JSON.stringify(l)).join("\n")}\n`);
@@ -171,4 +171,12 @@ test("score check: a reason names which side is empty or the two values that dif
 	assert.equal(reasonOf(2, null, false), "script empty");
 	assert.equal(reasonOf(null, null, false), "both empty");
 	assert.equal(reasonOf(2, 3, false), "differ app=2 script=3");
+});
+
+test("score check: a null line, a bare number and an array in the log are skipped like a broken line", () => {
+	const dir = folder();
+	const want = scoreCheck({ dir, now: NOW }).script;
+	appendFileSync(join(dir, "engine.log"), 'null\n7\n[1]\n{"at":\n');
+	appendFileSync(join(dir, "rust.log"), "null\n");
+	assert.deepEqual(scoreCheck({ dir, now: NOW }).script, want);
 });

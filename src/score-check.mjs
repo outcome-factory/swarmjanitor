@@ -3,12 +3,13 @@
 // number to results.jsonl: `{"at","check":"score","case":"<number>","ok":<true or false>,"reason":"<why>"}`. A number that is empty (null) in the
 // app or in this script is false. The rules of each number are in docs/api/scorecard.md. This file shares no code with
 // src/after.mjs on purpose: two ways of reading one log must agree.
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApi } from "./api.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { label } from "./names.mjs";
+import { readJson } from "./state-file.mjs";
 import { appendResult, readResults } from "./results.mjs";
 
 const MIN = 60_000;
@@ -18,19 +19,6 @@ export const CASES = ["right", "wrong", "missed", "left-alone", "disk-freed", "m
 // The scorecard's own name for each case.
 export const FIELD = { right: "right", wrong: "wrong", missed: "missed", "left-alone": "unclassifiedGb", "disk-freed": "diskFreedBytes", "memory-used": "ownMemoryMb", "processor-used": "ownCpuPct", "memory-cleared": "memoryFreedMb", "programs-stopped": "processesStopped", "processor-recovered": "cpuFreed", "hot-times": "hotTimes" };
 
-const jsonLines = (file) => {
-	try {
-		return readFileSync(file, "utf8").split("\n").flatMap((l) => {
-			try {
-				return l ? [JSON.parse(l)] : [];
-			} catch {
-				return [];
-			}
-		});
-	} catch {
-		return [];
-	}
-};
 const sum = (xs) => xs.reduce((n, x) => n + (Number.isFinite(x) ? x : 0), 0);
 const round = (x, k) => Math.round(x * 10 ** k) / 10 ** k;
 
@@ -121,11 +109,8 @@ export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}
 	const app = api.answer("/v1/scorecard", new URLSearchParams()).body.windows.find((w) => w.window === window).numbers;
 	// The Node log, and the act lines of the Rust log: the Rust engine writes its acts there.
 	// Oldest first by time: the Rust acts follow the Node lines in the list, and "the last end of a program" is the last in time, not in the list.
-	const log = [...["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f))), ...["rust.log.1", "rust.log"].flatMap((f) => jsonLines(join(dir, f))).filter((l) => l.act)].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
-	let status = null;
-	try {
-		status = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
-	} catch {}
+	const log = [...jsonlLog(join(dir, "engine.log")).read(), ...jsonlLog(join(dir, "rust.log")).read().filter((l) => l.act)].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
+	const status = readJson(join(dir, "status.json"));
 	const script = numbersFromLog(log, status, to - hours * HOUR, to);
 	const lines = CASES.map((c) => {
 		const a = app[FIELD[c]];

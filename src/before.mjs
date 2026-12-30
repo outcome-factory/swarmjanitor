@@ -8,9 +8,10 @@
 //                history.jsonl (and .1): one line per run (free space, the warnings it showed as a Mac alert), which
 //                rotates within days; events.jsonl: free space each time it crossed a mark.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HOUR_MS } from "./hourly.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 
 export const WINDOW_DAYS = 7;
 export const DAY_MS = 86_400_000;
@@ -22,27 +23,8 @@ export const startsLate = (first, from) => first > from + SLACK_MS;
 /** Seconds of the span [start, end] that lie inside the window [from, to], rounded. */
 export const clipSeconds = (start, end, from, to) => Math.round((Math.min(end, to) - Math.max(start, from)) / 1000);
 
-/** The JSON lines of a log and its one rotated copy, oldest first; a line that does not parse is skipped. */
-export function readLog(path) {
-	const out = [];
-	for (const p of [`${path}.1`, path]) {
-		let text;
-		try {
-			text = readFileSync(p, "utf8");
-		} catch {
-			continue;
-		}
-		for (const line of text.split("\n")) {
-			if (!line.trim()) continue;
-			try {
-				const v = JSON.parse(line);
-				// A cut-off write can leave `null` or a bare number: only an object is a log line.
-				if (v !== null && typeof v === "object" && !Array.isArray(v)) out.push(v);
-			} catch {}
-		}
-	}
-	return out;
-}
+/** The JSON lines of a log and its one rotated copy, oldest first; a line that is not a JSON object is skipped. */
+export const readLog = (path) => jsonlLog(path).read();
 
 /**
  * Reads the two tools' logs under a home folder: the copies `swarmjanitor retire` kept in ~/.swarmjanitor/old/<tool>/

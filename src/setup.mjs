@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MARKS } from "./engine.mjs";
@@ -35,6 +35,7 @@ import { setMetrics } from "./metrics.mjs";
 import { NODE_ENGINE } from "../ops/release.mjs";
 import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
 import { readSetting, writeSettings } from "./settings.mjs";
 import { writeJson, writeText } from "./state-file.mjs";
@@ -559,9 +560,7 @@ export async function notifyProblems(problems, notify) {
 
 /** One engine log line (engine.log beside the lock) for an update problem, class `update:<kind>`; a log that cannot be written stops nothing. */
 const logUpdateProblem = (dir) => (kind, error) => {
-	try {
-		appendFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: new Date().toISOString(), update: "problem", error, class: `update:${kind}` })}\n`);
-	} catch {}
+	jsonlLog(join(dir, "engine.log")).append({ at: new Date().toISOString(), update: "problem", error, class: `update:${kind}` });
 };
 
 /**
