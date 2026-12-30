@@ -83,6 +83,21 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 }
 
 /**
+ * The "planted-kept" check: each hourly canary run adds `{ at, check: "planted-kept", engine, planted, lost, update, hot }`
+ * (`lost` a number; `update` true when the engine was updated since the last check; `hot` true when the Mac was hot
+ * since the last check). A lost item adds `fault: true`. When the setting went back to `node` (the last line of this
+ * check was for `rust`), one more line `{ check: "planted-kept", engine: "rust", fault: true, back: "node" }` is written.
+ * Counts only, never a path. Returns the line written for the run.
+ */
+export function plantedKeptCheck({ dir, engine, planted, lost = 0, update = false, hot = false, now = Date.now }) {
+	const before = readResults(dir).filter((r) => r.check === "planted-kept" && r.back === undefined).at(-1);
+	if (engine === "node" && before?.engine === "rust") appendResult(dir, { check: "planted-kept", engine: "rust", fault: true, back: "node" }, { now });
+	const line = { check: "planted-kept", engine, planted, lost, update: Boolean(update), hot: Boolean(hot), ...(lost > 0 ? { fault: true } : {}) };
+	appendResult(dir, line, { now });
+	return line;
+}
+
+/**
  * The "update" check: after the Rust engine was built and restarted, `readFolders()` gives the folders the new binary
  * could not read (a permission question on a new ad-hoc signed binary shows as a refused read). Adds one line with the
  * commit and `asked`; a refused folder makes it `asked: true, fault: true`. Counts only, never a path. A reader that
