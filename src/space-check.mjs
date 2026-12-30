@@ -45,7 +45,8 @@ const complete = (row) => STATES.every((st) => (row.counts?.[st] ?? 0) === (row[
 export function spaceReadings(status, { measure = duBytes } = {}) {
 	const rows = Array.isArray(status?.rows) ? status.rows : [];
 	const whole = rows.filter(complete);
-	const paths = new Set(whole.flatMap((row) => STATES.flatMap((st) => row[st] ?? [])));
+	// A folder inside any listed folder, of a whole row or not, is counted in the outer one (the engine sizes it 0).
+	const paths = new Set(rows.flatMap((row) => STATES.flatMap((st) => row[st] ?? [])));
 	const isOuter = (p) => {
 		for (let i = p.lastIndexOf("/"); i > 0; i = p.lastIndexOf("/", i - 1)) if (paths.has(p.slice(0, i))) return false;
 		return true;

@@ -1,4 +1,4 @@
-//! The `engine` setting: which engine cleans, "node" or "rust" (default "node"). Port of `src/engine-switch.mjs`; the
+//! The `engine` setting: which engine cleans, "node" or "rust" (default "rust"). Port of `src/engine-switch.mjs`; the
 //! two follow one protocol. Both read `settings.json` again at the moment of each act, under one lease (`act.lease`,
 //! made with an exclusive create and holding the process id of its holder), and act only when the setting names them.
 //! The switch writes the setting under the same lease, so it waits for the act in progress, and once it returns the
@@ -41,21 +41,19 @@ impl Engine {
     }
 }
 
-/// The engine named in the text of `settings.json`: Rust only when it says so exactly; anything else is Node.
+/// The engine named in the text of `settings.json`: the default (Rust) when the key or the file is missing or unreadable;
+/// Node for the value "node" or any other value.
 pub fn engine_in(text: &str) -> Engine {
-    match parse(text)
-        .as_ref()
-        .and_then(|j| j.get("engine"))
-        .and_then(Json::as_str)
-    {
-        Some("rust") => Engine::Rust,
-        _ => Engine::Node,
+    match parse(text).as_ref().and_then(|j| j.get("engine")) {
+        None | Some(Json::Null) => Engine::Rust,
+        Some(j) if j.as_str() == Some("rust") => Engine::Rust,
+        Some(_) => Engine::Node,
     }
 }
 
-/// The engine named in `settings.json` of `dir`, read now; a missing or unreadable file is Node.
+/// The engine named in `settings.json` of `dir`, read now; a missing or unreadable file is the default, Rust.
 pub fn read_engine(dir: &Path) -> Engine {
-    std::fs::read_to_string(dir.join(SETTINGS_FILE)).map_or(Engine::Node, |t| engine_in(&t))
+    std::fs::read_to_string(dir.join(SETTINGS_FILE)).map_or(Engine::Rust, |t| engine_in(&t))
 }
 
 /// Why an act did not run.
@@ -215,13 +213,16 @@ mod tests {
     }
 
     #[test]
-    fn no_file_a_bad_value_or_bad_json_all_mean_node() {
+    fn no_file_or_bad_json_mean_the_default_and_a_bad_value_means_node() {
         let d = scratch("read");
-        assert_eq!(read_engine(&d), Engine::Node);
+        assert_eq!(read_engine(&d), Engine::Rust);
         for (text, want) in [
             (r#"{"engine":"Rust"}"#, Engine::Node),
-            ("{", Engine::Node),
+            ("{", Engine::Rust),
+            ("{}", Engine::Rust),
             (r#"{"engine":3}"#, Engine::Node),
+            (r#"{"engine":null}"#, Engine::Rust),
+            (r#"{"engine":"node"}"#, Engine::Node),
             (r#"{"engine":"rust"}"#, Engine::Rust),
         ] {
             std::fs::write(d.join(SETTINGS_FILE), text).unwrap();

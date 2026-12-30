@@ -49,14 +49,17 @@ function walkNumbers(status) {
 	let missed = 0;
 	let bytes = 0;
 	let sized = 0;
+	let found = 0;
 	for (const row of rows) {
 		missed += row.counts?.clearable ?? 0;
 		for (const st of LEFT) {
 			bytes += num(row.bytes?.[st]) ?? 0;
 			sized += num(row.sized?.[st]) ?? 0;
+			found += num(row.counts?.[st]) ?? 0;
 		}
 	}
-	return { missed, unclassifiedGb: sized ? Math.round((bytes / 1e9) * 100) / 100 : null };
+	// A sum over only the sized folders is a floor, not the number: one unsized left-alone folder makes it not measured.
+	return { missed, unclassifiedGb: sized && sized >= found ? Math.round((bytes / 1e9) * 100) / 100 : null };
 }
 
 /** The periods of `counts`, newest window each: the last hour, the last 24 hours and the last 7 days. */
@@ -137,7 +140,7 @@ export function createApi({ dir, state, run = null, now = Date.now, kindOf = () 
 	let logKey = null;
 	let logLines = [];
 	const engineLog = () => {
-		const key = `${stamp(join(dir, "engine.log"))}|${stamp(join(dir, "engine.log.1"))}`;
+		const key = ["engine.log", "engine.log.1", "rust.log", "rust.log.1"].map((f) => stamp(join(dir, f))).join("|");
 		if (key !== logKey) {
 			logKey = key;
 			logLines = readEngineLog(dir);

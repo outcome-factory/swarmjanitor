@@ -98,3 +98,15 @@ test("scorecard: CPU freed sums the ended processes' CPU once the engine records
 	assert.equal(six.cpuFreed, 14.5);
 	assert.equal(six.cpuFreed, afterNumbers(readEngineLog(withCpu), { from: NOW - 6 * HOUR, to: NOW }).freedCpuPct);
 });
+
+test("scorecard: the acts of the Rust engine, kept in its own log, count in the memory cleared", () => {
+	const dir = planted();
+	const rust = [
+		{ at: iso(NOW - HOUR), act: { act: "end", rule: "idle-tool-servers", subject: "process", target: "14 server-d", done: true, freedMb: 120 } },
+		{ at: iso(NOW - HOUR), engine: "rust", event: "look", asked: 3 },
+	];
+	writeFileSync(join(dir, "rust.log"), `${rust.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const six = read(dir).body.windows[0].numbers;
+	assert.equal(six.memoryFreedMb, 620);
+	assert.equal(six.processesStopped, 2);
+});

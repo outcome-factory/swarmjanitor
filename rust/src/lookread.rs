@@ -107,6 +107,8 @@ pub struct Owners {
     boards: Rc<BoardOwner>,
     /// The owner commands the user named; none starts nothing.
     commands: Vec<Vec<String>>,
+    /// The reader that last said a folder's session is over: the folder's path, the reader and the session it named.
+    named: Option<(String, String, String)>,
 }
 
 /// What stays between two looks: the readers' own caches.
@@ -179,7 +181,16 @@ impl Owners {
             headless,
             boards,
             commands: conf.commands.clone(),
+            named: None,
         })
+    }
+
+    /// The agent and session the last answer for `path` named, when a reader said its session is over.
+    pub fn named_for(&self, path: &str) -> Option<(String, String)> {
+        self.named
+            .as_ref()
+            .filter(|(p, _, _)| p == path)
+            .map(|(_, agent, session)| (agent.clone(), session.clone()))
     }
 
     /// `askOwners` of `src/judge.mjs`: one `no` is enough, else one `yes` is over, else no reader claims it.
@@ -196,15 +207,23 @@ impl Owners {
         let path = item.path.as_str();
         let item = item.clone();
         let mut over = false;
+        self.named = None;
         let answers = [
-            self.desktop.ask(&item),
-            self.headless.ask(&item),
-            self.boards.ask(&item),
+            ("desktop", self.desktop.ask(&item)),
+            ("headless", self.headless.ask(&item)),
+            ("board", self.boards.ask(&item)),
         ];
-        for a in answers {
+        for (reader, a) in answers {
             match a {
                 Answer::No(why) => return OwnerAnswer::Mine { who: why },
-                Answer::Yes(_) => over = true,
+                Answer::Yes(_) => {
+                    over = true;
+                    // The first reader that says the session is over names the agent and its session (`verdict.agent`).
+                    if self.named.is_none() {
+                        let session = item.id.clone().unwrap_or_default();
+                        self.named = Some((path.to_string(), reader.to_string(), session));
+                    }
+                }
                 Answer::NotMine => {}
             }
         }
@@ -712,6 +731,66 @@ pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
     crate::copyrules::judge_scratch(path, &owner, &taken.look)
 }
 
+/// The verdict of the `temp-entries` and `private-tmp-folders` rules for the entry at `path`: the owner readers say
+/// whether its session is over, one walk of the entry says what it holds, and the temp checks answer in the Node order.
+/// An entry that holds a git checkout is kept (git is not asked for a temp entry here).
+pub fn judge_temp_asked(taken: &mut Taken, path: &str, rule: &str) -> (Verdict, u8) {
+    use crate::temprules::{judge_temp_entry, walk_entry, TempAge, TempEntry, TempWalk};
+    let p = std::path::Path::new(path);
+    let (Some(root), Some(name)) = (
+        p.parent().map(|r| r.to_string_lossy().into_owned()),
+        p.file_name().map(|n| n.to_string_lossy().into_owned()),
+    ) else {
+        return (Verdict::keep("it could not be read"), 0);
+    };
+    let mut forms = vec![root.clone()];
+    if let Some(rest) = root.strip_prefix("/private") {
+        if rest.starts_with("/var") || rest.starts_with("/tmp") {
+            forms.push(rest.to_string());
+        }
+    }
+    let entry = TempEntry {
+        path: path.to_string(),
+        name,
+        listed: false,
+        root_forms: forms,
+    };
+    let age = match taken.owners.as_mut().map(|o| o.ask(path)) {
+        None | Some(OwnerAnswer::Unknown) => TempAge::Keep("session records unreadable".into()),
+        Some(OwnerAnswer::Mine { who }) => TempAge::Keep(format!("its owner is alive: {who}")),
+        Some(OwnerAnswer::Over { .. }) => TempAge::Over,
+        Some(OwnerAnswer::NotMine) => TempAge::Idle,
+    };
+    // A session that is over lets an entry go at once, but not while something in it changed in the last 10 minutes.
+    let cutoff = match age {
+        TempAge::Over => taken.look.now_ms - 600_000,
+        _ => crate::temprules::cutoff_ms(&age, &taken.look),
+    };
+    let mut walk = walk_entry(path, cutoff, taken.look.user_id, &[]);
+    // The file flags are read last, only for an entry that may go.
+    if matches!(walk, TempWalk::Free { .. }) && !flagged_in(path).is_empty() {
+        walk = walk_entry(path, cutoff, taken.look.user_id, &[path.to_string()]);
+    }
+    let live_child = fs::read_dir(path).is_ok_and(|rd| {
+        rd.flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let digits: String = n.chars().take_while(char::is_ascii_digit).collect();
+            let rest = &n[digits.len()..];
+            rest.len() > 1
+                && rest.starts_with('-')
+                && digits
+                    .parse::<i32>()
+                    .is_ok_and(|pid| !crate::sys::process_gone(pid))
+        })
+    });
+    let git = match walk {
+        TempWalk::Free { has_git: true, .. } => GitAnswer::Unknown,
+        _ => GitAnswer::NotARepo,
+    };
+    let v = judge_temp_entry(rule, &entry, &age, &walk, live_child, git, &taken.look);
+    (crate::rulejudge::gate_folder(rule, v), 0)
+}
+
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.
 pub struct Judging {
     paths: SessionPaths,
@@ -819,6 +898,10 @@ impl crate::run::Judge for Judging {
         self.plain = copies.into_iter().collect();
     }
 
+    fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
+        self.taken.as_ref()?.owners.as_ref()?.named_for(path)
+    }
+
     fn look_print(&mut self) -> Option<String> {
         // The print needs only whether the owners and the process list can be read: the processes themselves are read
         // when a folder is first asked, so a walk that asks none reads none.
@@ -863,6 +946,11 @@ impl crate::run::Judge for Judging {
         if rule == Some("session-scratch") {
             if let Some(t) = self.taken.as_mut() {
                 return judge_scratch_asked(t, path);
+            }
+        }
+        if let Some(r @ ("temp-entries" | "private-tmp-folders")) = rule {
+            if let Some(t) = self.taken.as_mut() {
+                return judge_temp_asked(t, path, r);
             }
         }
         if rule == Some("plain-copies") {
