@@ -39,8 +39,9 @@ pub struct Readers {
     pub tcp: fn(&[Process]) -> TcpStates,
     /// The session marks of each process given that has any.
     pub marks: fn(&[Process]) -> HashMap<i32, crate::owners::SessionMarks>,
-    /// The pids of the processes launchd runs as jobs, among those given.
-    pub launchd: fn(&[Process]) -> std::collections::HashSet<i32>,
+    /// The pids of the jobs launchd itself lists as running (`launchctl list`); `None` when it cannot be asked or
+    /// lists none, and then every process is kept.
+    pub launchd: fn(&[Process]) -> Option<std::collections::HashSet<i32>>,
     /// The open sockets and pipes of each process given; a process the kernel refuses is not in the answer.
     pub open_files: fn(&[Process]) -> HashMap<i32, Vec<crate::shapes::OpenFile>>,
     /// The Mac's memory in MB; `None` when it cannot be read.
@@ -57,12 +58,31 @@ fn checkout_git(path: &str) -> crate::types::GitAnswer {
     crate::gitcli::GitCli::new(path).checkout_answer()
 }
 
+/// Asks launchd for its running jobs. The label in a process's environment cannot tell a job from a leftover it
+/// started (children inherit it), so the list is read, by the starter that stops a late command. No answer or an
+/// empty one is `None`.
+fn running_jobs(_: &[Process]) -> Option<std::collections::HashSet<i32>> {
+    let text = crate::owners::command::run_command(
+        &["/bin/launchctl".to_string()],
+        "list",
+        "",
+        crate::owners::command::TIMEOUT,
+    )
+    .ok()?;
+    jobs_from_text(&text)
+}
+
+/// The jobs in `launchctl list` text; an empty list is no answer (a real Mac always runs some).
+pub fn jobs_from_text(text: &str) -> Option<std::collections::HashSet<i32>> {
+    Some(crate::launchd::parse_job_pids(text)).filter(|jobs| !jobs.is_empty())
+}
+
 impl Default for Readers {
     fn default() -> Self {
         Readers {
             tcp: crate::listeners::tcp_states,
             marks: crate::owners::session_marks,
-            launchd: |p| crate::owners::launchd_jobs(p).into_keys().collect(),
+            launchd: running_jobs,
             open_files: crate::openfiles::open_files,
             total_mb: || crate::sys::total_memory_bytes().map(|b| b as f64 / 1_048_576.0),
             cwd: |pid| read_proc_files(pid).cwd,
@@ -304,7 +324,7 @@ impl LookSource {
                 let jobs = jobs.get_or_insert_with(|| {
                     let mine: Vec<Process> =
                         all.iter().filter(|q| q.uid == self.uid).cloned().collect();
-                    Some((self.readers.launchd)(&mine))
+                    (self.readers.launchd)(&mine)
                 });
                 if let Some(why) = crate::launchd::job_keep(p, &all, jobs.as_ref()) {
                     v = Verdict::keep(why);
@@ -486,7 +506,7 @@ impl LookSource {
         let (mut marks, mut launchd_pids) = (None, None);
         if mem_hot && all.iter().any(|p| p.command.contains(" --test")) {
             marks = Some((self.readers.marks)(&mine));
-            launchd_pids = Some((self.readers.launchd)(&mine));
+            launchd_pids = (self.readers.launchd)(&mine);
         }
         let jobs = self
             .paths()
@@ -557,7 +577,7 @@ impl LookSource {
         }
         if look.launchd_pids.is_none() {
             let mine: Vec<Process> = all.iter().filter(|p| p.uid == self.uid).cloned().collect();
-            look.launchd_pids = Some((self.readers.launchd)(&mine));
+            look.launchd_pids = (self.readers.launchd)(&mine);
         }
         for p in found {
             let Some(cwd) = (self.readers.cwd)(p.pid) else {
