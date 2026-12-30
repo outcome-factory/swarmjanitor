@@ -54,6 +54,8 @@ const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 const PROC_PIDLISTFDS: c_int = 1;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 const PROX_FDTYPE_SOCKET: u32 = 2;
+const PROX_FDTYPE_PIPE: u32 = 6;
+const PROC_PIDFDPIPEINFO: c_int = 6;
 /// `struct proc_fdinfo`: a descriptor number and its type, 8 bytes.
 const PROC_FDINFO_SIZE: usize = 8;
 /// `struct socket_fdinfo` is 792 bytes (`proc_fileinfo` 24, `socket_info` 768).
@@ -190,13 +192,20 @@ pub fn pid_path(pid: i32) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Calls `each` with the raw `struct socket_fdinfo` of every socket this process holds open. A process of another
-/// owner, or one that has gone, gives none (the kernel refuses it), as `lsof` shows an ordinary user only their own.
-pub fn for_each_socket(pid: i32, each: &mut dyn FnMut(&[u8])) {
+/// What one open descriptor is, for `for_each_fd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FdKind {
+    Socket,
+    Pipe,
+}
+
+/// Calls `each` with the raw `socket_fdinfo` or `pipe_fdinfo` of every socket and pipe this process holds open. Gives
+/// false when the descriptor list could not be read (a process of another owner, or one that has gone).
+pub fn for_each_fd(pid: i32, each: &mut dyn FnMut(FdKind, &[u8])) -> bool {
     // SAFETY: a size query: a null buffer of size 0 asks how many bytes the list needs.
     let need = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if need <= 0 {
-        return;
+        return false;
     }
     // Room for descriptors opened between the two calls.
     let mut fds = vec![0u8; need as usize + 16 * PROC_FDINFO_SIZE];
@@ -211,21 +220,23 @@ pub fn for_each_socket(pid: i32, each: &mut dyn FnMut(&[u8])) {
         )
     };
     if got <= 0 {
-        return;
+        return false;
     }
     let mut info = [0u64; SOCKET_FDINFO_MAX / 8];
     for entry in fds[..got as usize].as_chunks::<PROC_FDINFO_SIZE>().0 {
         let fd = i32::from_ne_bytes([entry[0], entry[1], entry[2], entry[3]]);
         let kind = u32::from_ne_bytes([entry[4], entry[5], entry[6], entry[7]]);
-        if kind != PROX_FDTYPE_SOCKET {
-            continue;
-        }
-        // SAFETY: `info` is 1,024 bytes, more than `socket_fdinfo` (792 bytes), and the call writes no more than the size given.
+        let (what, flavor) = match kind {
+            PROX_FDTYPE_SOCKET => (FdKind::Socket, PROC_PIDFDSOCKETINFO),
+            PROX_FDTYPE_PIPE => (FdKind::Pipe, PROC_PIDFDPIPEINFO),
+            _ => continue,
+        };
+        // SAFETY: `info` is 1,024 bytes, more than `socket_fdinfo` (792 bytes) or `pipe_fdinfo`, and the call writes no more than the size given.
         let n = unsafe {
             proc_pidfdinfo(
                 pid,
                 fd,
-                PROC_PIDFDSOCKETINFO,
+                flavor,
                 info.as_mut_ptr().cast(),
                 SOCKET_FDINFO_MAX as c_int,
             )
@@ -234,9 +245,37 @@ pub fn for_each_socket(pid: i32, each: &mut dyn FnMut(&[u8])) {
             // SAFETY: `info` holds `n` initialised bytes and a `u64` array may be viewed as bytes.
             let bytes =
                 unsafe { std::slice::from_raw_parts(info.as_ptr().cast::<u8>(), n as usize) };
-            each(bytes);
+            each(what, bytes);
         }
     }
+    true
+}
+
+/// Calls `each` with the raw `struct socket_fdinfo` of every socket this process holds open. A process of another
+/// owner, or one that has gone, gives none (the kernel refuses it), as `lsof` shows an ordinary user only their own.
+pub fn for_each_socket(pid: i32, each: &mut dyn FnMut(&[u8])) {
+    for_each_fd(pid, &mut |kind, b| {
+        if kind == FdKind::Socket {
+            each(b)
+        }
+    });
+}
+
+/// The Mac's memory in bytes (`hw.memsize`), or `None`.
+pub fn total_memory_bytes() -> Option<u64> {
+    let mut v: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: the name is a NUL-ended literal; `v` and `len` are valid for 8 bytes; no new value is set.
+    let rc = unsafe {
+        sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&mut v as *mut u64).cast(),
+            &mut len,
+            std::ptr::null(),
+            0,
+        )
+    };
+    (rc == 0 && len == 8 && v > 0).then_some(v)
 }
 
 /// The raw `KERN_PROCARGS2` answer of one process: the argument count, the program path, the arguments, then the
