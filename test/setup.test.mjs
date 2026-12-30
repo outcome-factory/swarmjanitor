@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, rustSignCommand, setup, update } from "../src/setup.mjs";
 import { MARKS } from "../src/engine.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
@@ -690,6 +690,12 @@ test("rust-rebuilds-with-its-data: a change of only src/facts.json, or only src/
 test("rust-build-command: low priority, locked dependencies, release", () => {
 	const c = rustBuildCommand("/opt/made-up/cargo");
 	assert.deepEqual(c, { file: "/usr/bin/nice", args: ["-n", "19", "/opt/made-up/cargo", "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
+});
+
+test("rust-sign-command: the requirement names the program, not the build, so a permission answer holds for later builds", () => {
+	const { file, args } = rustSignCommand("/made-up/swarmjanitor-rs");
+	assert.equal(file, "/usr/bin/codesign");
+	assert.deepEqual(args, ["--force", "--sign", "-", "--identifier", "io.github.swarmjanitor.rust", '-r=designated => identifier "io.github.swarmjanitor.rust"', "/made-up/swarmjanitor-rs"]);
 });
 
 test("rust-built-only-when-rust-changed: setup and update build once, again only when the rust tree differs", async () => {

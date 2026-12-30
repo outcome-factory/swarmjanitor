@@ -236,12 +236,24 @@ export const rustBinary = (root) => join(root, "rust", "target", "release", "swa
 const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
 /** The build command: at the lowest priority (nice 19), from the locked dependencies only. */
 export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
+/**
+ * Signs the binary by a fixed name. The linker's own signature names the exact build, so macOS takes each new build for
+ * a new program and asks again for the Desktop folder; with this requirement an answer holds for later builds.
+ */
+export const rustSignCommand = (binary) => ({ file: "/usr/bin/codesign", args: ["--force", "--sign", "-", "--identifier", RUST_LABEL, `-r=designated => identifier "${RUST_LABEL}"`, binary] });
 /** The real build; throws "cargo not found" (code ENOCARGO) when no cargo is installed. */
 function defaultCargo({ cwd, home = homedir() }) {
 	const cargo = cargoPaths(home).find((p) => existsSync(p));
 	if (!cargo) throw Object.assign(new Error("cargo not found"), { code: "ENOCARGO" });
 	const { file, args } = rustBuildCommand(cargo);
 	execFileSync(file, args, { cwd, stdio: "ignore", timeout: 30 * 60_000, env: { ...process.env, PATH: `${dirname(cargo)}:/usr/bin:/bin` } });
+	// An unsigned build still runs: macOS only asks again, so this never fails the build.
+	const sign = rustSignCommand(join(cwd, "target", "release", "swarmjanitor-rs"));
+	try {
+		execFileSync(sign.file, sign.args, { stdio: "ignore", timeout: 60_000 });
+	} catch (e) {
+		console.error(`rust engine not signed by name: ${String(e.message).split("\n")[0]}`);
+	}
 }
 /** The walk roots Node keeps in the first line of cache.json (`roots.list`); none when the file or key is missing. */
 function cachedRoots(dir) {
