@@ -3,14 +3,14 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scratchDir } from "./_lib/scratch-dir.mjs";
 import { createSettings, settingsFile } from "../src/settings.mjs";
 
 test("settings: boards are read and read again; bad entries are refused; bad JSON keeps the last good", () => {
-	const dir = mkdtempSync(join(tmpdir(), "settings-"));
+	const dir = scratchDir("settings");
 	const lines = [];
 	const s = createSettings(dir, { log: (o) => lines.push(o) });
 	assert.deepEqual(s.current(), { boards: [] });
@@ -28,7 +28,7 @@ test("settings: boards are read and read again; bad entries are refused; bad JSO
 });
 
 test("settings-owner-commands: each owner command is a list of strings with an absolute program first; others are refused and named", () => {
-	const dir = mkdtempSync(join(tmpdir(), "settings-"));
+	const dir = scratchDir("settings");
 	const lines = [];
 	const s = createSettings(dir, { log: (o) => lines.push(o) });
 	const good = ["/opt/demo/bin/owner", "--quiet"];
@@ -41,12 +41,11 @@ test("settings-owner-commands: each owner command is a list of strings with an a
 });
 
 test("settings write: a setup write beside a setEngine flip loses neither key", async () => {
-	const { mkdtempSync, readFileSync, writeFileSync } = await import("node:fs");
-	const { tmpdir } = await import("node:os");
+	const { readFileSync, writeFileSync } = await import("node:fs");
 	const { join } = await import("node:path");
 	const { setEngine } = await import("../src/engine-switch.mjs");
 	const { readSetting, writeSettings } = await import("../src/settings.mjs");
-	const dir = mkdtempSync(join(tmpdir(), "settings-write-"));
+	const dir = scratchDir("settings-write");
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ boards: [] }));
 	await Promise.all([setEngine(dir, "rust"), writeSettings(dir, (o) => void (o.autoUpdate = true)), setEngine(dir, "node"), writeSettings(dir, (o) => void (o.errorTickets = { parent: "p" }))]);
 	const got = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
