@@ -90,7 +90,7 @@ import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
-import { createMetrics, errorClass } from "./metrics.mjs";
+import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
@@ -324,6 +324,19 @@ function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
 	}
 }
 
+/**
+ * The release the code at `root` holds (the newest version tag merged into its HEAD, without the `v`), or null when it
+ * is no checkout or holds none. A release is a tag alone: package.json keeps one version for all of them.
+ */
+export function releaseVersion(root = fileURLToPath(new URL("..", import.meta.url))) {
+	try {
+		const tags = execFileSync("git", ["--no-optional-locks", "-C", root, "tag", "--merged", "HEAD", "-l", "v*.*.*", "--sort=-v:refname"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+		return tags.split("\n")[0].trim().slice(1) || null;
+	} catch {
+		return null;
+	}
+}
+
 /** The engine's log: one JSON line each on standard output, and many lines in one write with `.many`. */
 const lineOf = (o) => `${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`;
 const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many: (list) => process.stdout.write(list.map(lineOf).join("")) });
@@ -340,7 +353,7 @@ async function ensureFindsJobAtHome({ home, dir }) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {

@@ -4,12 +4,13 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { releaseVersion } from "../src/daemon.mjs";
 import { createEngine } from "../src/engine.mjs";
 import { COMMON, EVENTS, KEY, clean, createMetrics, errorClass, metricsOn, setMetrics } from "../src/metrics.mjs";
 
@@ -135,6 +136,12 @@ test("allowlist: every event sent holds only listed fields, whatever the log lin
 			spotlight_add_fails: 0,
 			errors: 3,
 			rss_mb_peak: 71,
+			runs: 5,
+			hot_spells_ended: 1,
+			agents_run: 0,
+			fleet_size_max: 12,
+			new_install: true,
+			diag_schema: 1,
 		},
 	);
 	const ex = sent[1].properties;
@@ -242,7 +249,7 @@ test("docs: docs/rust.md holds rules, never a dated result", () => {
 	assert.deepEqual(bad, [], "results go on the ticket, not in docs/rust.md");
 });
 
-test("daily: usage_daily carries each listed number once a day, and nothing else", async () => {
+test("stop: the counts of an engine that stops after 10 minutes are sent, each listed field and no other", async () => {
 	const { m, advance, events } = rig();
 	m.see({ loop: "fast", reason: "x", processes: 120, ms: 4, command: PRIVATE });
 	m.see({ loop: "fast", reason: "x", processes: 80, ms: 4 });
@@ -250,28 +257,45 @@ test("daily: usage_daily carries each listed number once a day, and nothing else
 	m.see({ verdict: "hot", was: "cool", memory: "warn", cpuPct: 1 });
 	m.see({ verdict: "cool", was: "hot", memory: "normal", cpuPct: 1 });
 	m.see({ act: { done: true, maker: "x" } });
-	advance(24 * 60 * 60_000);
+	advance(10 * 60_000);
 	m.tick();
-	advance(60_000);
-	m.tick();
-	await m.sent();
-	const daily = events().filter((e) => e.event === "usage_daily");
-	assert.equal(daily.length, 1);
-	assertAllowed(daily[0]);
-	assert.deepEqual(Object.keys(daily[0].properties).sort(), [...Object.keys(EVENTS.usage_daily), ...Object.keys(COMMON)].sort(), "a number is missing or unlisted");
-	assert.deepEqual({ ...daily[0].properties }, { ...COMMON, version: "0.0.0", new_install: true, diag_schema: 1, days: 1, runs: 3, hot_spells_ended: 1, agents_run: 1, fleet_size_max: 120 });
-	assert.deepEqual(clean("usage_daily", { runs: 1, path: PRIVATE, new_install: "yes" }), { runs: 1 });
+	assert.deepEqual(events(), [], "sent before the hour");
+	await m.flush();
+	const [usage, ...rest] = events();
+	assert.deepEqual(rest, []);
+	assert.equal(usage.event, "usage_hourly");
+	assertAllowed(usage);
+	assert.deepEqual(Object.keys(usage.properties).sort(), [...Object.keys(EVENTS.usage_hourly), ...Object.keys(COMMON)].sort(), "a number is missing or unlisted");
+	const { new_install, diag_schema, minutes, runs, hot_spells_ended, agents_run, fleet_size_max } = usage.properties;
+	assert.deepEqual({ new_install, diag_schema, minutes, runs, hot_spells_ended, agents_run, fleet_size_max }, { new_install: true, diag_schema: 1, minutes: 10, runs: 3, hot_spells_ended: 1, agents_run: 1, fleet_size_max: 120 });
+	// The next send counts only what came after this one.
+	await m.flush();
+	const next = events().at(-1).properties;
+	assert.deepEqual([next.runs, next.hot_spells_ended, next.agents_run, next.fleet_size_max], [0, 0, 0, 0]);
 });
 
-test("daily: off sends no usage_daily", async () => {
-	let called = 0;
-	let t = 0;
-	const m = createMetrics({ dir: mkdtempSync(join(tmpdir(), "doff-")), version: "0.0.0", fetchImpl: async () => called++, now: () => t });
-	m.see({ loop: "fast", ms: 1, processes: 3 });
-	t += 48 * 60 * 60_000;
-	m.tick();
+test("new install: an id made more than a day ago is not new", async () => {
+	const { m, dir, advance, events } = rig();
 	await m.flush();
-	assert.equal(called, 0);
+	advance(statSync(join(dir, "metrics-id")).mtimeMs + 25 * 60 * 60_000);
+	await m.flush();
+	assert.equal(events().at(-1).properties.new_install, false);
+});
+
+test("version: a checkout gives the newest release its code holds, and a folder with none gives null", () => {
+	const root = mkdtempSync(join(tmpdir(), "release-"));
+	assert.equal(releaseVersion(root), null);
+	const git = (...a) => assert.equal(spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...a]).status, 0, a.join(" "));
+	git("init", "-q");
+	git("commit", "-q", "--allow-empty", "-m", "a");
+	assert.equal(releaseVersion(root), null);
+	git("tag", "v0.1.9");
+	git("tag", "v0.1.10");
+	git("commit", "-q", "--allow-empty", "-m", "b");
+	git("tag", "v0.1.11");
+	assert.equal(releaseVersion(root), "0.1.11");
+	git("checkout", "-q", "HEAD~1");
+	assert.equal(releaseVersion(root), "0.1.10");
 });
 
 test("fault: a fault event holds only its listed fields, a class and its place, and never a message, path or name", async () => {
@@ -299,8 +323,8 @@ test("fault: a fault event holds only its listed fields, a class and its place, 
 
 test("docs: the telemetry page lists the fault event and diag_schema", () => {
 	assert.ok(DOC.includes("#### `$exception`"), "the fault event is not listed");
-	const daily = DOC.slice(DOC.indexOf("#### `usage_daily`"), DOC.indexOf("#### `$exception`"));
-	assert.match(daily, /^\| `diag_schema` \| `1`/m);
-	assert.equal(EVENTS.usage_daily.diag_schema(1), true);
-	assert.equal(EVENTS.usage_daily.diag_schema(2), false);
+	const usage = DOC.slice(DOC.indexOf("#### `usage_hourly`"), DOC.indexOf("#### `$exception`"));
+	assert.match(usage, /^\| `diag_schema` \| `1`/m);
+	assert.equal(EVENTS.usage_hourly.diag_schema(1), true);
+	assert.equal(EVENTS.usage_hourly.diag_schema(2), false);
 });
