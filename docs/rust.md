@@ -1,6 +1,6 @@
 # Rust guide
 
-Read this before you edit `rust/`. It says what the Rust engine may use, what each part may cost, how to measure it, and why the design is as it is.
+Read the sections that fit your edit (AGENTS.md lists them). It says what the Rust engine may use, what each part may cost, how to measure it, and why the design is as it is.
 
 **No measurement results here.** A result goes on the ticket, as proof that its line is met, and the pull request text can quote it. The raw output stays in the log of the build. This page holds limits, rules and design choices only, and changes only when one of those changes. Results recorded before this rule: [this page on 2026-12-26](https://github.com/outcome-factory/swarmjanitor/blob/64ec73e/docs/rust.md).
 
@@ -215,13 +215,13 @@ The first line of the cache file is megabytes of the Node engine's own records o
 - The cache is read and rewritten a line at a time, and is never held whole.
 - A folder's print in the cache is `mtimeMs:ctimeMs:ino`, the order of `folderPrint` in `src/rules.mjs`. A print in another order matches nothing.
 
-### How the Rust preview is compared with Node
+### How the Rust engine is compared with Node
 
-The preview rewrites `rust-report.json` at most once in `REFRESH_MS` (10 s), and the Node engine reads no report whose `at` is older than two probe asks (2 minutes): a dead preview is no sample. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line; an hour in which no report was read gives `differs` and `rustActs` null, never 0. The preview's job passes `--facts <install>/src/facts.json` (without it the process look keeps every process and ends no finished program) and `--roots-from-cache yes`, so it walks the roots Node keeps in `cache.json` and its verdicts meet Node's; a report of a binary from before `own` and `programs` is still read from its footprint and CPU fields. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`. It plants a finished and a live item for every ported rule (process rules and folder rules alike), prints `planted-pass <rule>` for each rule that passes (the Mac job runs `cargo test` with `--nocapture` so the lines reach its log), and fails when a ported rule has no pair and is not named as not yet planted.
+The Rust engine rewrites `rust-report.json` at most once in `REFRESH_MS` (10 s), and the Node engine reads no report whose `at` is older than two probe asks (2 minutes): a dead preview is no sample. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line; an hour in which no report was read gives `differs` and `rustActs` null, never 0. The preview's job passes `--facts <install>/src/facts.json` (without it the process look keeps every process and ends no finished program) and `--roots-from-cache yes`, so it walks the roots Node keeps in `cache.json` and its verdicts meet Node's; a report of a binary from before `own` and `programs` is still read from its footprint and CPU fields. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`. It plants a finished and a live item for every ported rule (process rules and folder rules alike), prints `planted-pass <rule>` for each rule that passes (the Mac job runs `cargo test` with `--nocapture` so the lines reach its log), and fails when a ported rule has no pair and is not named as not yet planted.
 
-### How the Rust preview reaches each Mac
+### How the Rust engine reaches each Mac
 
-`swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it. The preview has its own launchd job, lock (`rust.lock`) and log.
+`swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it; the `engine` setting (Rust by default) picks which one cleans. The Rust engine has its own launchd job, lock (`rust.lock`) and log.
 
 ## Walk and look rules
 

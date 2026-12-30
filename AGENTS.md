@@ -4,7 +4,7 @@ Swarm Janitor is a Node engine (`src/`, `bin/`) with a Swift probe (`mac/`). A R
 
 ## Before you edit `rust/`
 
-Read [docs/rust.md](docs/rust.md) first. It holds the crates allowed, the threads rule, how to read processes, memory and folders, the unsafe rule, the build profile, and the memory and CPU budget for each part. A change that breaks a budget there is a regression.
+Read only the sections of [docs/rust.md](docs/rust.md) that fit your edit (find them with its headings): always "The bars" and "Choices" (crates, threads, unsafe, build profile); for a part's memory or CPU, its row in "Memory and CPU budget" and "How to measure"; for processes, folders or the walk, the matching "Design" and "Walk and look rules" sections; for a file the engine writes, "Files the Rust engine may write". A change that breaks a budget there is a regression.
 
 ## Commands
 
