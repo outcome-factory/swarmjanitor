@@ -507,7 +507,7 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
     }
     // The removal walks the folder itself and stops at another device: no `remove_dir_all` call.
     assert_eq!(act.matches("remove_dir_all").count(), 0);
-    assert_eq!(act.matches("sys::remove_tree(").count(), 1);
+    assert_eq!(act.matches("sys::remove_tree_each(").count(), 1);
     // Every act goes through the gate: no public act calls its inner function except inside `gated`.
     for inner in ["end_process(", "hold_process(", "remove_folder("] {
         let calls = act.matches(inner).count();
