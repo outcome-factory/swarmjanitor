@@ -8,7 +8,7 @@
 //! reads no file at all.
 
 use crate::judge::{judge_with, Look};
-use crate::types::{Item, OwnerAnswer, ProcRef, Process};
+use crate::types::{Item, OwnerAnswer, ProcRef, Process, Verdict};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -122,6 +122,23 @@ impl LookSource {
 
     /// Asks the judge about each candidate process. The candidates are part of `all`, which the look takes over.
     pub fn judge_processes(&self, candidates: &[Process], all: Vec<Process>) -> Judged {
+        self.judge_processes_with(
+            candidates,
+            all,
+            &mut |_| OwnerAnswer::Unknown,
+            &mut |_, _| {},
+        )
+    }
+
+    /// As `judge_processes`, with the owner of each candidate given by `owner` and each verdict handed to `act` (which
+    /// ends or holds the process, or leaves it).
+    pub fn judge_processes_with(
+        &self,
+        candidates: &[Process],
+        all: Vec<Process>,
+        owner: &mut dyn FnMut(&Process) -> OwnerAnswer,
+        act: &mut dyn FnMut(&Process, &Verdict),
+    ) -> Judged {
         // The marks of the candidates, read from the kernel (no `ps` starts).
         let marks = crate::owners::session_marks(candidates);
         let procs = refs_owned(all);
@@ -137,8 +154,11 @@ impl LookSource {
         let mut out = Judged::default();
         for p in candidates {
             out.asked += 1;
-            if judge_with(&Item::Process(p.clone(), OwnerAnswer::Unknown), &look).is_keep() {
+            let verdict = judge_with(&Item::Process(p.clone(), owner(p)), &look);
+            if verdict.is_keep() {
                 out.kept += 1;
+            } else {
+                act(p, &verdict);
             }
         }
         out

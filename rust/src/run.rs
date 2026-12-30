@@ -195,6 +195,11 @@ pub struct ProcessJob<'a> {
 pub struct LookJob<'a> {
     pub source: crate::lookloop::LookSource,
     pub all: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// Where the owner readers keep their records: with them, each candidate's owner is asked (otherwise it stays
+    /// unknown and the judge keeps it).
+    pub owners: Option<crate::owners::set::OwnerPaths>,
+    /// Ends or holds each process the judge picks, through the acts of `act.rs`; with none, nothing is acted on.
+    pub cleaner: Option<&'a mut crate::clean::Cleaner>,
 }
 
 /// One owner reader as a job of the loop: every `every_turns` turns it runs `pass` (one look of the reader over its
@@ -1109,7 +1114,43 @@ fn run_inner<W: Write>(
                     let cpu0 = crate::cpu_ms();
                     let all = (l.all)();
                     let total = all.len();
-                    let judged = l.source.judge_processes(&list, all);
+                    let now = now_ms();
+                    let judged = match l.cleaner.as_deref_mut() {
+                        None if l.owners.is_none() => l.source.judge_processes(&list, all),
+                        cleaner => {
+                            let mut set = l
+                                .owners
+                                .as_ref()
+                                .map(|paths| crate::owners::set::OwnerSet::load(paths, &all));
+                            let mut owner = |p: &crate::types::Process| match set.as_mut() {
+                                Some(s) => s.of_process_all(p),
+                                None => crate::types::OwnerAnswer::Unknown,
+                            };
+                            let mut lines = Vec::new();
+                            let mut cleaner = cleaner;
+                            let mut act = |p: &crate::types::Process, v: &crate::types::Verdict| {
+                                if let Some(c) = cleaner.as_deref_mut() {
+                                    let why = match v {
+                                        crate::types::Verdict::Remove(w)
+                                        | crate::types::Verdict::Pause(w)
+                                        | crate::types::Verdict::Keep(w) => w,
+                                    };
+                                    let rule = crate::clean::rule_of_why(why);
+                                    lines.extend(c.act_process(p, v, rule, now));
+                                }
+                            };
+                            let judged = l
+                                .source
+                                .judge_processes_with(&list, all, &mut owner, &mut act);
+                            for line in &lines {
+                                log.write_object(line);
+                            }
+                            if let Some(line) = cleaner.and_then(|c| c.day_line(now)) {
+                                log.write_object(&line);
+                            }
+                            judged
+                        }
+                    };
                     log.write(&[
                         ("engine", Value::Str("rust")),
                         ("event", Value::Str("look")),
@@ -1203,6 +1244,8 @@ mod tests {
             look: Some(LookJob {
                 source: crate::lookloop::LookSource::new(None, 501),
                 all: &mut all,
+                owners: None,
+                cleaner: None,
             }),
         };
         run_jobs(

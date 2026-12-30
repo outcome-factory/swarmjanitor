@@ -7,14 +7,17 @@
 //! folder's bytes are corrected by the rise in free disk (`freedBytes` of `src/act.mjs`), and the day line comes 24
 //! hours after the day began (`day_line`), as `src/report.mjs` writes it.
 //!
-//! The loop reaches a `Cleaner` only through a `CleaningJudge`; no job of the engine builds one yet, so nothing cleans
-//! with Rust until a later ticket wires it.
+//! The same `Cleaner` ends or holds the processes the loop's process judge picks (`act_process`): `end` for a remove,
+//! `pause` for a pause, each with the `act` line of `src/act.mjs` (`freedCpuPct` included) and the day's sums.
+//!
+//! The loop reaches a folder `Cleaner` through a `CleaningJudge`, and a process one through the `LookJob`.
 
-use crate::act::{Acts, Check, Removal};
+use crate::act::{Acts, Check, Ended, Held, Hold, Os, RealOs, Removal, Target};
 use crate::json::{self, Json};
 use crate::log::Obj;
 use crate::makers::UNKNOWN;
 use crate::run::Judge;
+use crate::types::Process;
 use crate::types::Verdict;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -29,6 +32,8 @@ pub const REPORT_FILE: &str = "report.json";
 pub struct Sum {
     pub count: i64,
     pub freed_bytes: i64,
+    /// The memory ended processes held, in MB.
+    pub freed_mb: i64,
     /// The freed space whose app nothing showed; `None` for sums saved with no maker.
     pub unknown_bytes: Option<i64>,
 }
@@ -51,6 +56,7 @@ pub struct Cleaner {
     alerts: [Json; 2],
     free: Option<FreeDisk>,
     settle_ms: u64,
+    os: Box<dyn Os>,
 }
 
 /// The folder's size in bytes as `du` counts it: blocks of 512 bytes, links not followed, a file with several links once.
@@ -93,6 +99,7 @@ impl Cleaner {
                         Sum {
                             count: at("count"),
                             freed_bytes: at("freedBytes"),
+                            freed_mb: at("freedMb"),
                             unknown_bytes: s
                                 .get("unknownBytes")
                                 .and_then(Json::as_int)
@@ -118,7 +125,14 @@ impl Cleaner {
             alerts: [alert("alertedAt"), alert("memAlertedAt")],
             free: None,
             settle_ms: 1000,
+            os: Box::new(RealOs),
         }
+    }
+
+    /// What the process acts ask of the system (a test gives its own).
+    pub fn with_os(mut self, os: Box<dyn Os>) -> Cleaner {
+        self.os = os;
+        self
     }
 
     /// Reads the free disk before and `settle_ms` after a removal of cloned or hard-linked files, to correct its bytes.
@@ -192,7 +206,7 @@ impl Cleaner {
                 if let Some(l) = listed {
                     o = o.int("listedBytes", l as i64);
                 }
-                self.count(rule, freed.unwrap_or(0) as i64, maker.app == UNKNOWN);
+                self.count(rule, freed.unwrap_or(0) as i64, 0, maker.app == UNKNOWN);
                 o
             }
             Removal::Gone => head.raw("done", "false").raw("gone", "true"),
@@ -209,12 +223,75 @@ impl Cleaner {
         Some(Obj::new().raw("act", &rec.build()).build())
     }
 
-    fn count(&mut self, rule: &str, bytes: i64, unknown: bool) {
+    /// Acts on the process `p` for the verdict the judge gave it: `end` for a remove, `pause` for a pause, a keep does
+    /// nothing. `rule` is the judge's; `now_ms` dates the CPU reading. Gives the `act` line's object, or `None`
+    /// when nothing was done or the lease or the setting refused (Node writes no line then).
+    pub fn act_process(
+        &mut self,
+        p: &Process,
+        verdict: &Verdict,
+        rule: &str,
+        now_ms: i64,
+    ) -> Option<String> {
+        let (act, why) = match verdict {
+            Verdict::Remove(w) => ("end", w),
+            Verdict::Pause(w) => ("pause", w),
+            Verdict::Keep(_) => return None,
+        };
+        let target = Target {
+            pid: p.pid,
+            started_ms: p.started_ms,
+            was: Vec::new(),
+        };
+        let maker = crate::makers::maker_of(true, &p.command, rule, crate::makers::git_source);
+        let (done, refused) = if act == "end" {
+            match self.acts.end(&mut *self.os, &target).ok()? {
+                Ended::Stopped | Ended::Forced => (true, None),
+                Ended::No(m) => (false, Some(m)),
+            }
+        } else {
+            match self.acts.hold(&mut *self.os, &target, Hold::Pause).ok()? {
+                Held::Held => (true, None),
+                Held::No(m) => (false, Some(m)),
+            }
+        };
+        let mut rec = Obj::new()
+            .str("act", act)
+            .str("subject", "process")
+            .str(
+                "target",
+                &format!("{} ({})", p.pid, crate::names::label_here(&p.command)),
+            )
+            .str("rule", rule)
+            .str("why", why)
+            .raw("maker", &maker.render())
+            .raw("done", if done { "true" } else { "false" })
+            .opt_num("freedCpuPct", cpu_pct(p, now_ms));
+        // The memory it held alone, read with the process list; null when it could not be read.
+        let mb = (p.footprint_kb > 0).then(|| (p.footprint_kb as f64 / 1024.0).round() as i64);
+        if done && act == "end" {
+            rec = match mb {
+                Some(m) => rec.int("freedMb", m),
+                None => rec.raw("freedMb", "null"),
+            };
+        }
+        if let Some(m) = &refused {
+            rec = rec.str("refused", m);
+        }
+        if done {
+            let freed = if act == "end" { mb.unwrap_or(0) } else { 0 };
+            self.count(rule, 0, freed, false);
+        }
+        Some(Obj::new().raw("act", &rec.build()).build())
+    }
+
+    fn count(&mut self, rule: &str, bytes: i64, mb: i64, unknown: bool) {
         let more = if unknown { bytes } else { 0 };
         match self.sums.iter_mut().find(|(r, _)| r == rule) {
             Some((_, s)) => {
                 s.count += 1;
                 s.freed_bytes += bytes;
+                s.freed_mb += mb;
                 s.unknown_bytes = Some(s.unknown_bytes.unwrap_or(0) + more);
             }
             None => self.sums.push((
@@ -222,6 +299,7 @@ impl Cleaner {
                 Sum {
                     count: 1,
                     freed_bytes: bytes,
+                    freed_mb: mb,
                     unknown_bytes: Some(more),
                 },
             )),
@@ -263,7 +341,7 @@ impl Cleaner {
             let mut one = Obj::new()
                 .int("count", s.count)
                 .int("freedBytes", s.freed_bytes)
-                .int("freedMb", 0);
+                .int("freedMb", s.freed_mb);
             if let Some(u) = s.unknown_bytes {
                 one = one.int("unknownBytes", u);
             }
@@ -287,6 +365,23 @@ impl Cleaner {
             out.write_all(b"\n")
         });
     }
+}
+
+/// The CPU a process used since it started, in percent of one core, to one decimal (the `cpu` of Node's process list);
+/// `None` when its start or its CPU time is not known.
+pub fn cpu_pct(p: &Process, now_ms: i64) -> Option<f64> {
+    let alive = now_ms - p.started_ms;
+    if p.started_ms <= 0 || alive <= 0 {
+        return None;
+    }
+    Some((p.cpu_ms as f64 / alive as f64 * 1000.0).round() / 10.0)
+}
+
+/// The rule a verdict's reason names (`rule <name>: ...`); `heat` when it names none.
+pub fn rule_of_why(why: &str) -> &str {
+    why.strip_prefix("rule ")
+        .and_then(|r| r.split(':').next())
+        .unwrap_or("heat")
 }
 
 /// Chrome's code-signing copies are cloned files: they share blocks with their original.

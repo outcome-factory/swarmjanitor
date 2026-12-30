@@ -141,14 +141,20 @@ test("the engine command shows and sets the setting", () => {
 	assert.match(bad.stderr, /node, rust or nothing/);
 });
 
-test("engine rust is refused with a reason while no Rust code path calls an act, and the setting stays", async () => {
+test("the setting goes to rust and back to node, and the default stays node", async () => {
 	const home = scratch();
-	const r = spawnSync(process.execPath, [BIN, "engine", "rust"], { encoding: "utf8", env: { ...process.env, HOME: home } });
-	assert.notEqual(r.status, 0);
-	assert.match(r.stderr, /Rust engine cannot clean yet/);
-	assert.equal(r.stdout, "");
+	const run = (...args) => spawnSync(process.execPath, [BIN, "engine", ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+	assert.equal(run().stdout, "node\n", "the default is node");
+	const to = run("rust");
+	assert.equal(to.status, 0, to.stderr);
+	assert.equal(run().stdout, "rust\n");
+	assert.equal(run("node").status, 0);
+	assert.equal(run().stdout, "node\n");
 	const dir = scratch();
-	await assert.rejects(setEngine(dir, "rust"), /cannot clean yet/);
+	assert.equal(readEngine(dir), "node");
+	assert.deepEqual(await setEngine(dir, "rust"), { engine: "rust", changed: true });
+	assert.equal(readEngine(dir), "rust");
+	assert.deepEqual(await setEngine(dir, "node"), { engine: "node", changed: true });
 	assert.equal(readEngine(dir), "node");
 });
 

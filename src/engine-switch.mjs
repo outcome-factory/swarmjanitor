@@ -13,8 +13,8 @@ import { LEASE_FILE, LEASE_STALE_MS, readSetting, touchLease, withEngineLease, w
 
 export { LEASE_FILE, LEASE_STALE_MS, touchLease, withEngineLease };
 export const ENGINES = ["node", "rust"];
-/** Whether any Rust code path calls an act. Delete this and its check in setEngine when the Rust loop calls its acts. */
-const RUST_ACTS_WIRED = false;
+/** Whether the Rust loop calls its acts: the folder removal, and the end and hold of a process (rust/src/clean.rs). */
+const RUST_ACTS_WIRED = true;
 /** The engine named in `settings.json` of `dir`: "rust" only when it says so exactly; a missing or unreadable file, or any other value, is "node". */
 export const readEngine = (dir) => (readSetting(dir, "engine") === "rust" ? "rust" : "node");
 
