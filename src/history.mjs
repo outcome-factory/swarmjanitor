@@ -22,6 +22,9 @@ export function appendHistory(dir, { loop, rules }, { now = Date.now(), maxBytes
 /** Keeps a log that launchd holds open from growing for ever: the one roll rule of jsonl-log.mjs, at 5 MB unless `maxBytes` says otherwise. */
 export const rotateLog = (file, { maxBytes = MAX_BYTES } = {}) => rollLog(file, { maxBytes });
 
+/** Rolls the two logs launchd holds open, by the one size rule: `engine.log` and `rust.log` (the Rust engine's), each to its own `.1` copy. */
+export const rotateEngineLogs = (dir, opts = {}) => ["engine.log", "rust.log"].map((name) => rotateLog(join(dir, name), opts));
+
 /** Every readable line of both files, oldest first; a broken line is skipped. */
 export const readHistory = (dir) => log(dir).read().filter((line) => typeof line?.at === "string" && line.rules && typeof line.rules === "object");
 
