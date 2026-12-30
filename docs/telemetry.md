@@ -76,11 +76,14 @@ JSON on its standard input, so the engine never loads node's own HTTP and TLS co
 
 #### `usage_hourly`
 
-Once a hour, and at a stop. Every value is a count or a time in whole numbers.
+Once a hour, and at a stop. Every count covers the time since the last send, so counts add up over events (the `_max`
+and `_peak` values are the highest in that time). Every value is a count or a time in whole numbers, a yes or no, or a version.
 
 | Property | Value |
 |---|---|
-| `version` | the swarmjanitor version |
+| `version` | the swarmjanitor version: the release the engine's code holds |
+| `new_install` | whether this install made its id within the last day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
+| `diag_schema` | `1`: the version of the fault report's shape (the `$exception` event below) |
 | `minutes` | the minutes the counts cover |
 | `fast_runs` | fast loop runs |
 | `fast_ms_max` | the longest fast loop run, in ms |
@@ -102,17 +105,6 @@ Once a hour, and at a stop. Every value is a count or a time in whole numbers.
 | `rss_mb_peak` | the engine's highest memory, in MB |
 | `acts_known` | acts done whose item has a known app (a yes or no only: never the app, its company, source, session or path) |
 | `acts_unknown` | acts done whose item has no known app |
-
-#### `usage_daily`
-
-Once a day. Every value is a count, a yes or no, or a version.
-
-| Property | Value |
-|---|---|
-| `version` | the swarmjanitor version |
-| `new_install` | whether this install made its id within the day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
-| `diag_schema` | `1`: the version of the fault report's shape (the `$exception` event below) |
-| `days` | the days the counts cover |
 | `runs` | fast and slow loop runs |
 | `hot_spells_ended` | times the verdict went from hot to cool |
 | `agents_run` | acts done on items an agent left (a count only: never the app, source, session or path) |

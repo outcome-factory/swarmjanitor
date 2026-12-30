@@ -27,7 +27,7 @@ export const KEY = ["phc", "BGLN5bXDwYbwdzkzci7L2tNbyWXtUfwokDRhP6TG5w2Q"].join(
 const DOC_URL = "https://github.com/outcome-factory/swarmjanitor/blob/main/docs/telemetry.md";
 export const PRODUCT = "swarmjanitor";
 export const COMMON = Object.freeze({ product: PRODUCT, schema_version: 1, $process_person_profile: false, $geoip_disable: true });
-export const METRIC_MARKS = { usageEveryMs: 60 * 60_000, dailyEveryMs: 24 * 60 * 60_000, sendEveryMs: 60_000, sendTimeoutMs: 5000, queueMax: 50 };
+export const METRIC_MARKS = { usageEveryMs: 60 * 60_000, newInstallMs: 24 * 60 * 60_000, sendEveryMs: 60_000, sendTimeoutMs: 5000, queueMax: 50 };
 
 /** Where an error can happen: the first part of its class. */
 export const PLACES = ["fast-loop", "slow-loop", "verdict", "guard-fseventsd", "guard-spotlight", "guard-services", "probe", "relief", "report", "error-tickets", "canary", "update"];
@@ -62,7 +62,7 @@ const isExceptionList = (v) =>
 	v[0].value === v[0].type &&
 	JSON.stringify(v[0].mechanism) === JSON.stringify({ handled: true, synthetic: true });
 
-/** The hourly counts: every field of `usage_hourly` but its version. */
+/** The counts since the last send: every field of `usage_hourly` but its version, its yes or no and `diag_schema`. */
 const COUNTS = [
 	"minutes",
 	"fast_runs",
@@ -85,16 +85,16 @@ const COUNTS = [
 	"rss_mb_peak",
 	"acts_known",
 	"acts_unknown",
+	"runs",
+	"hot_spells_ended",
+	"agents_run",
+	"fleet_size_max",
 ];
-
-/** The daily counts: every field of `usage_daily` but its version and its yes or no. */
-const DAILY = ["days", "runs", "hot_spells_ended", "agents_run", "fleet_size_max"];
 
 /** Every event, each field, and the check its value must pass. */
 export const EVENTS = {
 	engine_started: { version: isVersion, probe: isBool },
-	usage_hourly: { version: isVersion, ...Object.fromEntries(COUNTS.map((c) => [c, isCount])) },
-	usage_daily: { version: isVersion, new_install: isBool, diag_schema: isDiagSchema, ...Object.fromEntries(DAILY.map((c) => [c, isCount])) },
+	usage_hourly: { version: isVersion, new_install: isBool, diag_schema: isDiagSchema, ...Object.fromEntries(COUNTS.map((c) => [c, isCount])) },
 	$exception: { version: isVersion, error_class: isClass, place: isPlace, $exception_fingerprint: isClass, $exception_list: isExceptionList },
 };
 
@@ -150,7 +150,6 @@ export function metricsStatus(dir) {
 
 // ── counting and sending ───────────────────────────────────────────────────
 
-const zeroDaily = () => Object.fromEntries(DAILY.map((c) => [c, 0]));
 const zero = () => Object.fromEntries(COUNTS.map((c) => [c, 0]));
 
 /**
@@ -161,8 +160,6 @@ const zero = () => Object.fromEntries(COUNTS.map((c) => [c, 0]));
 export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.now, marks = METRIC_MARKS, endpoint = ENDPOINT, fetchImpl = (url, { body }) => platform.postJson(url, body, { timeoutMs: marks.sendTimeoutMs }) }) {
 	let counts = zero();
 	let since = now();
-	let daily = zeroDaily();
-	let dailySince = now();
 	let lastSendAt = now();
 	const queue = [];
 	const classSentAt = new Map();
@@ -178,25 +175,19 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 		if (queue.length >= marks.queueMax) return;
 		queue.push({ event, timestamp: new Date(now()).toISOString(), properties: { ...COMMON, ...clean(event, { version, ...props }) } });
 	};
-	const queueUsage = () => {
-		counts.minutes = Math.round((now() - since) / 60_000);
-		queueEvent("usage_hourly", counts);
-		counts = zero();
-		since = now();
-	};
-	// A new install: its id file is missing or was made within the day the event covers.
+	// A new install: its id file is missing or was made within the last day.
 	const isNewInstall = () => {
 		try {
-			return now() - statSync(idPath(dir)).mtimeMs < marks.dailyEveryMs;
+			return now() - statSync(idPath(dir)).mtimeMs < marks.newInstallMs;
 		} catch {
 			return true;
 		}
 	};
-	const queueDaily = () => {
-		daily.days = 1;
-		queueEvent("usage_daily", { ...daily, new_install: isNewInstall(), diag_schema: DIAG_SCHEMA });
-		daily = zeroDaily();
-		dailySince = now();
+	const queueUsage = () => {
+		counts.minutes = Math.round((now() - since) / 60_000);
+		queueEvent("usage_hourly", { ...counts, new_install: isNewInstall(), diag_schema: DIAG_SCHEMA });
+		counts = zero();
+		since = now();
 	};
 	const send = () => {
 		lastSendAt = now();
@@ -241,13 +232,13 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 			if (line.start !== undefined) queueEvent("engine_started", { probe: line.probe != null });
 			if (line.loop === "fast" && line.ms !== undefined) {
 				add("fast_runs");
-				daily.runs += 1;
-				if (isCount(line.processes)) daily.fleet_size_max = Math.max(daily.fleet_size_max, line.processes);
+				add("runs");
+				max("fleet_size_max", line.processes);
 				max("fast_ms_max", line.ms);
 			}
 			if (line.loop === "slow" && line.ms !== undefined) {
 				add("slow_runs");
-				daily.runs += 1;
+				add("runs");
 				max("slow_ms_max", line.ms);
 				add("slow_ms_total", line.ms);
 				if (line.paused) add("slow_paused");
@@ -258,7 +249,7 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 				add("slow_ms_total", line.ms);
 				if (line.checked !== undefined) add("checked", line.checked);
 			}
-			if (line.verdict === "cool" && line.was === "hot" && line.error === undefined) daily.hot_spells_ended += 1;
+			if (line.verdict === "cool" && line.was === "hot" && line.error === undefined) add("hot_spells_ended");
 			if (line.verdict !== undefined && line.error === undefined) add(line.verdict === "hot" ? "hot_changes" : "cool_changes");
 			if (line.action === "fseventsd-restart" && line.result !== "dry-run") add(line.result === "restarted" ? "fseventsd_restarts" : "fseventsd_restart_fails");
 			if (line.guard === "spotlight" && line.error === undefined) {
@@ -267,14 +258,13 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 			}
 			// Only whether the app of an act is known is counted: never its app, source, session or path.
 			if (line.act && typeof line.act === "object" && line.act.done === true && line.act.maker) add(countable(line.act.maker).known ? "acts_known" : "acts_unknown");
-			if (line.act && typeof line.act === "object" && line.act.done === true) daily.agents_run += 1;
+			if (line.act && typeof line.act === "object" && line.act.done === true) add("agents_run");
 			if (line.self) max("rss_mb_peak", line.self.peakMb);
 		},
 		tick() {
 			if (!on) return;
 			const t = now();
 			if (t - since >= marks.usageEveryMs) queueUsage();
-			if (t - dailySince >= marks.dailyEveryMs) queueDaily();
 			if (queue.length && t - lastSendAt >= marks.sendEveryMs) send();
 		},
 		async flush() {
