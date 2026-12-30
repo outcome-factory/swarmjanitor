@@ -1,7 +1,7 @@
 // The help check (src/help.mjs, GET /v1/help): works the five numbers out again from the raw engine log with plain sums
 // of its own (nothing of src/help.mjs or src/after.mjs is used for them), asks the API code for the panel's numbers over
 // the same window and compares. `scripts/help-check.mjs` runs it by hand; the engine runs `checkHelp` each hour.
-import { readFileSync } from "node:fs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { join } from "node:path";
 import { createApi } from "./api.mjs";
 import { caseValues, HELP_CASES } from "./help.mjs";
@@ -9,24 +9,9 @@ import { appendResult, readResults } from "./results.mjs";
 const DAY = 86_400_000;
 const WINDOWS = { "6h": 6 * 3_600_000, "1d": DAY, "1w": 7 * DAY, "1mo": 30 * DAY };
 
-/** The JSON lines of one file, oldest first; a file that is not there gives none. */
-function lines(path) {
-	try {
-		return readFileSync(path, "utf8").split("\n").filter(Boolean).flatMap((t) => {
-			try {
-				return [JSON.parse(t)];
-			} catch {
-				return [];
-			}
-		});
-	} catch {
-		return [];
-	}
-}
-
 /** The five numbers worked out from the raw engine log, in the shape `caseValues` gives (null when empty). */
 export function plainNumbers(dir, from, to) {
-	const all = [...lines(join(dir, "engine.log.1")), ...lines(join(dir, "engine.log"))];
+	const all = [...jsonlLog(join(dir, "engine.log")).read()];
 	const t = (l) => Date.parse(l.at);
 	const inside = all.filter((l) => t(l) >= from && t(l) < to);
 	if (!inside.length) return Object.fromEntries(HELP_CASES.map((c) => [c, null]));

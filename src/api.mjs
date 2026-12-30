@@ -20,6 +20,7 @@ import { readHistory } from "./history.mjs";
 import { HOUR_MS } from "./hourly.mjs";
 import { OTHER_KIND } from "./kinds.mjs";
 import { reportFile } from "./report.mjs";
+import { readJson } from "./state-file.mjs";
 import { STATES, statusFile } from "./status.mjs";
 import { clearedLines } from "./totals.mjs";
 
@@ -84,13 +85,6 @@ const stamp = (file) => {
 		return `${s.mtimeMs}:${s.size}:${s.ino}`;
 	} catch {
 		return "none";
-	}
-};
-const readJson = (file) => {
-	try {
-		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return null;
 	}
 };
 const num = (n) => (Number.isFinite(n) ? n : null);

@@ -9,7 +9,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { rotateLog } from "./history.mjs";
 import { judgeService } from "./judge.mjs";
-import { writeJson } from "./state-file.mjs";
+import { readJson, writeJson } from "./state-file.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
 /** `<app program> --fseventsd-restart`: the app asks its helper to restart fseventsd; with the helper off it exits HELPER_OFF. */
@@ -38,9 +38,7 @@ export function createFseventsd(cfg, { sys, log, readMb, judge = judgeService, r
 	let saved = false; // the log lines of this crossing are saved
 	let lastRestartAt = null;
 	let named = false; // the missing helper is named once for each crossing
-	try {
-		lastRestartAt = JSON.parse(readFileSync(statePath, "utf8")).lastRestartAt ?? null;
-	} catch {}
+	lastRestartAt = readJson(statePath)?.lastRestartAt ?? null;
 
 	const text = (path) => {
 		try {

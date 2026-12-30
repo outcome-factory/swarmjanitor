@@ -48,10 +48,10 @@ test("state-file: mode sets the permissions of the new file", () => {
 	assert.equal(statSync(file).mode & 0o777, 0o600);
 });
 
-test("state-file: renameSync appears only in the state-file module and the log rolling", () => {
+test("state-file: renameSync appears only in the state-file module", () => {
 	const src = new URL("../src", import.meta.url).pathname;
 	const hits = readdirSync(src, { recursive: true })
 		.filter((f) => f.endsWith(".mjs") && /\brenameSync\(/.test(readFileSync(join(src, f), "utf8")))
 		.sort();
-	assert.deepEqual(hits, ["jsonl-log.mjs", "state-file.mjs"]);
+	assert.deepEqual(hits, ["state-file.mjs"]);
 });
