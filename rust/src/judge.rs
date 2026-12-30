@@ -419,6 +419,11 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
     if m.uid() != look.user_id {
         return keep("owned by another user").q(6);
     }
+    // 6: the one walk of `inspect`: another user's file, another volume or an unreadable folder keeps it.
+    let cutoff = if state == "over" { i64::MAX } else { backstop };
+    if let Err(why) = crate::copyrules::inspect(path, cutoff, look.user_id) {
+        return keep(why).q(6);
+    }
     // 7: idle.
     if state == "unknown" {
         match change_after(path, backstop) {
