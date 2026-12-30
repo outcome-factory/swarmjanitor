@@ -99,7 +99,8 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
-import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
+import { appendResult, createRemovalsCheck, plantedKeptCheck, pruneResults } from "./results.mjs";
+import { readEngine } from "./engine-switch.mjs";
 import { DOCKER_MARKS, dockerImagesPass } from "./docker-images.mjs";
 import { RULES_DIR, createRegistry, folderFinders, plainKind, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
@@ -362,7 +363,15 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
 	const removals = createRemovalsCheck({ dir });
-	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
+	// What the "planted-kept" line says of the time since the last check: an update of the engine, a hot Mac.
+	let updatedSince = cache.data.testedOn !== tested;
+	let hotSince = false;
+	const planted = ({ planted: n, lost }) => {
+		plantedKeptCheck({ dir, engine: readEngine(dir), planted: n, lost, update: updatedSince, hot: hotSince });
+		updatedSince = false;
+		hotSince = false;
+	};
+	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), onChecked: planted, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
 	// The heavy-command trial (heavy-trial.mjs): every 10 minutes, kept across restarts in the cache.
 	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses, notify });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
@@ -895,12 +904,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		timer = setInterval(() => {
 			if (!holdsLock(dir)) return stop(1, "lock lost");
 			self.tick();
+			totals.due();
 			if (stopped) return;
 			engine.tick();
 			sizer.tick();
 			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });
 			memSpells.update(engine.state.reading?.pressure ?? null);
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
+			if (engine.state.memHot || engine.state.cpuHot || engine.state.verdict === "hot") hotSince = true;
 			diskMark.update(engine.state.diskLow);
 			disk.tick(engine.state.reading?.freePct);
 			relief.resume(memMark.pressed, { cpuHot: engine.state.cpuHot }).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
@@ -990,6 +1001,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (stopped) return;
 		stopped = true;
 		code = c;
+		// Save the live totals before anything else ends: an act since the last save must not be lost to a restart.
+		totals.flush();
 		log({ stop: why });
 		clearInterval(timer);
 		clearInterval(hourTimer);

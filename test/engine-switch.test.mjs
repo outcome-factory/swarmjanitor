@@ -17,12 +17,18 @@ const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const scratch = () => mkdtempSync(join(tmpdir(), "engine-switch-"));
 const write = (dir, obj) => writeFileSync(join(dir, "settings.json"), JSON.stringify(obj));
 
-test("engine setting: no file, a bad value or bad JSON all mean node", () => {
+test("engine setting: no file or no key mean the default rust; a bad value means node", () => {
 	const dir = scratch();
-	assert.equal(readEngine(dir), "node");
+	assert.equal(readEngine(dir), "rust");
+	write(dir, {});
+	assert.equal(readEngine(dir), "rust");
 	write(dir, { engine: "Rust" });
 	assert.equal(readEngine(dir), "node");
+	write(dir, { engine: 3 });
+	assert.equal(readEngine(dir), "node");
 	writeFileSync(join(dir, "settings.json"), "{");
+	assert.equal(readEngine(dir), "rust");
+	write(dir, { engine: "node" });
 	assert.equal(readEngine(dir), "node");
 	write(dir, { engine: "rust" });
 	assert.equal(readEngine(dir), "rust");
@@ -134,22 +140,31 @@ test("engine switch: a settings file that is not JSON is never overwritten", asy
 test("the engine command shows and sets the setting", () => {
 	const home = scratch();
 	const run = (...args) => spawnSync(process.execPath, [BIN, "engine", ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
-	assert.equal(run().stdout, "node\n");
+	assert.equal(run().stdout, "rust\n");
 	assert.equal(run("node").stdout, "node\n");
 	const bad = run("both");
 	assert.equal(bad.status, 64);
 	assert.match(bad.stderr, /node, rust or nothing/);
 });
 
-test("engine rust is refused with a reason while no Rust code path calls an act, and the setting stays", async () => {
+test("the setting goes to node and back to rust, the default is rust, and nothing else is lost", async () => {
 	const home = scratch();
-	const r = spawnSync(process.execPath, [BIN, "engine", "rust"], { encoding: "utf8", env: { ...process.env, HOME: home } });
-	assert.notEqual(r.status, 0);
-	assert.match(r.stderr, /Rust engine cannot clean yet/);
-	assert.equal(r.stdout, "");
+	const run = (...args) => spawnSync(process.execPath, [BIN, "engine", ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+	assert.equal(run().stdout, "rust\n", "the default is rust");
+	assert.equal(run("node").status, 0);
+	assert.equal(run().stdout, "node\n");
+	assert.equal(run("rust").status, 0);
+	assert.equal(run().stdout, "rust\n");
 	const dir = scratch();
-	await assert.rejects(setEngine(dir, "rust"), /cannot clean yet/);
+	const settings = { keep: { a: 1 }, other: "x" };
+	write(dir, { ...settings, engine: "rust" });
+	writeFileSync(join(dir, "engine.log"), "line\n");
+	assert.deepEqual(await setEngine(dir, "node"), { engine: "node", changed: true });
 	assert.equal(readEngine(dir), "node");
+	assert.deepEqual(await setEngine(dir, "rust"), { engine: "rust", changed: true });
+	assert.equal(readEngine(dir), "rust");
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")), { ...settings, engine: "rust" });
+	assert.equal(readFileSync(join(dir, "engine.log"), "utf8"), "line\n");
 });
 
 test("the Node and the Rust engine follow one protocol: the same lease file, the same stale age and the same setting", () => {

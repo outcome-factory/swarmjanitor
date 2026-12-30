@@ -1,7 +1,7 @@
 /** test/_lib/rebuildables-fixtures.mjs — real git repositories, folders and looks for the rebuildable, cache and test-folder rules. */
 
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -16,10 +16,12 @@ export const execFileP = promisify(execFile);
 /** A fresh real folder. */
 export const base = (prefix = "rebuildables-") => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
-/** A folder with a file in it. */
+/** A folder with a file in it, last written an hour ago: a folder nobody has built into for a while. */
 export const fill = (dir) => {
 	mkdirSync(join(dir, "pkg"), { recursive: true });
 	writeFileSync(join(dir, "pkg", "index.js"), "x".repeat(2048));
+	const hourAgo = new Date(Date.now() - 60 * 60_000);
+	for (const p of [join(dir, "pkg", "index.js"), join(dir, "pkg"), dir]) utimesSync(p, hourAgo, hourAgo);
 };
 
 /**

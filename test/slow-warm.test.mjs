@@ -59,6 +59,7 @@ test("slow-warm-50000: a full pass over 50,000 planted candidates with a warm ca
 	const rules = new Map([worktreesRule, scratchRule].map((rule) => [rule.name, { rule, on: true, marks: { ...rule.marks } }]));
 	useRules(() => ({ rules }));
 	const dir = fs.mkdtempSync(join(tmpdir(), "warm-cache-"));
+	fs.writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	const ruleOf = new Map();
 	// Each read at or inside a candidate no live session owns, by the candidate's rule.
 	const touchedBy = (seen) => {

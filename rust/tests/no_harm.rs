@@ -555,8 +555,10 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
         let text = fs::read_to_string(&f).unwrap();
         for w in ["send_signal", "set_priority", "with_lease", "Acts::new"] {
             // The command and the engine start may name the switch; nothing else names a system call of an act.
-            let allowed =
-                (w == "with_lease" || w == "Acts::new") && (name == "cli.rs" || name == "main.rs");
+            // `clean.rs` builds the acts of the folder removal, and only through `Acts::new`.
+            let allowed = ((w == "with_lease" || w == "Acts::new")
+                && (name == "cli.rs" || name == "main.rs"))
+                || (w == "Acts::new" && name == "clean.rs");
             assert!(allowed || !text.contains(w), "{name} names {w}");
         }
     }

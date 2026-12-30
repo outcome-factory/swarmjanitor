@@ -93,7 +93,7 @@ pub struct Proof<'a> {
     pub procs: &'a [Process],
     pub marks: &'a HashMap<i32, SessionMarks>,
     pub launchd: &'a HashSet<i32>,
-    pub never_touch_set: bool,
+    pub never: &'a crate::bulk::NeverList,
 }
 
 /// Why a run must be left alone, or None when its session has ended for certain.
@@ -111,7 +111,7 @@ pub fn keep_reason(run: &Run, w: &Proof) -> Option<&'static str> {
     };
     let held = all
         .iter()
-        .find_map(|p| never_end_reason(&p.command, w.never_touch_set));
+        .find_map(|p| never_end_reason(&p.command, w.never));
     if held == Some("an agent session") {
         return Some("its session is live");
     }
@@ -175,7 +175,7 @@ pub fn find(
     mem_hot: bool,
     marks: Option<&HashMap<i32, SessionMarks>>,
     launchd: Option<&HashSet<i32>>,
-    never_touch_set: bool,
+    never: &crate::bulk::NeverList,
 ) -> Vec<Process> {
     let (true, Some(marks), Some(launchd)) = (mem_hot, marks, launchd) else {
         return Vec::new();
@@ -184,7 +184,7 @@ pub fn find(
         procs,
         marks,
         launchd,
-        never_touch_set,
+        never,
     };
     test_runs(procs)
         .iter()

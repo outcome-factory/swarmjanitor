@@ -11,9 +11,10 @@
  * days opens 30 files, and a year stays a few MB. Files older than `KEEP_DAYS` days are removed.
  *
  * The rows are added as acts happen (`createTotals().add`), saved once a minute at most and at the end of each hour.
- * At the end of each hour `checkHours` adds up the engine log again, compares each full hour with what was kept, and
- * writes one `history-hour` line for it to results.jsonl (src/results.mjs). The first run also fills the hours the log
- * still holds that nothing kept yet, from the log. The folder holds paths and session names of this Mac only.
+ * Each act is also appended, without its target or reason, to `acts.jsonl` (kept 60 days, never rotated with the engine
+ * log). At the end of each hour `checkHours` adds that file up again, compares each full hour with what was kept, and
+ * writes one `history-hour` line for it to results.jsonl (src/results.mjs). The first run seeds the file from the
+ * engine log. The folder holds paths and session names of this Mac only.
  */
 
 import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -21,7 +22,8 @@ import { listDir } from "./walk.mjs";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { UNKNOWN } from "./makers.mjs";
-import { writeAtomic } from "./state-file.mjs";
+import { readJson, writeAtomic, writeJson, writeText } from "./state-file.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { appendResult, readResults } from "./results.mjs";
 
 const TOTALS_DIR = "totals";
@@ -30,8 +32,18 @@ const BIG = 5;
 const DIMS = ["app", "company", "type", "source", "agent", "session"];
 const HOUR_MS = 3_600_000;
 const SAVE_EVERY_MS = 60_000;
+const ACTS_KEEP_MS = 60 * 24 * HOUR_MS;
+const CHECK_HOURS = 48;
 
 export const totalsDir = (dir) => join(dir, TOTALS_DIR);
+const actsLog = (dir) => jsonlLog(join(dir, "acts.jsonl"), { keepMs: ACTS_KEEP_MS });
+const startFile = (dir) => join(dir, "acts-start.json");
+
+/** The act as the kept act file holds it: the numbers and the makers, never the target, the reason or a path. */
+function slimAct(a) {
+	const m = a.maker ?? {};
+	return { act: a.act, rule: a.rule, maker: Object.fromEntries(DIMS.filter((k) => typeof m[k] === "string" && m[k]).map((k) => [k, m[k]])), done: !!a.done, freedBytes: a.freedBytes, freedMb: a.freedMb };
+}
 /** The UTC hour of a time in ms, as `2026-12-27T14`. */
 export const hourOf = (ms) => new Date(ms).toISOString().slice(0, 13);
 const hourStart = (hour) => Date.parse(`${hour}:00:00Z`);
@@ -203,6 +215,7 @@ export function createTotals({ dir, now = Date.now }) {
 		add(record, at = now()) {
 			try {
 				const hour = hourOf(at);
+				actsLog(dir).append({ at: new Date(at).toISOString(), act: slimAct(record) });
 				if (!hours.has(hour)) for (const [k, v] of loadHours(dir, dayOf(hour))) if (!hours.has(k)) hours.set(k, v);
 				addAct(hours, at, record);
 				dirty.add(hour);
@@ -213,6 +226,10 @@ export function createTotals({ dir, now = Date.now }) {
 			try {
 				flush();
 			} catch {}
+		},
+		/** Saves what changed when the last save is `SAVE_EVERY_MS` old: called on the engine's tick, so acts before a quiet spell are saved too. */
+		due() {
+			if (dirty.size && now() - savedAt >= SAVE_EVERY_MS) this.flush();
 		},
 		/** Keeps the free disk space the engine read at `at` as the last reading of its hour (read from the platform each hour, no new walk). */
 		free(bytes, at = now()) {
@@ -366,19 +383,56 @@ function readLogActs(dir) {
 	return { lines, firstAt };
 }
 
+/** The act lines of the kept act file from the hour `from` on (a line is `{ at, act }`, oldest first). */
+function readKeptActs(dir, from) {
+	let text;
+	try {
+		text = readFileSync(join(dir, "acts.jsonl"), "utf8");
+	} catch {
+		return [];
+	}
+	const lines = [];
+	for (const raw of text.split("\n")) {
+		if (!raw.startsWith('{"at":"') || raw.slice(7, 20) < from) continue;
+		try {
+			lines.push(JSON.parse(raw));
+		} catch {}
+	}
+	return lines;
+}
+
 /**
- * At the end of each hour: for each full hour the log holds that has no `history-hour` line yet, fill the hours nothing
- * kept from the log, add the log up again, compare it with what was kept and write
- * `{ at, check: "history-hour", case: "<hour>", ok }` to results.jsonl. The first hour of the log is partial and is
- * filled but not checked. Gives the lines written. `totals` is the live part, saved first.
+ * The start of the kept act file, in ms. At the first run the engine log is the truth for the hours it holds: its acts
+ * replace the kept ones from its first line on, and its first hour is the one partial hour. Later runs read the file.
+ */
+function actsStart(dir, now) {
+	const saved = readJson(startFile(dir));
+	if (Number.isFinite(saved?.at)) return saved.at;
+	const { lines, firstAt } = readLogActs(dir);
+	const kept = actsLog(dir).read();
+	const before = firstAt === null ? kept : kept.filter((l) => Date.parse(l.at) < firstAt);
+	const at = firstAt ?? (kept.length ? Date.parse(kept[0].at) : now);
+	if (firstAt !== null) {
+		const text = [...before, ...lines.map((l) => ({ at: l.at, act: slimAct(l.act) }))].map((l) => `${JSON.stringify(l)}\n`).join("");
+		writeText(join(dir, "acts.jsonl"), text);
+	}
+	writeJson(startFile(dir), { at });
+	return at;
+}
+
+/**
+ * At the end of each hour: for each full hour of the last 48 that the kept act file (acts.jsonl, which the engine log's
+ * cut never touches) holds, fill the hours nothing kept, add the acts up again, compare them with what was kept and write
+ * `{ at, check: "history-hour", case: "<hour>", ok }` to results.jsonl. The hour in which the file starts is partial and
+ * is filled but not checked. Gives the lines written. `totals` is the live part, saved first.
  */
 export function checkHours(dir, { now = Date.now(), totals = null } = {}) {
 	totals?.flush();
-	const { lines, firstAt } = readLogActs(dir);
-	if (firstAt === null) return [];
-	const logged = foldActs(lines);
+	const firstAt = actsStart(dir, now);
 	const current = hourOf(now);
 	const first = hourOf(firstAt);
+	const windowStart = hourOf(Math.max(firstAt, now - CHECK_HOURS * HOUR_MS));
+	const logged = foldActs(readKeptActs(dir, windowStart));
 	// Fill: each hour of the log that the store holds nothing for (the current hour too, so the live part goes on from it).
 	const fill = new Map();
 	const days = new Map();
@@ -396,15 +450,28 @@ export function checkHours(dir, { now = Date.now(), totals = null } = {}) {
 		.sort()
 		.at(-1);
 	const written = [];
-	for (let t = hourStart(first) + HOUR_MS; hourOf(t) < current; t += HOUR_MS) {
-		const hour = hourOf(t);
-		if (done !== undefined && hour <= done) continue;
-		const kept = storedDay(dayOf(hour)).get(hour);
-		const ok = signature(kept) === signature(logged.get(hour));
+	const write = (hour, ok) => {
 		const line = { check: "history-hour", case: hour, ok };
 		appendResult(dir, line, { now: () => now });
 		written.push(line);
+	};
+	const repair = new Map();
+	for (let t = Math.max(hourStart(first) + HOUR_MS, hourStart(windowStart)); hourOf(t) < current; t += HOUR_MS) {
+		const hour = hourOf(t);
+		const seen = done !== undefined && hour <= done;
+		const same = signature(storedDay(dayOf(hour)).get(hour)) === signature(logged.get(hour));
+		if (same && seen) continue;
+		if (same) write(hour, true);
+		else {
+			// The log still holds this whole hour (it starts after the first, partial one): it is the truth. A wrong hour is
+			// written down once as false, rewritten from the log, and then a new line says ok: the newest line of an hour counts.
+			if (!seen) write(hour, false);
+			repair.set(hour, logged.get(hour) ?? newHour());
+			write(hour, true);
+		}
 	}
+	if (repair.size) storeHours(dir, repair);
 	pruneTotals(dir, now);
+	actsLog(dir).prune(now);
 	return written;
 }

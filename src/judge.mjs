@@ -569,6 +569,10 @@ async function rebuildable(it) {
 	if (rec.locked) return "locked";
 	if (rec.prunable) return "registration only";
 	if (dirHasLiveCwd(cwds, wt) !== false || holdsAny(open, wt)) return "in use";
+	// A live program that names the checkout (a watcher, a dev server, a build) makes this folder again within minutes.
+	if (Array.isArray(it.look?.procs) && namedByProcess(it.look.procs, [wt, realpathSync(wt)])) return "in use";
+	// A folder its owner builds or installs again within minutes: a change in the last 10 minutes shows the owner still uses it.
+	if (!it.deep && changeAfter(join(wt, name), (it.now ?? Date.now()) - RELIEF.respawnMs, undefined, false) !== null) return "changed within the last 10 minutes, or that could not be checked";
 	if (it.deep) return deepRebuildable(it);
 	const files = name === "node_modules" ? ["package.json", LOCKFILES.find((f) => existsSync(join(wt, f))) ?? "no-lockfile"] : ["Package.swift", "Package.resolved"];
 	// An idle checkout's folder goes even with unsaved work, which stays untouched: only the folder is removed.
@@ -816,7 +820,8 @@ export function inspect(path, cutoff, uid, flags) {
 }
 
 /** The walk of an entry that may go: a session that is over (`age.over`) lets it go at once; anything else must be unchanged since `age.backstop`. */
-const inspectEntry = (path, { over, backstop }, uid, flags) => inspect(path, over ? Number.POSITIVE_INFINITY : backstop, uid, flags);
+// A session that is over lets it go at once, but not while something in it changed in the last 10 minutes: its owner may still write there.
+const inspectEntry = (path, { over, backstop, now = Date.now() }, uid, flags) => inspect(path, over ? now - RELIEF.respawnMs : backstop, uid, flags);
 
 /**
  * What the owner readers say of a temp entry, and so how it is walked:
@@ -825,10 +830,10 @@ const inspectEntry = (path, { over, backstop }, uid, flags) => inspect(path, ove
  */
 export async function tempAge({ path, owners, now, idleDays, bootMs, look }) {
 	const backstop = backstopOf({ now, idleDays, bootMs, look });
-	if (owners === undefined) return { over: false, backstop };
+	if (owners === undefined) return { over: false, backstop, now };
 	if (owners === null) return { keep: "session records unreadable" };
 	const { answer, why } = await askOwners(owners, { path });
-	return answer === "no" ? { keep: why } : { over: answer === "yes", backstop };
+	return answer === "no" ? { keep: why } : { over: answer === "yes", backstop, now };
 }
 
 async function entryAge(it) {
