@@ -109,6 +109,8 @@ async function runWith(dir, until) {
 	process.env.SWARMJANITOR_PROBE = join(dir, "probe.mjs");
 	const lines = [];
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	// The Node engine acts only while the setting names it.
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards, updateJob: async () => ({}), ticketsWatch: { check: async () => {} } });
 	try {
 		await waitFor(() => until(lines) || lines.some((l) => l.stop));

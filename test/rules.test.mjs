@@ -196,6 +196,8 @@ test("rules-engine-keeps-running: a rule that does not load is named in the log,
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const rules = rulesDir({ "idle-checkout.mjs": CHECKOUT_RULE, "broken.mjs": "export default {" });
+	// The Node engine acts only while the setting names it.
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	const running = runDaemon({ dir, rulesDir: rules, log: (o) => lines.push(o), guards });
 	try {
 		const end = Date.now() + 20_000;

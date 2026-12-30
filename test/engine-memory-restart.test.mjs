@@ -17,6 +17,8 @@ const RULES = 15;
 test("engine-memory-restart: an engine that starts on a 12 MB cache of 100,000 verdicts walks 45,000 planted candidates within its memory budget", { timeout: 150_000 }, async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "kept-"));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
+	// The Node engine acts and walks only while the setting names it.
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	// A folder name long enough that the cache file holds 12 MB whatever the length of this machine's temporary folder.
 	const tail = "-".padEnd(Math.max(1, 105 - (root.length + 17)), "x");
 	// The cache an earlier engine left: a keep for a recent change for most folders, a whole verdict for one in 10, each
