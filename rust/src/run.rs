@@ -130,6 +130,17 @@ pub struct LookSpec {
     pub low: bool,
 }
 
+/// A folder the judge let go, waiting for its removal.
+#[derive(Debug, Clone)]
+pub struct Go {
+    pub path: String,
+    pub rule: Option<String>,
+    pub why: String,
+    pub judged: Option<String>,
+    /// The agent and session the owner reader named when it said the folder's session is over.
+    pub owner: Option<(String, String)>,
+}
+
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
 /// the verdict for one folder. The verdicts are counted and logged, never acted on.
 pub trait Judge {
@@ -163,6 +174,22 @@ pub trait Judge {
     /// The plain copies this walk found, each with the known repository it copies (copy path, repository path). A judge
     /// that knows the `plain-copies` rule asks that repository's git about the copy; the default ignores the list.
     fn note_plain(&mut self, _copies: Vec<(String, String)>) {}
+    /// The agent and session (the owner reader and the id it named) behind the last folder asked, when a reader said
+    /// its session is over; the act line's maker carries them.
+    fn owner_of(&mut self, _path: &str) -> Option<(String, String)> {
+        None
+    }
+    /// The folders of this walk no rule matched, for the day line's list.
+    fn note_unmatched(&mut self, _folders: Vec<String>) {}
+    /// Removes the folders the judge let go of one walk, in the order of the relief plan (largest first; the ones that
+    /// came back or were refused for want of permission only named). The default removes each in the order given.
+    fn act_removes(&mut self, goes: Vec<Go>, _now: i64) -> Vec<String> {
+        let mut lines = Vec::new();
+        for g in goes {
+            lines.extend(self.act_remove(&g.path, g.rule.as_deref(), &g.why, g.judged.as_deref()));
+        }
+        lines
+    }
     /// The day line of the report when a day has passed since the last one, with the day's sums; the default has none.
     fn day_line(&mut self, _now: i64) -> Option<String> {
         None
@@ -760,6 +787,8 @@ fn walk_once<W: Write>(
         // the look cannot be read). A folder let go is removed by the judge's act, which logs one act line.
         if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
             j.begin();
+            let mut goes: Vec<Go> = Vec::new();
+            let mut unmatched: Vec<String> = Vec::new();
             for path in &slow.asked {
                 let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
                 pacer.before_folder();
@@ -802,14 +831,24 @@ fn walk_once<W: Write>(
                     recorded_own += i64::from(own || by_look);
                 }
                 // The folder the judge let go is removed by the act of the engine, and its act line is logged.
+                if rule_of(path).is_none() {
+                    unmatched.push(path.clone());
+                }
                 if let Verdict::Remove(why) = &answer.0 {
-                    if let Some(line) =
-                        j.act_remove(path, rule_of(path).as_deref(), why, before.as_deref())
-                    {
-                        log.write_object(&line);
-                    }
+                    goes.push(Go {
+                        path: path.clone(),
+                        rule: rule_of(path),
+                        why: why.clone(),
+                        judged: before.clone(),
+                        owner: j.owner_of(path),
+                    });
                 }
             }
+            // The removals go in the relief order, once the walk has judged them all.
+            for line in j.act_removes(goes, now) {
+                log.write_object(&line);
+            }
+            j.note_unmatched(unmatched);
         }
     }
     report.candidates += slow.candidates as u64;
@@ -1187,6 +1226,9 @@ fn run_inner<W: Write>(
                                 None => crate::types::OwnerAnswer::Unknown,
                             };
                             let mut lines = Vec::new();
+                            if let Some(c) = cleaner.as_ref() {
+                                c.borrow_mut().begin_unmatched_processes();
+                            }
                             let mut act = |p: &crate::types::Process, v: &crate::types::Verdict| {
                                 if let Some(c) = cleaner.as_ref() {
                                     let mut c = c.borrow_mut();
@@ -1196,6 +1238,9 @@ fn run_inner<W: Write>(
                                         | crate::types::Verdict::Keep(w) => w,
                                     };
                                     let rule = crate::clean::rule_of_why(why);
+                                    if crate::clean::is_no_rule(rule, why) {
+                                        c.note_unmatched_process(p);
+                                    }
                                     lines.extend(c.act_process(p, v, rule, now));
                                 }
                             };

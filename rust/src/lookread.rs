@@ -107,6 +107,8 @@ pub struct Owners {
     boards: Rc<BoardOwner>,
     /// The owner commands the user named; none starts nothing.
     commands: Vec<Vec<String>>,
+    /// The reader that last said a folder's session is over: the folder's path, the reader and the session it named.
+    named: Option<(String, String, String)>,
 }
 
 /// What stays between two looks: the readers' own caches.
@@ -179,7 +181,16 @@ impl Owners {
             headless,
             boards,
             commands: conf.commands.clone(),
+            named: None,
         })
+    }
+
+    /// The agent and session the last answer for `path` named, when a reader said its session is over.
+    pub fn named_for(&self, path: &str) -> Option<(String, String)> {
+        self.named
+            .as_ref()
+            .filter(|(p, _, _)| p == path)
+            .map(|(_, agent, session)| (agent.clone(), session.clone()))
     }
 
     /// `askOwners` of `src/judge.mjs`: one `no` is enough, else one `yes` is over, else no reader claims it.
@@ -196,15 +207,23 @@ impl Owners {
         let path = item.path.as_str();
         let item = item.clone();
         let mut over = false;
+        self.named = None;
         let answers = [
-            self.desktop.ask(&item),
-            self.headless.ask(&item),
-            self.boards.ask(&item),
+            ("desktop", self.desktop.ask(&item)),
+            ("headless", self.headless.ask(&item)),
+            ("board", self.boards.ask(&item)),
         ];
-        for a in answers {
+        for (reader, a) in answers {
             match a {
                 Answer::No(why) => return OwnerAnswer::Mine { who: why },
-                Answer::Yes(_) => over = true,
+                Answer::Yes(_) => {
+                    over = true;
+                    // The first reader that says the session is over names the agent and its session (`verdict.agent`).
+                    if self.named.is_none() {
+                        let session = item.id.clone().unwrap_or_default();
+                        self.named = Some((path.to_string(), reader.to_string(), session));
+                    }
+                }
                 Answer::NotMine => {}
             }
         }
@@ -817,6 +836,10 @@ impl crate::run::Judge for Judging {
 
     fn note_plain(&mut self, copies: Vec<(String, String)>) {
         self.plain = copies.into_iter().collect();
+    }
+
+    fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
+        self.taken.as_ref()?.owners.as_ref()?.named_for(path)
     }
 
     fn look_print(&mut self) -> Option<String> {
