@@ -2,7 +2,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync as makeTempDir, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,13 @@ import { openCache } from "../src/cache.mjs";
 import { MARKS, createEngine } from "../src/engine.mjs";
 import { folderFinders } from "../src/rules.mjs";
 import { AGING_MS, FAILED_MAX_MS, GOING_MAX, HAND_EVERY_MS, agingUntil, lookPrint, slowPass, whileKeep } from "../src/slow.mjs";
+
+// The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
+const mkdtempSync = (prefix) => {
+	const dir = makeTempDir(prefix);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	return dir;
+};
 
 const item = (path, state) => ({ path, print: () => state.print, check: async () => (state.checks++, state.keep) });
 
@@ -675,4 +682,20 @@ test("slow-paced-cpu: one burst before and after: the longest stretch of CPU bet
 	const bound = 4 * 5 + 10;
 	assert.ok(before > bound, `the unpaced walk is one stretch of ${before} ms, too short to tell pacing from none`);
 	assert.ok(after < bound, `the paced walk's longest stretch was ${after} ms, over ${bound} ms`);
+});
+
+test("slow-paced-rest: the rest is not counted as work, so 60 ms of work over 30 candidates rests at most twice", async () => {
+	const busy = (ms) => {
+		const end = performance.now() + ms;
+		while (performance.now() < end);
+	};
+	const finder = async () => Array.from({ length: 30 }, (_, i) => ({ path: `/w/${i}`, print: () => "p", check: async () => (busy(2), "uncommitted files") }));
+	let rests = 0;
+	// A rest longer than the slice, as the daemon's 1 s rest is.
+	const pause = async () => {
+		rests++;
+		await new Promise((r) => setTimeout(r, 60));
+	};
+	await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), pause });
+	assert.ok(rests <= 2, `the walk rested ${rests} times`);
 });

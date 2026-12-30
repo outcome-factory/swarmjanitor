@@ -9,6 +9,58 @@ pub mod procfiles;
 pub mod spacemalloc;
 pub mod sqlite;
 
+/// The bytes free for a user on the volume that holds `path` (`bavail` times the block size, as `diskSpace` of
+/// `src/platform/darwin.mjs` reads it); `None` when the volume cannot be read.
+pub fn free_bytes_of(path: &str) -> Option<u64> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        /// The head of `struct statfs`: macOS (64-bit) puts the block size first, Linux the type; the rest is padding.
+        #[repr(C)]
+        struct Statfs {
+            #[cfg(target_os = "macos")]
+            f_bsize: u32,
+            #[cfg(target_os = "macos")]
+            f_iosize: i32,
+            #[cfg(target_os = "linux")]
+            f_type: i64,
+            #[cfg(target_os = "linux")]
+            f_bsize: i64,
+            f_blocks: u64,
+            f_bfree: u64,
+            f_bavail: u64,
+            rest: [u8; 2048],
+        }
+        extern "C" {
+            fn statfs(path: *const std::ffi::c_char, buf: *mut Statfs) -> i32;
+        }
+        let c = cstring(path.as_bytes()).ok()?;
+        let mut buf = std::mem::MaybeUninit::<Statfs>::zeroed();
+        // SAFETY: c is a valid NUL-terminated string; buf is larger than the kernel's struct, so the call fills a part of it.
+        let rc = unsafe { statfs(c.as_ptr(), buf.as_mut_ptr()) };
+        if rc != 0 {
+            return None;
+        }
+        // SAFETY: the buffer was zeroed and the call succeeded, so every field holds a value.
+        let b = unsafe { buf.assume_init() };
+        let _ = (b.f_blocks, b.f_bfree, &b.rest);
+        (b.f_blocks > 0).then(|| b.f_bavail.saturating_mul(b.f_bsize as u64))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The free bytes of the data volume (`/System/Volumes/Data` on a Mac, `/` elsewhere).
+pub fn free_bytes() -> Option<u64> {
+    free_bytes_of(if cfg!(target_os = "macos") {
+        "/System/Volumes/Data"
+    } else {
+        "/"
+    })
+}
+
 /// Removes the folder `path` and what it holds, but never walks into a folder on another device (a mount point).
 /// A folder that `other_device` names stays in place, with its parent. Errors when something was left that way.
 /// The walk goes by open folder handles, never by path, so a subfolder swapped for a link during the walk is removed
@@ -17,6 +69,16 @@ pub fn remove_tree(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let root = path.symlink_metadata()?.dev();
     remove_tree_with(path, &|_, dev| dev != root)
+}
+
+/// As `remove_tree`, and `each_folder` runs just before each subfolder is opened (the caller renews its lease there).
+pub fn remove_tree_each(
+    path: &std::path::Path,
+    each_folder: &mut dyn FnMut(&std::path::Path),
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let root = path.symlink_metadata()?.dev();
+    remove_tree_hooked(path, &|_, dev| dev != root, each_folder)
 }
 
 /// As `remove_tree`, with the device test given (a test's own): it gets the folder's path and its device number.
@@ -396,8 +458,8 @@ pub fn set_priority(pid: i32, how: Priority) -> Sent {
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level,
-    proc_table,
+    boot_ms, cpu_ticks, for_each_fd, for_each_socket, pid_args, pid_cpu_footprint, pid_path,
+    pressure_level, proc_table, total_memory_bytes, FdKind,
 };
 
 /// When the machine started, in ms since the epoch, or `None`.
@@ -439,6 +501,26 @@ pub fn pid_path(_pid: i32) -> Option<String> {
 /// Calls `each` with the raw socket record of every socket one process holds open; none off the Mac.
 #[cfg(not(target_os = "macos"))]
 pub fn for_each_socket(_pid: i32, _each: &mut dyn FnMut(&[u8])) {}
+
+/// What one open descriptor is: a socket or a pipe.
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FdKind {
+    Socket,
+    Pipe,
+}
+
+/// Calls `each` with the raw record of every socket and pipe of one process; false off the Mac (unreadable).
+#[cfg(not(target_os = "macos"))]
+pub fn for_each_fd(_pid: i32, _each: &mut dyn FnMut(FdKind, &[u8])) -> bool {
+    false
+}
+
+/// The Mac's memory in bytes; `None` off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn total_memory_bytes() -> Option<u64> {
+    None
+}
 
 /// The raw arguments and environment of one process; none off the Mac.
 #[cfg(not(target_os = "macos"))]

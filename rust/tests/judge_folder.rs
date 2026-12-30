@@ -109,6 +109,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: None,
@@ -157,6 +158,7 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: None,
@@ -317,6 +319,7 @@ fn own_cache_walk_with(
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: Some(file.to_path_buf()),
@@ -510,6 +513,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: Some(cache_file),
@@ -584,6 +588,7 @@ fn a_keep_is_reused_at_the_next_walk_and_takes_no_new_look() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 1,
         cache_file: None,
@@ -616,6 +621,7 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: None,

@@ -39,6 +39,7 @@ test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk
 	await new Promise((r) => server.listen(0, "127.0.0.1", r));
 	const root = mkdtempSync(join(tmpdir(), "going-"));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root, `http://127.0.0.1:${server.address().port}/batch/`], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none") }, stdio: ["ignore", "pipe", "inherit"] });
 	const exited = new Promise((r) => child.on("exit", r));
 	const lines = [];

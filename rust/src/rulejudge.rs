@@ -159,6 +159,8 @@ pub struct Look {
     pub off: HashSet<String>,
     /// The user's never-touch list holds patterns this part cannot match (no regex): such a list keeps the item.
     pub never_touch_set: bool,
+    /// The user's never-touch list of each rule that has one, read as patterns.
+    pub never_lists: std::collections::HashMap<String, crate::bulk::NeverList>,
     /// The session marks of each process (`dead-test-runs`); `None` when they could not be read.
     pub marks: Option<std::collections::HashMap<i32, crate::owners::SessionMarks>>,
     /// The pids of launchd's jobs; `None` when they could not be read.
@@ -182,6 +184,16 @@ pub struct Look {
     pub total_mb: Option<f64>,
     /// The git answer of each checkout path a command runs in; a checkout not here could not be checked.
     pub checkout_git: std::collections::HashMap<String, GitAnswer>,
+}
+
+impl Look {
+    /// The never-touch list of `rule`. When the user's lists could not be read at all (`never_touch_set`), or this
+    /// rule's list cannot be read, it matches every process.
+    pub fn never_of(&self, rule: &str) -> crate::bulk::NeverList {
+        let mut list = self.never_lists.get(rule).cloned().unwrap_or_default();
+        list.unreadable |= self.never_touch_set;
+        list
+    }
 }
 
 /// A headless agent job: its working folder, and how long its transcript has been quiet.
@@ -303,7 +315,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
         {
             return Verdict::keep("the process is gone");
         }
-        if let Some(why) = crate::shapes::never_end_reason(&p.command, look.never_touch_set) {
+        if let Some(why) = crate::shapes::never_end_reason(&p.command, &look.never_of(rule_name)) {
             return Verdict::Keep(format!("never ended: {why}"));
         }
         let idle = rule.idle_minutes.unwrap_or(10.0);
@@ -315,11 +327,12 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
         let (Some(marks), Some(launchd)) = (look.marks.as_ref(), look.launchd_pids.as_ref()) else {
             return Verdict::keep("its session marks cannot be read");
         };
+        let never = look.never_of(rule_name);
         let w = crate::deadruns::Proof {
             procs,
             marks,
             launchd,
-            never_touch_set: look.never_touch_set,
+            never: &never,
         };
         if let Some(why) = crate::deadruns::proof(p, &w) {
             return Verdict::keep(why);

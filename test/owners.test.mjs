@@ -86,6 +86,25 @@ test("process: an orphaned process is over by the process list alone; a live par
 	assert.throws(() => processOwner({ procs: null }), /process list/);
 });
 
+test("process: a macOS system program that launchd starts is kept, a loose program of the user is not", () => {
+	const list = [
+		{ pid: 1, ppid: 0, command: "/sbin/launchd" },
+		{ pid: 80, ppid: 1, command: "/System/Library/PrivateFrameworks/Foo.framework/XPCServices/FooService.xpc/Contents/MacOS/FooService" },
+		{ pid: 81, ppid: 1, command: "/usr/libexec/helpd" },
+		{ pid: 82, ppid: 1, command: "/usr/sbin/cfprefsd" },
+		{ pid: 83, ppid: 1, command: "/Library/Apple/System/Library/Foo/bar" },
+		{ pid: 84, ppid: 1, command: "/bin/sleep" },
+		{ pid: 85, ppid: 1, command: "/usr/local/bin/node" },
+		{ pid: 86, ppid: 999, command: "/usr/libexec/helpd" },
+	];
+	const ask = processOwner({ procs: list });
+	for (const pid of [80, 81, 82, 83]) assert.deepEqual(ask({ pid }), ["no", "launchd starts it and runs it"], String(pid));
+	assert.deepEqual(ask({ pid: 84 }), ["yes", "its parent process is gone"]);
+	assert.deepEqual(ask({ pid: 85 }), ["yes", "its parent process is gone"]);
+	assert.deepEqual(ask({ pid: 86 }), ["yes", "its parent process is gone"], "a system program whose parent is gone, not launchd, is still an orphan");
+	assert.deepEqual(ask({ pid: 80, sessionPid: 40 }), ["yes", "its session process is gone"]);
+});
+
 test("process: a failed record reader never blocks memory relief", () => {
 	const root = mkdtempSync(join(tmpdir(), "sj-proc-"));
 	const answers = newAnswers();

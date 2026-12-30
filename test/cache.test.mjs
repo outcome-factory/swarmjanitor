@@ -9,7 +9,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openCache, readCache, readCacheFile } from "../src/cache.mjs";
 
-const folder = () => mkdtempSync(join(tmpdir(), "cache-"));
+// The Node cache writes only while the setting names Node (the default is Rust), so a folder here names it.
+const folder = () => {
+	const dir = mkdtempSync(join(tmpdir(), "cache-"));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	return dir;
+};
 
 /** A cache as a walk leaves it: look keeps, keeps for a recent change, and whole verdicts, under hard names. */
 function filled(dir, count) {

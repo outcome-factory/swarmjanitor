@@ -369,8 +369,8 @@ pub struct FindCtx {
     pub idle_minutes: f64,
     /// The open files of each process; `None` when they could not be read, and then nothing is found.
     pub open_files: Option<std::collections::HashMap<i32, Vec<OpenFile>>>,
-    /// True when the user's never-touch list holds patterns; this part cannot match them, so it finds nothing.
-    pub never_touch_set: bool,
+    /// The user's never-touch list of the rule asked; an unreadable list keeps every process.
+    pub never: crate::bulk::NeverList,
     /// Memory is hot (not CPU): `dead-test-runs` goes only then.
     pub mem_hot: bool,
     /// The session marks of each process; `None` when they could not be read.
@@ -508,7 +508,7 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
             ctx.mem_hot,
             ctx.marks.as_ref(),
             ctx.launchd_pids.as_ref(),
-            ctx.never_touch_set,
+            &ctx.never,
         ),
         "quiet-headless-job" => procs
             .iter()
@@ -567,9 +567,9 @@ fn word_at(c: &str, name: &str) -> bool {
     })
 }
 
-/// Why a process is never ended (`neverEndReason` of `src/virama.mjs`), or None. A user never-touch list is a pattern
-/// list this part cannot match: when one is set, nothing counts as free to end.
-pub fn never_end_reason(command: &str, never_touch_set: bool) -> Option<&'static str> {
+/// Why a process is never ended (`neverEndReason` of `src/virama.mjs`), or None. The user's never-touch list of the
+/// rule is matched as a pattern list; one that cannot be read leaves nothing free to end.
+pub fn never_end_reason(command: &str, never: &crate::bulk::NeverList) -> Option<&'static str> {
     if is_agent(command) {
         return Some("an agent session");
     }
@@ -612,7 +612,7 @@ pub fn never_end_reason(command: &str, never_touch_set: bool) -> Option<&'static
         .any(|n| word_at(command, n))
         || command.contains("com.apple.Virtualization")
         || command.contains("swarmjanitor");
-    (built_in || never_touch_set).then_some("never touched")
+    (built_in || never.matches(command)).then_some("never touched")
 }
 
 pub(crate) fn subtree(root: &Process, procs: &[Process]) -> Vec<Process> {
@@ -712,7 +712,7 @@ fn idle_tool_servers(procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
         let n = s.1.len().saturating_sub(1);
         s.2.iter()
             .chain(s.1[..n].iter())
-            .any(|p| never_end_reason(&p.command, ctx.never_touch_set).is_some())
+            .any(|p| never_end_reason(&p.command, &ctx.never).is_some())
     };
     let mut out = Vec::new();
     for (_, copies) in groups
@@ -807,13 +807,14 @@ pub(crate) fn runaway_check(
     let Some(launchd) = look.launchd_pids.as_ref() else {
         return Err("the launchd jobs cannot be read".into());
     };
+    let never = look.never_of(rule.name.as_str());
     let mut guarded = vec![p.clone(), shell.clone()];
     guarded.extend(subtree(p, procs));
     if let Some(why) = guarded.iter().find_map(|q| {
         if launchd.contains(&q.pid) {
             Some("a service launchd runs")
         } else {
-            never_end_reason(&q.command, look.never_touch_set)
+            never_end_reason(&q.command, &never)
         }
     }) {
         return Err(format!("never ended: {why}"));

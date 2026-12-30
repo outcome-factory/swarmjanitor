@@ -313,6 +313,18 @@ test("a hold stays in paused.json while no SIGCONT could be sent, and a later re
 	assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")), []);
 });
 
+test("a paused record of a gone process is dropped after one resume; one whose list was unreadable stays", async () => {
+	for (const [result, left] of [[{ gone: true }, []], [{}, [50]]]) {
+		const dir = mkdtempSync(join(tmpdir(), "relief-gone-"));
+		const acts = [];
+		const relief = createRelief({ now: clock().now, dir, act: async (item) => { acts.push(item.act); return item.act === "resume" ? result : { paused: true }; } });
+		await relief.run([proc(50, "/opt/agent", 10, { act: "pause" })], { pressed: () => false });
+		await relief.resume(() => false);
+		assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")).map((p) => p.pid), left);
+		assert.equal(acts.filter((a) => a === "resume").length, 1);
+	}
+});
+
 test("a resume that is still running is returned, never started again, so one pause gets one resume act", async () => {
 	let release;
 	const gate = new Promise((r) => (release = r));

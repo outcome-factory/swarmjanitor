@@ -90,7 +90,7 @@ import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
-import { createMetrics, errorClass } from "./metrics.mjs";
+import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
@@ -99,7 +99,8 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
-import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
+import { appendResult, createRemovalsCheck, plantedKeptCheck, pruneResults } from "./results.mjs";
+import { readEngine } from "./engine-switch.mjs";
 import { DOCKER_MARKS, dockerImagesPass } from "./docker-images.mjs";
 import { RULES_DIR, createRegistry, folderFinders, plainKind, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
@@ -323,6 +324,19 @@ function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
 	}
 }
 
+/**
+ * The release the code at `root` holds (the newest version tag merged into its HEAD, without the `v`), or null when it
+ * is no checkout or holds none. A release is a tag alone: package.json keeps one version for all of them.
+ */
+export function releaseVersion(root = fileURLToPath(new URL("..", import.meta.url))) {
+	try {
+		const tags = execFileSync("git", ["--no-optional-locks", "-C", root, "tag", "--merged", "HEAD", "-l", "v*.*.*", "--sort=-v:refname"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+		return tags.split("\n")[0].trim().slice(1) || null;
+	} catch {
+		return null;
+	}
+}
+
 /** The engine's log: one JSON line each on standard output, and many lines in one write with `.many`. */
 const lineOf = (o) => `${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`;
 const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many: (list) => process.stdout.write(list.map(lineOf).join("")) });
@@ -339,7 +353,7 @@ async function ensureFindsJobAtHome({ home, dir }) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -362,7 +376,15 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
 	const removals = createRemovalsCheck({ dir });
-	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
+	// What the "planted-kept" line says of the time since the last check: an update of the engine, a hot Mac.
+	let updatedSince = cache.data.testedOn !== tested;
+	let hotSince = false;
+	const planted = ({ planted: n, lost }) => {
+		plantedKeptCheck({ dir, engine: readEngine(dir), planted: n, lost, update: updatedSince, hot: hotSince });
+		updatedSince = false;
+		hotSince = false;
+	};
+	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), onChecked: planted, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
 	// The heavy-command trial (heavy-trial.mjs): every 10 minutes, kept across restarts in the cache.
 	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses, notify });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
@@ -895,12 +917,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		timer = setInterval(() => {
 			if (!holdsLock(dir)) return stop(1, "lock lost");
 			self.tick();
+			totals.due();
 			if (stopped) return;
 			engine.tick();
 			sizer.tick();
 			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });
 			memSpells.update(engine.state.reading?.pressure ?? null);
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
+			if (engine.state.memHot || engine.state.cpuHot || engine.state.verdict === "hot") hotSince = true;
 			diskMark.update(engine.state.diskLow);
 			disk.tick(engine.state.reading?.freePct);
 			relief.resume(memMark.pressed, { cpuHot: engine.state.cpuHot }).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
@@ -990,6 +1014,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (stopped) return;
 		stopped = true;
 		code = c;
+		// Save the live totals before anything else ends: an act since the last save must not be lost to a restart.
+		totals.flush();
 		log({ stop: why });
 		clearInterval(timer);
 		clearInterval(hourTimer);

@@ -49,12 +49,16 @@ export function createActs() {
  * `{ ended: false, why }` when the id now belongs to another process or none.
  */
 export async function endProcess({ pid, startKey }, { processes, kill = (p, s) => process.kill(p, s), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), waitMs = STOP_WAIT_MS, pollMs = POLL_MS, alive = isAlive } = {}) {
+	// "same", "gone", or "unread" for a list that cannot be read: that is no proof the process is gone or still the same, so nothing more is sent.
 	const same = async () => {
 		const list = await processes();
-		// A list that cannot be read is no proof the process is still the same one: nothing more is sent.
-		return Array.isArray(list) && samePid(list, pid, startKey);
+		if (!Array.isArray(list)) return "unread";
+		return samePid(list, pid, startKey) ? "same" : "gone";
 	};
-	if (!(await same())) return { ended: false, why: "its id now belongs to another process, or it is gone" };
+	const UNREAD = { ended: false, why: "the process list could not be read" };
+	const first = await same();
+	if (first === "unread") return UNREAD;
+	if (first !== "same") return { ended: false, why: "its id now belongs to another process, or it is gone" };
 	try {
 		kill(pid, "SIGTERM");
 	} catch (e) {
@@ -66,7 +70,10 @@ export async function endProcess({ pid, startKey }, { processes, kill = (p, s) =
 	for (let waited = 0; waited < waitMs; waited += pollMs) {
 		await sleep(pollMs);
 		// A signal-0 call says it is gone without a process list; the list is read only while it is alive.
-		if (!alive(pid) || !(await same())) return { ended: "stopped" };
+		if (!alive(pid)) return { ended: "stopped" };
+		const now = await same();
+		if (now === "unread") return UNREAD;
+		if (now === "gone") return { ended: "stopped" };
 	}
 	try {
 		kill(pid, "SIGKILL");
@@ -269,9 +276,11 @@ const HOLDS = ["pause", "slow", "lower", "resume"];
  */
 export async function holdProcess({ pid, startKey, was = [] }, how, { processes, kill = (p, s) => process.kill(p, s), priority = platform.setPriority, alive = isAlive }) {
 	// Most test-run processes slowed at sight exit within a second: one signal-0 call says so without a process list.
-	if (!alive(pid)) return { held: false, why: "its id now belongs to another process, or it is gone" };
+	if (!alive(pid)) return { held: false, gone: true, why: "its id now belongs to another process, or it is gone" };
 	const list = await processes();
-	if (!(Array.isArray(list) && samePid(list, pid, startKey))) return { held: false, why: "its id now belongs to another process, or it is gone" };
+	// A list that cannot be read says nothing about the process: it is not gone.
+	if (!Array.isArray(list)) return { held: false, why: "the process list could not be read" };
+	if (!samePid(list, pid, startKey)) return { held: false, gone: true, why: "its id now belongs to another process, or it is gone" };
 	if (!HOLDS.includes(how)) throw new Error(`no act ${how}`);
 	try {
 		if (how === "pause") kill(pid, "SIGSTOP");
@@ -283,7 +292,7 @@ export async function holdProcess({ pid, startKey, was = [] }, how, { processes,
 		}
 	} catch (e) {
 		// It exited between the list read and the call: nothing is left to hold, and that is no failure.
-		if (e?.code === "ESRCH") return { held: false, why: "it is gone" };
+		if (e?.code === "ESRCH") return { held: false, gone: true, why: "it is gone" };
 		throw e;
 	}
 	return { held: true };
@@ -315,7 +324,7 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 	} else if (HOLDS.includes(act)) {
 		const { proc } = entry;
 		const r = await holdProcess(proc, act, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: r.held, freedCpuPct: cpuOf(proc), ...(r.held ? {} : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: r.held, freedCpuPct: cpuOf(proc), ...(r.held ? {} : { refused: r.why, ...(r.gone ? { gone: true } : {}) }) };
 	} else throw new Error(`no act ${act}`);
 	report.act(record);
 	return record;
@@ -410,7 +419,7 @@ export function realAct({ report, engineDir, ...deps }) {
 		return item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why, verdict: item.verdict } : { act: item.act, proc: item, rule, why };
 	};
 	// A removal gives the bytes it freed: relief tells a folder that grew back from one made again empty.
-	const resultOf = (act, record) => (record.done ? { [RESULT[act]]: true, ...(record.freedBytes != null ? { bytes: record.freedBytes } : {}) } : record.changed ? { changed: true } : {});
+	const resultOf = (act, record) => (record.done ? { [RESULT[act]]: true, ...(record.freedBytes != null ? { bytes: record.freedBytes } : {}) } : record.changed ? { changed: true } : record.gone ? { gone: true } : {});
 	const one = (item) => {
 		if (item.act === "name") return Promise.resolve({});
 		const entry = entryOf(item);
