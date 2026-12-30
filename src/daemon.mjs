@@ -8,7 +8,7 @@
  * slow loop once that process has exited.
  *
  * The standing guards (guards.mjs) tick on the same watch: fseventsd is restarted past 200 MB, and the slow loop
- * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every hour; and the unused
+ * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every 6 hours; and the unused
  * Apple services are switched off a little before the Mac is hot, then restored after 5 cool minutes and at every stop (services.mjs).
  *
  * The fast loop's hot or cool verdict goes to `verdict` in the settings folder (one word and a newline, replaced whole
@@ -29,7 +29,7 @@
  * it before the update job ran) it stops with code 75 and launchd starts it on the new code.
  * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
  * canary before its hour and walks for no low disk within 15 minutes of the last walk. The last Spotlight check is
- * kept there too (`spotlightAt`), so a restart does not find the code folders again within the hour.
+ * kept there too (`spotlightAt`), so a restart does not find the code folders again within 6 hours.
  *
  * Each minute it logs a self line with its own memory and CPU, and the peak since the last hour line, kept in
  * `self-peak.json` across a restart. Over 150 MB it logs one `over` line and stays up: the engine restarts only for a

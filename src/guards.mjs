@@ -5,9 +5,9 @@
  *   restarted (fseventsd.mjs, through the Mac app's named helper), and the
  *   slow loop's deletes pause while it stays over 200 MB, for at most fseventsdPauseMaxMs (30 minutes) in a row: where no helper can
  *   restart it, deletes go on after that and the log names the fault once.
- *   Spotlight: every hour the code folders are found again and the ones Spotlight still indexes go to
+ *   Spotlight: every 6 hours the code folders are found again and the ones Spotlight still indexes go to
  *   the app's named helper, or are named in the log where no helper is on (spotlight.mjs). A start checks a minute
- *   after it, or an hour after the last engine's check when that is later: a restart does not check again early.
+ *   after it, or 6 hours after the last engine's check when that is later: a restart does not check again early.
  *   Services: a little before the Mac is hot the unused Apple services are switched off, paused or slowed, and once
  *   it has been cool for 5 unbroken minutes they are restored (services.mjs); it reads the watch's own reading.
  *
