@@ -1,6 +1,6 @@
 // Shared by the engine-memory tests: each of them runs the whole engine in a process of its own.
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -16,6 +16,7 @@ export async function goingWalk(folders, done) {
 	const root = mkdtempSync(join(tmpdir(), "going-"));
 	for (let i = 0; i < folders; i++) mkdirSync(join(root, `desk-test-${String(i).padStart(6, "0")}`));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root, "", "gone"], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none") }, stdio: ["ignore", "pipe", "inherit"] });
 	let peak = 0;
 	const watch = setInterval(() => execFile("/bin/ps", ["-o", "rss=", "-p", String(child.pid)], (_, out) => (peak = Math.max(peak, Number.parseInt(out, 10) / 1024 || 0))), 200);
