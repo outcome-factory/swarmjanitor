@@ -45,7 +45,7 @@ impl Engine {
 /// Node for the value "node" or any other value.
 pub fn engine_in(text: &str) -> Engine {
     match parse(text).as_ref().and_then(|j| j.get("engine")) {
-        None => Engine::Rust,
+        None | Some(Json::Null) => Engine::Rust,
         Some(j) if j.as_str() == Some("rust") => Engine::Rust,
         Some(_) => Engine::Node,
     }
@@ -221,6 +221,7 @@ mod tests {
             ("{", Engine::Rust),
             ("{}", Engine::Rust),
             (r#"{"engine":3}"#, Engine::Node),
+            (r#"{"engine":null}"#, Engine::Rust),
             (r#"{"engine":"node"}"#, Engine::Node),
             (r#"{"engine":"rust"}"#, Engine::Rust),
         ] {
