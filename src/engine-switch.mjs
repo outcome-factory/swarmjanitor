@@ -9,10 +9,9 @@
  * The Rust engine (rust/src/engineswitch.rs) follows the same lease and the same file.
  */
 
-import { DEFAULT_ENGINE, LEASE_FILE, LEASE_STALE_MS, engineNamed, readSetting, touchLease, withEngineLease, writeSettings } from "./settings.mjs";
+import { LEASE_FILE, LEASE_STALE_MS, engineNamed, readSetting, touchLease, withEngineLease, writeSettings } from "./settings.mjs";
 
 export { LEASE_FILE, LEASE_STALE_MS, touchLease, withEngineLease };
-export { DEFAULT_ENGINE };
 export const ENGINES = ["node", "rust"];
 /** Whether the Rust loop calls its acts: the folder removal, and the end and hold of a process (rust/src/clean.rs). */
 const RUST_ACTS_WIRED = true;
