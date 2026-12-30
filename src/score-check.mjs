@@ -80,12 +80,14 @@ function numbersFromLog(lines, status, from, to) {
 	const cpus = self.map((s) => s.cpuPct).filter(Number.isFinite);
 	const rows = status?.rows ?? [];
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
-	const left = rows.flatMap((r) => ["kept", "never", "backstop"].map((s) => [r.bytes?.[s], r.sized?.[s]]));
+	const left = rows.flatMap((r) => ["kept", "never", "backstop"].map((s) => [r.bytes?.[s], r.sized?.[s], r.counts?.[s]]));
+	// Only a walk that sized every left-alone folder gives the number; a sum over the sized ones is a floor.
+	const allSized = sum(left.map((x) => x[1])) >= sum(left.map((x) => x[2]));
 	return {
 		right: right.length,
 		wrong: removes.length + ends.size - right.length,
 		missed: walked ? sum(rows.map((r) => r.counts?.clearable)) : null,
-		"left-alone": walked && sum(left.map((x) => x[1])) ? round(sum(left.map((x) => x[0])) / 1e9, 2) : null,
+		"left-alone": walked && allSized && sum(left.map((x) => x[1])) ? round(sum(left.map((x) => x[0])) / 1e9, 2) : null,
 		"disk-freed": sum(right.filter((l) => l.act.act === "remove").map((l) => l.act.freedBytes)),
 		"memory-used": peaks.length ? Math.max(...peaks) : null,
 		"processor-used": cpus.length ? round(sum(cpus) / cpus.length, 2) : null,
@@ -107,7 +109,8 @@ export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}
 	const to = Math.floor(now / MIN) * MIN;
 	const api = createApi({ dir, state, now: () => to });
 	const app = api.answer("/v1/scorecard", new URLSearchParams()).body.windows.find((w) => w.window === window).numbers;
-	const log = ["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f)));
+	// The Node log, and the act lines of the Rust log: the Rust engine writes its acts there.
+	const log = [...["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f))), ...["rust.log.1", "rust.log"].flatMap((f) => jsonLines(join(dir, f))).filter((l) => l.act)];
 	let status = null;
 	try {
 		status = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));

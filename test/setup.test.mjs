@@ -744,6 +744,8 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 	assert.match(text, /<string>\/opt\/made-up\/rust\/target\/release\/swarmjanitor-rs<\/string>\s*<string>--dir<\/string>\s*<string>\/Users\/me\/\.swarmjanitor<\/string>/);
 	assert.match(text, /<string>--roots-from-cache<\/string>\s*<string>yes<\/string>/, "the preview walks the roots Node keeps, so its verdicts meet Node's");
 	assert.match(text, /\/Users\/me\/\.swarmjanitor\/rust\.log/);
+	const withFacts = rustJobPlist({ binary: "/opt/made-up/swarmjanitor-rs", dir: "/Users/me/.swarmjanitor", facts: "/opt/made-up/src/facts.json" });
+	assert.match(withFacts, /<string>--facts<\/string>\s*<string>\/opt\/made-up\/src\/facts\.json<\/string>/, "the process look reads the protected list, so it can end finished programs");
 	assert.match(text, /<key>KeepAlive<\/key>/);
 	assert.doesNotMatch(text, /engine\.log|engine\.pid|swarmjanitor\.engine/);
 	// The lock is a file of its own in the binary itself.

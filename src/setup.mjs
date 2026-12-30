@@ -318,7 +318,7 @@ export async function ensureRustJob({ home, dir = settingsDir(home), root, auto 
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const binary = rustBinary(root);
 	if (!existsSync(binary)) return { changes: [], problems: [] };
-	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir }), { launchctl, uid, wait });
+	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir, facts: join(root, "src", "facts.json") }), { launchctl, uid, wait });
 	return { changes: r.changed ? [`loaded the job ${RUST_LABEL}`] : [], problems: r.error ? [r.error] : [] };
 }
 
