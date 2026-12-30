@@ -19,8 +19,16 @@ const MB = 1048576;
 // Relief names a process as respawning when it is seen again this soon after its end (RELIEF.respawnMs).
 const BACK_MS = 10 * 60_000;
 
-/** The engine's log lines, oldest first. */
-export const readEngineLog = (dir) => readLog(join(dir, "engine.log"));
+/**
+ * The engine's log lines, oldest first: the Node log, and the act lines of the Rust log (`rust.log`), which is where the
+ * Rust engine writes the acts it does. Its other lines stay out: the Node engine writes its own spells, hours and readings.
+ */
+export const readEngineLog = (dir) => {
+	const node = readLog(join(dir, "engine.log"));
+	const acts = readLog(join(dir, "rust.log")).filter((l) => l.act);
+	if (!acts.length) return node;
+	return [...node, ...acts].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
+};
 
 const timeOf = (l) => Date.parse(l.at);
 

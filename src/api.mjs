@@ -140,7 +140,7 @@ export function createApi({ dir, state, run = null, now = Date.now, kindOf = () 
 	let logKey = null;
 	let logLines = [];
 	const engineLog = () => {
-		const key = `${stamp(join(dir, "engine.log"))}|${stamp(join(dir, "engine.log.1"))}`;
+		const key = ["engine.log", "engine.log.1", "rust.log", "rust.log.1"].map((f) => stamp(join(dir, f))).join("|");
 		if (key !== logKey) {
 			logKey = key;
 			logLines = readEngineLog(dir);

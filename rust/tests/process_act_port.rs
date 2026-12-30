@@ -69,6 +69,13 @@ impl Os for Fake {
         self.list.borrow().iter().any(|p| p.pid == pid)
     }
     fn sleep(&mut self, _ms: u64) {}
+    fn usage(&mut self, pid: i32) -> Option<(u64, u64)> {
+        self.list
+            .borrow()
+            .iter()
+            .find(|p| p.pid == pid)
+            .map(|p| (p.cpu_ms, p.footprint_kb))
+    }
 }
 
 fn state(tag: &str, engine: &str) -> PathBuf {
@@ -254,5 +261,20 @@ fn the_loop_never_ends_an_app_or_service_that_no_rule_matches() {
         "{text}"
     );
     assert!(signals.borrow().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_process_judged_with_no_footprint_read_gives_its_memory_to_the_end_line() {
+    let dir = state("usage", "rust");
+    let [a, ..] = planted();
+    let bare = proc(a.pid, a.ppid, "/opt/tools/helper-a", a.started_ms, 0, 0);
+    let (mut cleaner, _) = cleaner(&dir, std::slice::from_ref(&a));
+    let line = cleaner
+        .act_process(&bare, &Verdict::Remove("finished".into()), "heat", NOW)
+        .unwrap();
+    let act = normal(&line);
+    assert_eq!(act.get("freedMb").cloned(), Some(Json::Num(200.0)));
+    assert_eq!(act.get("freedCpuPct").cloned(), Some(Json::Num(5.0)));
     let _ = fs::remove_dir_all(&dir);
 }

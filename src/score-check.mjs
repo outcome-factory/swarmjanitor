@@ -109,7 +109,8 @@ export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}
 	const to = Math.floor(now / MIN) * MIN;
 	const api = createApi({ dir, state, now: () => to });
 	const app = api.answer("/v1/scorecard", new URLSearchParams()).body.windows.find((w) => w.window === window).numbers;
-	const log = ["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f)));
+	// The Node log, and the act lines of the Rust log: the Rust engine writes its acts there.
+	const log = [...["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f))), ...["rust.log.1", "rust.log"].flatMap((f) => jsonLines(join(dir, f))).filter((l) => l.act)];
 	let status = null;
 	try {
 		status = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));

@@ -248,6 +248,16 @@ impl Cleaner {
         if self.is_engine(p) {
             return None;
         }
+        // The judged list gives no footprint or CPU time (it reads only the table); read them now, before the act
+        // takes the process away, so `freedMb` and `freedCpuPct` hold what it used.
+        let mut filled = p.clone();
+        if p.footprint_kb == 0 && p.cpu_ms == 0 {
+            if let Some((cpu_ms, footprint_kb)) = self.os.usage(p.pid) {
+                filled.cpu_ms = cpu_ms;
+                filled.footprint_kb = footprint_kb;
+            }
+        }
+        let p = &filled;
         let target = Target {
             pid: p.pid,
             started_ms: p.started_ms,
