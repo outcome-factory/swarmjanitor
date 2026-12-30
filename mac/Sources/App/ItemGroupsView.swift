@@ -29,7 +29,7 @@ struct ItemGroupsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ItemGroups.heading(group)).font(.subheadline.bold())
                     let shown = ItemGroups.windowLines(group)
-                    ForEach(shown.rows, id: \.self) { Text($0).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                    ForEach(shown.rows, id: \.self) { Text($0).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     if shown.more > 0 {
                         Button("and \(shown.more) more") { DashboardWindow.shared.show() }.buttonStyle(.link).font(.subheadline)
                     }

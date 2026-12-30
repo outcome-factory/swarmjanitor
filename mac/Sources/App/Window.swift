@@ -231,9 +231,7 @@ struct HotGraph: View {
             let hot = ScorecardView.hotRow(window)
             ValueRow(label: hot.label, value: hot.value)
             if let bars = ScorecardView.bars(window) {
-                if bars.isEmpty {
-                    Text("No hot times").font(.system(size: 11)).foregroundStyle(.secondary)
-                } else {
+                if !bars.isEmpty {
                 Canvas { ctx, size in
                     ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(.secondary))
                     for bar in bars {

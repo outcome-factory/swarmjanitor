@@ -181,9 +181,9 @@ public enum Dashboard {
     public static func saved(_ s: Snapshot, _ period: Period) -> [Row] {
         let numbers = s.scorecard?.windows.first { $0.window == period.rawValue }?.numbers
         let counted = period.countsKey.flatMap { key in s.counts?.periods.first { $0.period == key } }
-        // The engine counts what it cleared only for the day and the week: a period it does not cover has no Cleared row.
-        let cleared = period.countsKey == nil ? [] : [Row(label: "Cleared", value: Format.count(counted?.cleared))]
-        return cleared + [
+        // Every period shows the same rows; Cleared is not known for a period the engine does not count.
+        return [
+                Row(label: "Cleared", value: Format.count(counted?.cleared)),
                 Row(label: "Space saved", value: Format.size(numbers?.diskFreedBytes)),
                 Row(label: "Memory saved", value: Format.megabytes(numbers?.memoryFreedMb)),
                 Row(label: "CPU saved", value: Format.cores(numbers?.cpuFreed)),

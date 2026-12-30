@@ -89,9 +89,9 @@ public enum HelpView {
             return (f.kind == "projected" ? "About " : "") + Format.when(at)
         }
         return [
-            Row(label: "Space won", value: space ?? Format.notMeasured, how: explain.space),
+            Row(label: "Space saved", value: space ?? Format.notMeasured, how: explain.space),
             Row(label: "Disk would have been full", value: full ?? Format.notMeasured, how: explain.diskFull),
-            Row(label: "Memory won", value: w.memory?.mb.map { Format.megabytes($0) } ?? Format.notMeasured, how: explain.memory),
+            Row(label: "Memory saved", value: w.memory?.mb.map { Format.megabytes($0) } ?? Format.notMeasured, how: explain.memory),
             Row(label: "Time the Mac was hot", value: w.hot?.seconds.map(hours) ?? Format.notMeasured, how: explain.hotTime),
             Row(label: "Made by company", value: shares(w.makers?.companies), how: explain.makerShare),
             Row(label: "Made by source", value: shares(w.makers?.sources), how: explain.makerShare),
@@ -101,8 +101,8 @@ public enum HelpView {
     /// The same answer the contract gives for /v1/help, made up for tests and for a run with no engine.
     public static let madeUp = Data("""
     {"apiVersion":"1.5.0","changed":true,"at":"2026-12-24T10:00:00.000Z","cursor":"1798100000000-7","windows":[
-    {"window":"6h","from":"2026-12-24T04:00:00.000Z","to":"2026-12-24T10:00:00.000Z","covered":true,"space":{"bytes":12000000000,"perDayBytes":48000000000},"diskFull":{"at":"2026-12-25T02:00:00.000Z","kind":"projected"},"memory":{"mb":2400},"hot":{"seconds":1800,"hours":0.5},"makers":{"companies":[{"name":"Alpha Co","bytes":9000000000,"share":75},{"name":"unknown","bytes":3000000000,"share":25}],"sources":[{"name":"host/team/repo","bytes":12000000000,"share":100}]}},
-    {"window":"1d","from":"2026-12-23T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","covered":false,"space":null,"diskFull":null,"memory":null,"hot":null,"makers":null},
+    {"window":"6h","from":"2026-12-24T04:00:00.000Z","to":"2026-12-24T10:00:00.000Z","covered":true,"space":{"bytes":52428800,"perDayBytes":209715200},"diskFull":{"at":"2026-12-25T02:00:00.000Z","kind":"projected"},"memory":{"mb":512},"hot":{"seconds":300,"hours":0.08},"makers":{"companies":[{"name":"Alpha Co","bytes":39321600,"share":75},{"name":"unknown","bytes":13107200,"share":25}],"sources":[{"name":"host/team/repo","bytes":52428800,"share":100}]}},
+    {"window":"1d","from":"2026-12-23T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","covered":true,"space":{"bytes":104857600,"perDayBytes":104857600},"diskFull":{"at":"2026-12-25T02:00:00.000Z","kind":"projected"},"memory":{"mb":512},"hot":{"seconds":300,"hours":0.08},"makers":{"companies":[{"name":"Alpha Co","bytes":78643200,"share":75},{"name":"unknown","bytes":26214400,"share":25}],"sources":[{"name":"host/team/repo","bytes":104857600,"share":100}]}},
     {"window":"1w","from":"2026-12-17T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","covered":false,"space":null,"diskFull":null,"memory":null,"hot":null,"makers":null},
     {"window":"1mo","from":"2026-11-24T10:00:00.000Z","to":"2026-12-24T10:00:00.000Z","covered":false,"space":null,"diskFull":null,"memory":null,"hot":null,"makers":null}],
     "explain":{"space":"how space is worked out","diskFull":"how the date is worked out","memory":"how memory is worked out","hotTime":"how hot time is worked out","makerShare":"how the share is worked out"}}

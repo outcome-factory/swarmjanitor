@@ -42,11 +42,22 @@ import Testing
         #expect(SpaceView.note(.engineOff) == Format.notMeasured)
     }
 
-    @Test func clearedIsOnlyShownForAPeriodTheEngineCounts() {
+    @Test func everyPeriodShowsTheSameRows() {
         let s = snapshot()
-        #expect(Dashboard.saved(s, .day).map(\.label).first == "Cleared")
-        #expect(Dashboard.saved(s, .week).map(\.label).first == "Cleared")
-        for p in [Dashboard.Period.sixHours, .month] { #expect(!Dashboard.saved(s, p).map(\.label).contains("Cleared")) }
+        let labels = Dashboard.saved(s, .day).map(\.label)
+        for p in Dashboard.Period.allCases { #expect(Dashboard.saved(s, p).map(\.label) == labels) }
+        #expect(Dashboard.saved(s, .sixHours)[0] == .init(label: "Cleared", value: Format.notMeasured))
+    }
+
+    @Test func theTwoBlocksOfOnePeriodAgree() {
+        let s = snapshot()
+        for p in [Dashboard.Period.sixHours, .day] {
+            let top = Dictionary(uniqueKeysWithValues: Dashboard.saved(s, p).map { ($0.label, $0.value) })
+            let w = HelpView.window(s.help!, for: p)!
+            let help = Dictionary(uniqueKeysWithValues: HelpView.rows(w, explain: s.help!.explain).map { ($0.label, $0.value) })
+            #expect(help["Space saved"]!.hasPrefix(top["Space saved"]!), "\(p)")
+            #expect(help["Memory saved"] == top["Memory saved"], "\(p)")
+        }
     }
 
     @Test func bothCpuRowsUseOneWording() {
