@@ -23,7 +23,7 @@ use std::sync::Mutex;
 static LAST: Mutex<Option<Report>> = Mutex::new(None);
 static LAST_AT_MS: AtomicI64 = AtomicI64::new(0);
 /// Acts done and programs started by this process since it began: the cleaner and the git reader count into these, and
-/// every report adds them to its own fields.
+/// `write` adds them to the fields of the report it writes.
 static ACTS: AtomicU64 = AtomicU64::new(0);
 static PROGRAMS: AtomicU64 = AtomicU64::new(0);
 
@@ -41,7 +41,7 @@ pub fn count_program() {
 pub const REFRESH_MS: i64 = 10_000;
 
 /// What the engine has counted so far. `acts` and `programs_started` hold counts a caller added by hand; the counters
-/// of `count_act` and `count_program` are added on top when the report is rendered.
+/// of `count_act` and `count_program` are added on top when the report is written.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
     pub turns: u64,
@@ -137,8 +137,7 @@ impl Report {
 
     /// The report text for `reading` at `at_ms`, one line with its newline.
     pub fn render(&self, at_ms: i64, r: &Reading) -> String {
-        let acts = self.acts + ACTS.load(Ordering::Relaxed);
-        let programs_started = self.programs_started + PROGRAMS.load(Ordering::Relaxed);
+        let (acts, programs_started) = (self.acts, self.programs_started);
         let mut out = String::from("{\"at\":");
         json_string(&iso(at_ms), &mut out);
         out.push_str(",\"engine\":\"rust\",\"version\":");
@@ -190,7 +189,10 @@ impl Report {
             *last = Some(self.clone());
         }
         LAST_AT_MS.store(at_ms, Ordering::Relaxed);
-        let text = self.render(at_ms, &Reading::take());
+        let mut counted = self.clone();
+        counted.acts += ACTS.load(Ordering::Relaxed);
+        counted.programs_started += PROGRAMS.load(Ordering::Relaxed);
+        let text = counted.render(at_ms, &Reading::take());
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
