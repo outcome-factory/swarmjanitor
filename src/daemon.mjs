@@ -113,7 +113,7 @@ import { loadStore, saveStore, sizeStore, statusRows, writeStatus } from "./stat
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
-import { rotateLog } from "./history.mjs";
+import { rotateEngineLogs } from "./history.mjs";
 import { checkHelp } from "./help-check.mjs";
 import { checkHours, checkSplits, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
@@ -888,7 +888,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const api = createApi({ dir, kindOf: (rule) => plainKind(registry.current(), rule), run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
 	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
-	rotateLog(join(dir, "engine.log"));
+	rotateEngineLogs(dir);
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
@@ -986,7 +986,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (free && !stopped) log({ diskHour: free });
 			const claimed = claims.line();
 			if (claimed && !stopped) log({ claimHour: claimed });
-			rotateLog(join(dir, "engine.log"));
+			rotateEngineLogs(dir);
 			removals.hour();
 			await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
 			await attempt("scoreHour", () => scoreHour({ dir }));

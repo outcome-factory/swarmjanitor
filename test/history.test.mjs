@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appendHistory, formatStats, historyFile, historyStats, readHistory, rotateLog } from "../src/history.mjs";
+import { appendHistory, formatStats, historyFile, historyStats, readHistory, rotateEngineLogs, rotateLog } from "../src/history.mjs";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-12-21T12:00:00Z");
@@ -82,4 +82,13 @@ test("engine-log-rotation: a log past its mark is copied to .1 and emptied in pl
 	rotateLog(file, { maxBytes: 50 });
 	assert.equal(readFileSync(`${file}.1`, "utf8"), "b".repeat(100), "the older copy is replaced");
 	assert.equal(rotateLog(join(dir, "missing.log")), false, "no log is no error");
+});
+
+test("rotateEngineLogs: rust.log grown past the mark rolls to rust.log.1, like engine.log", () => {
+	const dir = mkdtempSync(join(tmpdir(), "rl-"));
+	writeFileSync(join(dir, "rust.log"), `${"x".repeat(60)}\n`);
+	writeFileSync(join(dir, "engine.log"), "small\n");
+	assert.deepEqual(rotateEngineLogs(dir, { maxBytes: 50 }), [false, true]);
+	assert.equal(readFileSync(join(dir, "rust.log.1"), "utf8").length, 61);
+	assert.equal(readFileSync(join(dir, "rust.log"), "utf8"), "");
 });
