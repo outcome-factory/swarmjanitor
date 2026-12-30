@@ -240,7 +240,7 @@ function buildProbe(root, swift) {
 	}
 }
 
-/** The Rust preview engine the Rust job starts. */
+/** The Rust engine the Rust job starts. */
 export const rustBinary = (root) => join(root, "rust", "target", "release", "swarmjanitor-rs");
 /** Where a Mac keeps cargo; launchd's PATH holds none of them. */
 const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
@@ -311,8 +311,8 @@ function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
 }
 
 /**
- * Writes and loads the Rust preview's own job when the binary exists. A job that fails to load is a problem line and
- * nothing else: the Node engine's job is not touched.
+ * Writes and loads the Rust engine's own job when the binary exists. A job that fails to load is a problem line and
+ * nothing else; the `engine` setting picks which engine cleans.
  */
 export async function ensureRustJob({ home, dir = settingsDir(home), root, auto = false, launchctl, uid, wait }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
@@ -354,7 +354,7 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		else if (!built.skipped) changes.push("built the probe (mac/.build/release/swarmjanitor-probe)");
 	}
 
-	// The Rust preview is built beside the probe; it never holds back the Node engine.
+	// The Rust engine is built beside the probe; a failed build keeps the last good binary and the setting picks the engine.
 	const rust = buildRust({ root, dir, git, cargo });
 	if (rust.problem) {
 		problems.push(rust.problem);
@@ -602,7 +602,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			installed = before;
 			const newer = candidate !== before && Number(git(["-C", root, "rev-list", "--count", `HEAD..${candidate}`])) > 0;
 			if (newer && candidate !== state.bad && candidate !== state.rejected) {
-				// A tag is not reviewed: only a commit that reached main (through review and CI) is installed.
+				// A tag is not reviewed: only a commit that reached main is installed (main requires CI; no review is required).
 				let onMain = true;
 				try {
 					git(["-C", root, "merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]);
