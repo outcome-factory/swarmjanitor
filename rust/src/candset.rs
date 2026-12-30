@@ -10,8 +10,8 @@
 use crate::owners::fnv1a;
 use crate::packed::Packed;
 
-/// The number of the rule that found a folder fits the low two bits of its key.
-const TAG_MASK: u64 = 3;
+/// The number of the rule that found a folder fits the low three bits of its key.
+const TAG_MASK: u64 = 7;
 
 fn key(path: &str, tag: u8) -> u64 {
     (fnv1a(path) & !TAG_MASK) | (u64::from(tag) & TAG_MASK)

@@ -33,6 +33,7 @@ pub mod engineswitch;
 pub mod events;
 pub mod find;
 pub mod foldrules;
+pub mod foldwalk;
 pub mod fseventsd;
 pub mod fullpass;
 pub mod gitcli;

@@ -41,6 +41,8 @@ pub struct WalkJob<'a> {
     pub roots: Vec<String>,
     /// Claude's scratch root: each session folder in it is a candidate of the slow pass, as in Node.
     pub scratch_root: Option<String>,
+    /// The places of the temp folder rules and the rule of the folders no rule found. `None` finds none of them.
+    pub temp_roots: Option<crate::foldwalk::TempRoots>,
     /// The top-level names of a repository's remote default branch, for the plain-copy finder. `None` finds no plain
     /// copy; the engine gives the reader of `gitobj`, which starts no program.
     pub top_names: Option<&'a mut TopNames<'a>>,
@@ -378,6 +380,9 @@ fn rule_name(tag: u8) -> &'static str {
     match tag {
         0 => "plain-copies",
         1 => "session-scratch",
+        crate::foldwalk::TAG_TEMP_ENTRIES => "temp-entries",
+        crate::foldwalk::TAG_PRIVATE_TMP => "private-tmp-folders",
+        crate::foldwalk::TAG_NO_RULE => "no-rule-folder",
         _ => "worktrees",
     }
 }
@@ -570,6 +575,9 @@ fn walk_once<W: Write>(
     // The session scratch folders are kept as hashes and listed again when they are asked.
     if let Some(root) = job.scratch_root.as_deref() {
         crate::find::scratch_each(root, &mut |p| set.add_listed(&p, 1));
+    }
+    if let Some(t) = job.temp_roots.as_mut() {
+        crate::foldwalk::add_candidates(t, &mut set);
     }
     set.finish();
     let owns = job.owns_cache && setting_names_rust(job.cache_file.as_deref());
@@ -1561,6 +1569,7 @@ mod tests {
         let job = WalkJob {
             roots: vec![dir.join("root").to_string_lossy().into_owned()],
             scratch_root: None,
+            temp_roots: None,
             top_names: None,
             // Turn counts never line up with the choice clock: one walk, at turn 0, the only turn.
             every_turns: 7,
@@ -1607,6 +1616,7 @@ mod tests {
         let job = WalkJob {
             roots: vec![dir.join("root").to_string_lossy().into_owned()],
             scratch_root: None,
+            temp_roots: None,
             top_names: None,
             every_turns: 1,
             cache_file: None,
@@ -1673,6 +1683,7 @@ mod tests {
         let mut job = WalkJob {
             roots: vec![dir.join("root").to_string_lossy().into_owned()],
             scratch_root: None,
+            temp_roots: None,
             top_names: None,
             every_turns: 1,
             cache_file: None,
@@ -1743,6 +1754,7 @@ mod tests {
         let job = WalkJob {
             roots: vec![r],
             scratch_root: None,
+            temp_roots: None,
             top_names: None,
             every_turns: 100,
             cache_file: None,
@@ -1788,6 +1800,7 @@ mod tests {
         let job = WalkJob {
             roots: vec![code],
             scratch_root: Some(root.join("scratch").to_string_lossy().into_owned()),
+            temp_roots: None,
             top_names: Some(&mut top),
             every_turns: 100,
             cache_file: None,
@@ -1862,6 +1875,7 @@ mod tests {
             }),
             look_rules: None,
             scratch_root: None,
+            temp_roots: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
@@ -1921,6 +1935,7 @@ mod tests {
             }),
             look_rules: None,
             scratch_root: None,
+            temp_roots: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(5), Duration::ZERO, Some(job));
@@ -1970,6 +1985,7 @@ mod tests {
             }),
             look_rules: None,
             scratch_root: None,
+            temp_roots: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(6), Duration::ZERO, Some(job));
@@ -2011,6 +2027,7 @@ mod tests {
         let job = WalkJob {
             roots: vec![r],
             scratch_root: None,
+            temp_roots: None,
             top_names: None,
             every_turns: 100,
             cache_file: None,
@@ -2065,6 +2082,7 @@ mod tests {
             ask: None,
             look_rules: None,
             scratch_root: None,
+            temp_roots: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -2127,6 +2145,7 @@ mod tests {
         let job = WalkJob {
             roots: vec![r],
             scratch_root: None,
+            temp_roots: None,
             top_names: None,
             every_turns: 100,
             cache_file: Some(cache),
@@ -2177,6 +2196,7 @@ mod tests {
         let job = WalkJob {
             roots: vec![code],
             scratch_root: Some(scratch.to_string_lossy().into_owned()),
+            temp_roots: None,
             top_names: None,
             every_turns: 100,
             cache_file: Some(cache),
@@ -2267,6 +2287,7 @@ mod tests {
             look_rules: None,
             ask: None,
             scratch_root: None,
+            temp_roots: None,
             top_names: None,
         };
         let mut log = Log::new(Vec::new());
