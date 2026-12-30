@@ -728,6 +728,9 @@ test("rust-no-cargo: the Node engine goes on, the status says why, a second run 
 	assert.equal(st.state, "no-cargo");
 	assert.match(st.why, /cargo not found/);
 	const dir = join(home, ".swarmjanitor");
+	// With no cargo setup names the Node engine once, so a Mac always has an engine that cleans.
+	assert.equal(json(join(dir, "settings.json")).engine, "node");
+	assert.equal(r.changes.filter((c) => c.startsWith("set the engine to node")).length, 1);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const launch = [];
 	const moved = update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? "c2\n" : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });

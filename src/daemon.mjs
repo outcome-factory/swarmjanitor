@@ -476,7 +476,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The running pass's line writer (onSlow): the watch calls it with "hung" when it ends the pass.
 	let openPass = null;
 	const at = { stage: null, stageAt: 0, rule: null, ruleAt: 0 };
+	// While the setting names the Rust engine it looks and judges, and this one runs no pass (the read is kept 5 seconds).
+	let named = { at: -Infinity, value: null };
+	const rustCleans = () => {
+		if (Date.now() - named.at > 5000) named = { at: Date.now(), value: readEngine(dir) === "rust" };
+		return named.value;
+	};
 	const engine = createEngine({
+		idle: rustCleans,
 		onHung: () => (epoch++, openPass?.("hung")),
 		where: () => ({ stage: at.stage, stageMs: at.stage ? Date.now() - at.stageAt : null, lastRule: at.rule, lastRuleMs: at.rule ? Date.now() - at.ruleAt : null }),
 		sample: () => {
@@ -935,7 +942,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				cache.data.heavyAt = Date.now();
 				job("heavy", () => heavyTrial.run()).catch((e) => log({ heavyTrial: { error: String(e?.message ?? e) } }));
 			}
-			if (canary.tick()) {
+			if (!rustCleans() && canary.tick()) {
 				cache.data.canaryAt = Date.now();
 				job("canary", () => engine.runSlow("canary")).catch(() => {});
 			}
@@ -953,8 +960,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			await sampleNode().catch(() => {});
 			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
 			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
-			if (!stopped) {
+			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
+			const attempt = async (key, fn) => {
 				try {
+					return await fn();
+				} catch (e) {
+					log({ [key]: "failed", error: String(e?.message ?? e) });
+				}
+			};
+			if (!stopped)
+				await attempt("choiceHour", async () => {
 					await plantPrograms(dir);
 					const kept = writeChoiceHour(dir, cache.data.choice ?? {});
 					cache.data.choice = { afterId: kept.afterId };
@@ -963,10 +978,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 						cache.data.resultsPrunedAt = Date.now();
 						pruneResults(dir);
 					}
-				} catch (e) {
-					log({ choiceHour: "failed", error: String(e?.message ?? e) });
-				}
-			}
+				});
 			const free = disk.line();
 			try {
 				totals.free(platform.diskSpace().freeBytes);
@@ -976,29 +988,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (claimed && !stopped) log({ claimHour: claimed });
 			rotateLog(join(dir, "engine.log"));
 			removals.hour();
-			try {
-				checkHours(dir, { totals });
-				checkSplits(dir);
-			} catch (e) {
-				log({ historyHour: "failed", error: String(e?.message ?? e) });
-			}
-			// The 11 score numbers against the log, once an hour (score-check.mjs); a fault is one log line.
-			try {
-				scoreHour({ dir });
-			} catch (e) {
-				log({ scoreHour: "failed", error: String(e?.message ?? e) });
-			}
-			// The 3 space-view lines once an hour, from the walk's status.json (space-check.mjs); a fault is one log line.
-			try {
-				spaceHour({ dir });
-			} catch (e) {
-				log({ spaceHour: "failed", error: String(e?.message ?? e) });
-			}
-			try {
-				checkHelp(dir);
-			} catch (e) {
-				log({ helpHour: "failed", error: String(e?.message ?? e) });
-			}
+			await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
+			await attempt("scoreHour", () => scoreHour({ dir }));
+			await attempt("spaceHour", () => spaceHour({ dir }));
+			await attempt("helpHour", () => checkHelp(dir));
 			if (!stopped) await checkTickets();
 		});
 	const hourNext = () => {

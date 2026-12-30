@@ -356,8 +356,16 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 
 	// The Rust preview is built beside the probe; it never holds back the Node engine.
 	const rust = buildRust({ root, dir, git, cargo });
-	if (rust.problem) problems.push(rust.problem);
-	else if (rust.built) changes.push("built the Rust engine (rust/target/release/swarmjanitor-rs)");
+	if (rust.problem) {
+		problems.push(rust.problem);
+		// A Mac that cannot run Rust keeps the Node engine: the setting names it once, so something cleans (the rust.json says why).
+		if (readSetting(dir, "engine") !== "node") {
+			await writeSettings(dir, (o) => {
+				o.engine = "node";
+			});
+			changes.push("set the engine to node: the Rust engine could not be built");
+		}
+	} else if (rust.built) changes.push("built the Rust engine (rust/target/release/swarmjanitor-rs)");
 
 	const jobs = [
 		[LABEL, jobPlist({ nodePath, scriptPath, dir })],
