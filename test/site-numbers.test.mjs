@@ -85,3 +85,17 @@ test("page with part data: each number present shows, a missing one is hidden wi
 	const noHeadline = await page({ status: "ok", impact: { agents_run: 6400 } });
 	assert.deepEqual(noHeadline, { words: { agents: "6.4k" }, state: "empty", said: 1, rightmost: undefined });
 });
+
+test("the bottom row puts each number before its label; the fleet number ends in a plain 'agents' label", () => {
+	const html = readFileSync(new URL("../site/index.html", import.meta.url), "utf8").split('<ul class="facts na-facts"')[1].split("</ul>")[0];
+	const rows = [...html.matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((m) => m[1]);
+	const read = (row) => /^(.*?)<b data-n="(\w+)"[^>]*><\/b>(.*)$/.exec(row).slice(1);
+	assert.deepEqual(rows.map(read), [
+		["", "runs", "runs"],
+		["biggest fleet", "fleet", "agents"],
+		["", "installs", "installs"],
+		["", "active", "active this week"],
+		["", "users", "users"],
+	]);
+	assert.ok(!/data-unit/.test(html), "'agents' is label text, not the bold number style");
+});
