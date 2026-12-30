@@ -55,3 +55,23 @@ test("state-file: renameSync appears only in the state-file module", () => {
 		.sort();
 	assert.deepEqual(hits, ["state-file.mjs"]);
 });
+
+test("state files: a null in sizes.json, spell.json and removals-hour.json gives each reader its empty default", async () => {
+	const { loadSizes } = await import("../src/sizer.mjs");
+	const { memorySpells } = await import("../src/spells.mjs");
+	const { createRemovalsCheck } = await import("../src/results.mjs");
+	const dir = tmp();
+	for (const f of ["sizes.json", "spell.json", "removals-hour.json"]) writeFileSync(join(dir, f), "null\n");
+	assert.equal(loadSizes(dir).size, 0);
+	assert.doesNotThrow(() => memorySpells({ dir }));
+	assert.doesNotThrow(() => createRemovalsCheck({ dir }));
+});
+
+test("state files: no caller reads a state file with JSON.parse(readFileSync", () => {
+	for (const f of ["sizer", "spells", "results", "daemon", "compare", "setup"]) {
+		const text = readFileSync(new URL(`../src/${f}.mjs`, import.meta.url), "utf8");
+		const hits = text.split("\n").filter((l) => l.includes("JSON.parse(readFileSync") && !l.includes("package.json"));
+		assert.deepEqual(hits, [], `src/${f}.mjs`);
+	}
+	assert.doesNotMatch(readFileSync(new URL("../src/setup.mjs", import.meta.url), "utf8"), /^function readJson\(/m);
+});

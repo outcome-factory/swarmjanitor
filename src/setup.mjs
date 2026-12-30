@@ -38,7 +38,7 @@ import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoade
 import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
 import { readSetting, writeSettings } from "./settings.mjs";
-import { writeJson, writeText } from "./state-file.mjs";
+import { readJsonChecked, readJsonHead, writeJson, writeText } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
 
 /** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
@@ -112,24 +112,13 @@ function keepOld(home, kind) {
 	return changes;
 }
 
-/** A JSON file as an object: `{ value }` (null when missing), or `{ error }` when it is not a JSON object. */
-function readJson(file) {
-	const text = readText(file);
-	if (text === null) return { value: null };
-	try {
-		const value = JSON.parse(text);
-		return isObject(value) ? { value } : { error: `${file} is not a JSON object` };
-	} catch (e) {
-		return { error: `${file} is not JSON: ${e.message}` };
-	}
-}
 const jsonText = (v) => `${JSON.stringify(v, null, 2)}\n`;
 
 /** Carries Virama's scripts and the old metrics choice, only where this tool has no setting of its own yet. */
 function carrySettings(home, dir) {
 	const changes = [];
-	const virama = readJson(join(home, ".virama", "config.json")).value ?? {};
-	const tp = readJson(join(home, ".trash-panda", "settings.json")).value ?? {};
+	const virama = readJsonChecked(join(home, ".virama", "config.json")).value ?? {};
+	const tp = readJsonChecked(join(home, ".trash-panda", "settings.json")).value ?? {};
 	const scripts = Object.fromEntries(SCRIPT_KEYS.filter((k) => Array.isArray(virama[k])).map((k) => [k, virama[k]]));
 	if (Object.keys(scripts).length && !existsSync(hooksFile(dir))) {
 		if (Number.isInteger(virama.scriptTimeoutSec)) scripts.scriptTimeoutSec = virama.scriptTimeoutSec;
@@ -146,7 +135,7 @@ function carrySettings(home, dir) {
 /** Edits Claude's settings with `edit(settings)` (it changes the object in place); writes only on a change. */
 function editClaudeSettings(home, edit) {
 	const file = claudeSettingsPath(home);
-	const { value, error } = readJson(file);
+	const { value, error } = readJsonChecked(file);
 	if (error) return { error };
 	const settings = value ?? {};
 	if (settings.hooks !== undefined && !isObject(settings.hooks)) return { error: `${file}: hooks is not an object` };
@@ -256,13 +245,9 @@ function defaultCargo({ cwd, home = homedir() }) {
 }
 /** The walk roots Node keeps in the first line of cache.json (`roots.list`); none when the file or key is missing. */
 function cachedRoots(dir) {
-	try {
-		const head = JSON.parse(readFileSync(join(dir, "cache.json"), "utf8").split("\n")[0]);
-		const list = head?.roots?.list ?? head?.head?.roots?.list;
-		return Array.isArray(list) ? list.filter((r) => typeof r === "string") : [];
-	} catch {
-		return [];
-	}
+	const head = readJsonHead(join(dir, "cache.json"));
+	const list = head?.roots?.list ?? head?.head?.roots?.list;
+	return Array.isArray(list) ? list.filter((r) => typeof r === "string") : [];
 }
 /** The folders of the cached roots that are there and cannot be read now (permission refused). */
 function refusedFolders(dir) {
@@ -277,7 +262,7 @@ function refusedFolders(dir) {
 }
 const rustStatusFile = (dir) => join(dir, "rust.json");
 /** What the last Rust build did: { state: "built" | "failed" | "no-cargo", why, tree } or null. */
-export const rustStatus = (dir) => readJson(rustStatusFile(dir)).value;
+export const rustStatus = (dir) => readJsonChecked(rustStatusFile(dir)).value;
 
 /**
  * Builds the Rust engine in the installed copy `root` with the locked dependencies, only when rust/ or the two json files it embeds changed (their git
@@ -518,14 +503,14 @@ function nodeFilesChanged(root, from, to, git) {
 function engineCode(dir, alive = isAlive) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	if (!pid || !alive(pid)) return undefined;
-	const rec = readJson(join(dir, "engine.json")).value;
+	const rec = readJsonChecked(join(dir, "engine.json")).value;
 	return rec?.pid === pid && typeof rec.code === "string" ? rec.code : null;
 }
 
 /** True while the running engine records a walk (`walkSince` in engine.json) that began under the slow loop's mark ago. */
 function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
-	const rec = readJson(join(dir, "engine.json")).value;
+	const rec = readJsonChecked(join(dir, "engine.json")).value;
 	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < MARKS.slowEveryMs);
 }
 
@@ -575,7 +560,7 @@ const logUpdateProblem = (dir) => (kind, error) => {
 export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir) }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
-	const state = { ...readJson(stateFile).value };
+	const state = { ...readJsonChecked(stateFile).value };
 	const before0 = JSON.stringify(state);
 	const save = () => {
 		if (JSON.stringify(state) === before0) return;

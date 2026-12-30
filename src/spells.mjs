@@ -20,10 +20,10 @@
  * (src/judge.mjs, question 6), so each spell ends within `endWithinMs`.
  */
 
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { writeJson } from "./state-file.mjs";
+import { readJson, writeJson } from "./state-file.mjs";
 
 export const SPELL = { pauseAfterMs: 2 * 60_000, endWithinMs: 5 * 60_000, carryMs: 10 * 60_000 };
 
@@ -75,9 +75,8 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 	// When the pressure last turned critical and has stayed there, or null. An engine's start counts from its first reading.
 	let criticalSince = null;
 	if (dir) {
-		try {
-			carried = JSON.parse(readFileSync(spellFile(dir), "utf8"));
-		} catch {}
+		// The only reader of spell.json.
+		carried = readJson(spellFile(dir));
 	}
 	const iso = (t) => new Date(t).toISOString();
 	const close = (end, cut) => {

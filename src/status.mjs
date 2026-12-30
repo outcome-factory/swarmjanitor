@@ -76,6 +76,7 @@ export function loadStore(dir) {
 		if (t === undefined) shared.set(v, (t = v));
 		return t;
 	};
+	// The only reader of the folders file; it streams, so it keeps its own parse.
 	let fd;
 	try {
 		fd = openSync(foldersFile(dir), "r");
