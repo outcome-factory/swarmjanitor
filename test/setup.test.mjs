@@ -667,9 +667,25 @@ function copyWithRust(tree = { id: "t1" }) {
 		if (cargo.fail) throw new Error("error: made-up compile failure\nmore");
 		write(binary, `binary of ${tree.id}`);
 	};
-	const git = (args) => (args[2] === "rev-parse" && args[3] === "HEAD:rust" ? `${tree.id}\n` : args[2] === "tag" ? "v0.1.0\n" : args[2] === "rev-list" ? "1\n" : args[2] === "rev-parse" ? "c1\n" : "");
+	const git = (args) => (args[2] === "rev-parse" && args[3] === "HEAD:rust" ? args.slice(3).map((r) => (r === "HEAD:rust" ? tree.id : r === "HEAD:src/facts.json" ? (tree.facts ?? "f1") : (tree.makers ?? "m1"))).join("\n") + "\n" : args[2] === "tag" ? "v0.1.0\n" : args[2] === "rev-list" ? "1\n" : args[2] === "rev-parse" ? "c1\n" : "");
 	return { root, cargo, builds, binary, git, tree, script: join(root, "bin", "swarmjanitor.mjs") };
 }
+
+test("rust-rebuilds-with-its-data: a change of only src/facts.json, or only src/makers.json, builds the Rust engine again", () => {
+	for (const key of ["facts", "makers"]) {
+		const { home } = oldWorld();
+		const c = copyWithRust();
+		const dir = join(home, ".swarmjanitor");
+		write(join(dir, "settings.json"), { autoUpdate: true });
+		const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+		up();
+		assert.equal(c.builds.length, 1);
+		assert.deepEqual(up(), { changes: [], problems: [] });
+		c.tree[key] = "changed";
+		assert.deepEqual(up().changes, ["built the Rust engine"], key);
+		assert.equal(c.builds.length, 2, key);
+	}
+});
 
 test("rust-build-command: low priority, locked dependencies, release", () => {
 	const c = rustBuildCommand("/opt/made-up/cargo");

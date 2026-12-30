@@ -279,8 +279,8 @@ const rustStatusFile = (dir) => join(dir, "rust.json");
 export const rustStatus = (dir) => readJson(rustStatusFile(dir)).value;
 
 /**
- * Builds the Rust engine in the installed copy `root` with the locked dependencies, only when rust/ changed (its git
- * tree differs from the one last built) or no binary exists. Never throws and never stops the Node engine: a missing
+ * Builds the Rust engine in the installed copy `root` with the locked dependencies, only when rust/ or the two json files it embeds changed (their git
+ * ids differ from the one last built) or no binary exists. Never throws and never stops the Node engine: a missing
  * cargo or a failed build leaves the last good binary where it is, and rust.json says why (the status). Gives
  * `{ built, problem }`.
  */
@@ -288,7 +288,7 @@ function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
 	if (!existsSync(join(root, "rust", "Cargo.toml"))) return {};
 	let tree = null;
 	try {
-		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", "HEAD:rust"]).trim();
+		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", "HEAD:rust", "HEAD:src/facts.json", "HEAD:src/makers.json"]).trim().split("\n").join(",");
 	} catch {}
 	const last = rustStatus(dir);
 	if (existsSync(rustBinary(root)) && last?.state === "built" && last.tree === tree) return {};
