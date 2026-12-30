@@ -95,6 +95,15 @@ test("every run but a pull request has its own ci group, and the Rust-only scope
 	assert.match(ci, /mac == 'rust'\n\s+run: node ops\/node-tests\.mjs linux \| xargs grep -l "rust\/"/);
 });
 
+test("the ci job does not run after a cancel, so a newer push leaves it cancelled, not red", () => {
+	const gate = ci.slice(ci.indexOf("\n  ci:\n"));
+	assert.match(gate, /^ {4}if: \$\{\{ !cancelled\(\) \}\}$/m);
+	assert.doesNotMatch(gate, /always\(\)/);
+	// A failing or wrongly skipped job still fails it.
+	assert.match(gate, /test "\$LINUX" = success/);
+	assert.match(gate, /test "\$MAC" = success/);
+});
+
 test("the Mac Node test step runs four files at once, but the files that time or measure the engine one at a time", () => {
 	assert.match(job("mac"), /node ops\/node-tests\.mjs mac \| xargs node --test --test-concurrency=4 /);
 	assert.match(job("mac"), /node ops\/node-tests\.mjs mac-serial \| xargs node --test --test-timeout/);

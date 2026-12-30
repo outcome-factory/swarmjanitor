@@ -8,6 +8,7 @@
 use crate::json::{parse, Json};
 use crate::settings::SETTINGS_FILE;
 use crate::sys;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -91,19 +92,56 @@ fn take_lease(dir: &Path) -> Result<bool, std::io::Error> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    // A lease whose holder is gone, or that is too old to be one act, is dropped.
-    let holder = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|t| t.trim().parse::<i32>().ok());
-    let old = std::fs::metadata(&file)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| SystemTime::now().duration_since(t).ok())
-        .is_some_and(|age| age > LEASE_STALE);
-    let own = std::process::id() as i32;
-    if old || holder.is_some_and(|h| h != own && !sys::signal_alive(h)) {
-        let _ = std::fs::remove_file(&file);
+    // A stale lease is moved to a name of its own by a link and an unlink, so of many takers only one gets the file; the
+    // exclusive create above then decides who holds the lease. A file taken that turns out live is put back.
+    let stale = |f: &Path| {
+        let holder = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| t.trim().parse::<i32>().ok());
+        let old = std::fs::metadata(f)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age > LEASE_STALE);
+        let own = std::process::id() as i32;
+        old || holder.is_some_and(|h| h != own && !sys::signal_alive(h))
+    };
+    let Ok(meta) = std::fs::metadata(&file) else {
+        return Ok(false);
+    };
+    if !stale(&file) {
+        return Ok(false);
     }
+    // One taker wins the claim, named by the inode of the stale file; it moves the file to a name of its own by one
+    // link and an unlink (a file that turns out live is put back). The exclusive create above then decides the holder.
+    let claim = dir.join(format!("{LEASE_FILE}.claim.{}", meta.ino()));
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&claim)
+        .is_err()
+    {
+        let old = std::fs::metadata(&claim)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age > LEASE_STALE);
+        if old {
+            let _ = std::fs::remove_file(&claim);
+        }
+        return Ok(false);
+    }
+    let mine = dir.join(format!("{LEASE_FILE}.stale.{}", std::process::id()));
+    if std::fs::hard_link(&file, &mine).is_ok() {
+        let _ = std::fs::remove_file(&file);
+        if stale(&mine) {
+            let _ = std::fs::remove_file(&mine);
+        } else {
+            let _ = std::fs::hard_link(&mine, &file);
+            let _ = std::fs::remove_file(&mine);
+        }
+    }
+    let _ = std::fs::remove_file(&claim);
     Ok(false)
 }
 
@@ -178,16 +216,7 @@ pub fn set_engine(dir: &Path, to: Engine, wait: Duration) -> Result<bool, String
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("settings.json is not read: {e}")),
         };
-        let before = members
-            .iter()
-            .find(|(k, _)| k == "engine")
-            .map_or(Engine::Node, |(_, v)| {
-                if v.as_str() == Some("rust") {
-                    Engine::Rust
-                } else {
-                    Engine::Node
-                }
-            });
+        let before = engine_in(&Json::Obj(members.clone()).render());
         let value = Json::Str(to.name().to_string());
         match members.iter_mut().find(|(k, _)| k == "engine") {
             Some(slot) => slot.1 = value,
@@ -339,11 +368,64 @@ mod tests {
     }
 
     #[test]
+    fn the_switch_reports_a_change_when_it_sets_node_on_a_file_with_no_engine_key() {
+        let d = scratch("nokey");
+        std::fs::write(d.join(SETTINGS_FILE), r#"{"autoUpdate":true}"#).unwrap();
+        assert_eq!(set_engine(&d, Engine::Node, LEASE_WAIT), Ok(true));
+        assert_eq!(set_engine(&d, Engine::Node, LEASE_WAIT), Ok(false));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn two_takers_of_one_stale_lease_leave_exactly_one_holder() {
+        let d = scratch("race");
+        for _ in 0..20 {
+            let file = d.join(LEASE_FILE);
+            std::fs::write(&file, "1\n").unwrap();
+            let old = SystemTime::now() - LEASE_STALE - Duration::from_secs(60);
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let hs: Vec<_> = (0..2)
+                .map(|_| {
+                    let (d, g) = (d.clone(), gate.clone());
+                    std::thread::spawn(move || {
+                        g.wait();
+                        // A taker retries as the engine does; once the stale file is gone one create wins.
+                        let mut got = false;
+                        for _ in 0..3 {
+                            got |= take_lease(&d).unwrap();
+                            if got {
+                                break;
+                            }
+                        }
+                        got
+                    })
+                })
+                .collect();
+            let held = hs
+                .into_iter()
+                .filter(|_| true)
+                .map(|h| h.join().unwrap())
+                .filter(|g| *g)
+                .count();
+            assert_eq!(held, 1);
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn the_switch_keeps_every_other_key_and_never_overwrites_a_file_that_is_not_an_object() {
         let d = scratch("keep");
         let text = r#"{"boards":[{"db":"/b/x.db","worktrees":"/b/wt"}],"autoUpdate":true}"#;
         std::fs::write(d.join(SETTINGS_FILE), text).unwrap();
         std::fs::write(d.join("engine.log"), "line\n").unwrap();
+        assert_eq!(set_engine(&d, Engine::Node, LEASE_WAIT), Ok(true));
         assert_eq!(set_engine(&d, Engine::Rust, LEASE_WAIT), Ok(true));
         assert_eq!(set_engine(&d, Engine::Rust, LEASE_WAIT), Ok(false));
         let got = parse(&std::fs::read_to_string(d.join(SETTINGS_FILE)).unwrap()).unwrap();

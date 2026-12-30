@@ -535,8 +535,9 @@ fn only_the_act_files_act_and_only_as_far_as_they_may() {
     }
     assert!(switch.contains("replace::replace(&file,"));
     assert!(!switch.contains("fs::rename"));
-    assert_eq!(switch.matches("remove_file").count(), 2);
-    // One drops a stale lease; the other is the release, which removes only a lease naming this process.
+    assert_eq!(switch.matches("remove_file").count(), 6);
+    // One drops a stale lease and one is the release, which removes only a lease naming this process; the rest remove
+    // the claim file and the unique name of a stale lease that this taker made.
     assert_eq!(switch.matches("remove_file(&file)").count(), 2);
     assert!(switch.contains("fn release_lease"));
     // No other file signals, sets a priority or takes the lease: the acts are the only users of the system calls.

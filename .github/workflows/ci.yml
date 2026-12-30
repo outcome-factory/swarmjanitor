@@ -29,12 +29,12 @@ jobs:
       mac: ${{ steps.scope.outputs.mac }}
       release: ${{ steps.release.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The full history, so the leak guard can compare this branch's first commit with the base's. A one-commit checkout gives a different first commit and the guard refuses it as old history.
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # The checkout of a pull request is its merge with the base, so the first parent is the base. No renames: both paths of a moved file count.
@@ -63,8 +63,8 @@ jobs:
       - if: steps.scope.outputs.mac != 'none'
         run: cargo test --locked --lib
         working-directory: rust
-      # The Node tests that read files of rust/.
-      - if: steps.scope.outputs.mac != 'none'
+      # The Node tests that read files of rust/. Any other scope runs them in the all-Linux-tests step below.
+      - if: steps.scope.outputs.mac == 'rust'
         run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
       # Every Linux test file that names a path of rust/ (the lease and lock names shared with the Rust engine), also when only rust/ changed.
       - if: steps.scope.outputs.mac == 'rust'
@@ -77,13 +77,13 @@ jobs:
     needs: linux
     if: needs.linux.outputs.mac != 'none'
     runs-on: macos-26
-    # A hung test ends the job here instead of holding the runner.
-    timeout-minutes: 15
+    # A hung test ends the job here instead of holding the runner. The daily scope-all run took up to 960 s, so 15 minutes cut it.
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB (docs/rust.md) on a loop that takes its look.
@@ -134,7 +134,7 @@ jobs:
 
   ci:
     needs: [linux, mac]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
