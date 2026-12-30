@@ -29,6 +29,31 @@ export const writeText = (file, text, opts) => writeAtomic(file, (fd) => writeFi
 /** Writes `data` as one JSON value and a newline; `indent` is the JSON.stringify spacing. */
 export const writeJson = (file, data, { indent, ...opts } = {}) => writeText(file, `${JSON.stringify(data, null, indent)}\n`, opts);
 
+/** A JSON object in `file` as `{ value }` (null when the file is missing), or `{ error }` with the reason when it is not a JSON object. */
+export function readJsonChecked(file) {
+	let text;
+	try {
+		text = readFileSync(file, "utf8");
+	} catch {
+		return { value: null };
+	}
+	try {
+		const value = JSON.parse(text);
+		return value !== null && typeof value === "object" && !Array.isArray(value) ? { value } : { error: `${file} is not a JSON object` };
+	} catch (e) {
+		return { error: `${file} is not JSON: ${e.message}` };
+	}
+}
+
+/** The JSON value on the first line of `file`, or null when it is missing or that line is not JSON. */
+export function readJsonHead(file) {
+	try {
+		return JSON.parse(readFileSync(file, "utf8").split("\n")[0]);
+	} catch {
+		return null;
+	}
+}
+
 /** The JSON value in `file`, or null when it is missing or not JSON. */
 export function readJson(file) {
 	try {

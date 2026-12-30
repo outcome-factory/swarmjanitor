@@ -9,7 +9,7 @@
  * from the engine's start. `computeHour` is pure over the recorded samples, so an hour computed again gives the same.
  */
 import { ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readJson } from "./state-file.mjs";
 import { join } from "node:path";
 
 const MB_DECIMALS = 3;
@@ -123,8 +123,9 @@ const REPORT_MAX_AGE_MS = 2 * 60_000; // two probe asks, which come once a minut
  * verdicts that differ from the Node engine's) counted from its start. Null when it is absent or unreadable.
  */
 export function readRustReport(dir, { now = Date.now, maxAgeMs = REPORT_MAX_AGE_MS } = {}) {
-	try {
-		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+	// The only reader of rust-report.json.
+	const r = readJson(join(dir, REPORT));
+	{
 		if (!r || typeof r !== "object") return null;
 		// A dead preview leaves its last report: older than two probe asks it is no sample, not a free preview.
 		const at = Date.parse(r.at);
@@ -134,8 +135,6 @@ export function readRustReport(dir, { now = Date.now, maxAgeMs = REPORT_MAX_AGE_
 		// preview that has not been rebuilt yet still counts, and the program count it kept stays.
 		if (!Number.isFinite(r.peakFootprintBytes) || !Number.isFinite(r.cpuMs)) return null;
 		return { ...r, own: { mb: r.peakFootprintBytes / 1_048_576, cpuMs: r.cpuMs }, programs: { mb: 0, cpuMs: 0, started: num(r.programsStarted) } };
-	} catch {
-		return null;
 	}
 }
 

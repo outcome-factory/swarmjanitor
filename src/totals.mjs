@@ -108,7 +108,7 @@ const dayFile = (dir, day) => join(totalsDir(dir), `${day}.json.gz`);
 const dayCache = new Map();
 const DAY_CACHE_MAX = 40;
 
-/** A read caches the parsed file by its size, change time and inode: a rewrite (a new file renamed in) misses. */
+/** The only reader of the gzipped day file. A read caches the parsed file by its size, change time and inode: a rewrite (a new file renamed in) misses. */
 function readDayFile(dir, day) {
 	const path = dayFile(dir, day);
 	try {

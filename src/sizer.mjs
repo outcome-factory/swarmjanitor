@@ -6,10 +6,10 @@
  * on a busy Mac a walk is cut by a restart or held by hot memory for hours, and the sizing would wait as long.
  */
 
-import { readFileSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { platform } from "./platform/index.mjs";
-import { writeAtomic } from "./state-file.mjs";
+import { readJson, writeAtomic } from "./state-file.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 
 /**
@@ -32,12 +32,9 @@ export const sizesFile = (dir) => join(dir, "sizes.json");
 
 /** The kept sizes as a Map; empty when the file is missing or unreadable. */
 export function loadSizes(dir) {
-	try {
-		const o = JSON.parse(readFileSync(sizesFile(dir), "utf8"));
-		return new Map(Object.entries(o).filter(([, n]) => Number.isFinite(n)));
-	} catch {
-		return new Map();
-	}
+	// The only reader of sizes.json.
+	const o = readJson(sizesFile(dir));
+	return o && typeof o === "object" ? new Map(Object.entries(o).filter(([, n]) => Number.isFinite(n))) : new Map();
 }
 
 function saveSizes(dir, sizes) {

@@ -76,7 +76,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { writeJson, writeText } from "./state-file.mjs";
+import { readJson, writeJson, writeText } from "./state-file.mjs";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
@@ -879,7 +879,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };
 	}
 	const meterFile = join(dir, "self-meter.json");
-	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()), { held: { load: () => JSON.parse(readFileSync(meterFile, "utf8")), save: (o) => writeJson(meterFile, o) } });
+	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()), { held: { load: () => readJson(meterFile), save: (o) => writeJson(meterFile, o) } });
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
@@ -898,7 +898,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	checkTickets();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
-	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeJson(peakFile, o) };
+	const held = { load: () => readJson(peakFile), save: (o) => writeJson(peakFile, o) };
 	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
 	let sampleNode = async () => {};
 	let lastAsk = null;

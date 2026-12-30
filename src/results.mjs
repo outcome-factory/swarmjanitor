@@ -18,7 +18,7 @@
 
 import { join } from "node:path";
 import { jsonlLog } from "./jsonl-log.mjs";
-import { writeJson } from "./state-file.mjs";
+import { readJson, writeJson } from "./state-file.mjs";
 
 export const resultsFile = (dir) => join(dir, "results.jsonl");
 const KEEP_MS = 60 * 24 * 60 * 60_000;
@@ -51,10 +51,9 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 	const file = join(dir, "removals-hour.json");
 	let n = 0;
 	let stops = 0;
-	try {
-		const kept = JSON.parse(readFileSync(file, "utf8"));
-		if (Number.isFinite(kept.n) && Number.isFinite(kept.stops)) ({ n, stops } = kept);
-	} catch {}
+	// The only reader of removals-hour.json.
+	const kept = readJson(file);
+	if (Number.isFinite(kept?.n) && Number.isFinite(kept?.stops)) ({ n, stops } = kept);
 	const keep = () => {
 		try {
 			mkdirSync(dir, { recursive: true });
