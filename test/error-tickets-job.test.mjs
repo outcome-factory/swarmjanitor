@@ -111,6 +111,13 @@ test("the watch does nothing on a Mac whose settings hold no errorTickets", asyn
 	assert.deepEqual(w.lc.calls, []);
 });
 
+test("a null line in the pass log is skipped, so the failed pass before it still counts", async () => {
+	const w = watched();
+	writeFileSync(logFileOf(w.dir), `${JSON.stringify({ at: new Date(w.at() - 1000).toISOString(), error: "Linear call failed: 401" })}\nnull\n`);
+	await w.watch.check();
+	assert.deepEqual(w.classes(), ["error-tickets:PassFailed"]);
+});
+
 test("a failed pass is named once as error-tickets:PassFailed; a good pass after it names nothing", async () => {
 	const w = watched();
 	writeFileSync(logFileOf(w.dir), `${passLine(w.at() - 60_000)}some shell noise\n${JSON.stringify({ at: new Date(w.at() - 1000).toISOString(), error: "Linear call failed: 401" })}\n`);

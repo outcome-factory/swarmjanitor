@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scratchDir } from "./_lib/scratch-dir.mjs";
 import { openCache } from "../src/cache.mjs";
 import { runDaemon } from "../src/daemon.mjs";
 import { JUDGE_KINDS, judge, useRules } from "../src/judge.mjs";
@@ -87,7 +88,7 @@ test("rules-one-file: a new rule file is found and judged by the slow loop with 
 	const t = new Date(Date.now() - 120 * MIN);
 	utimesSync(old, t, t);
 	const look = { cwds: [], openPaths: [], procs: [] };
-	const settings = mkdtempSync(join(tmpdir(), "settings-"));
+	const settings = scratchDir("settings");
 	const registry = createRegistry({ dir: rulesDir({ "idle-checkout.mjs": CHECKOUT_RULE }), settings: rulesFile(settings), taken: JUDGE_KINDS });
 	await registry.load();
 	useRules(() => registry.current());
@@ -114,7 +115,7 @@ test("rules-switch-and-marks: the user's file turns a rule off and sets its mark
 	writeFileSync(join(item, "build.stamp"), "");
 	const t = new Date(Date.now() - 120 * MIN);
 	utimesSync(item, t, t);
-	const settings = rulesFile(mkdtempSync(join(tmpdir(), "settings-")));
+	const settings = rulesFile(scratchDir("settings"));
 	const lines = [];
 	const registry = createRegistry({ dir: rulesDir({ "idle-checkout.mjs": CHECKOUT_RULE }), settings, taken: JUDGE_KINDS, log: (o) => lines.push(o) });
 	await registry.load();
