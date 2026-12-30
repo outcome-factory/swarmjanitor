@@ -41,6 +41,10 @@ pub trait Os {
     fn priority(&mut self, pid: i32, how: Priority) -> Sent;
     fn alive(&mut self, pid: i32) -> bool;
     fn sleep(&mut self, ms: u64);
+    /// `(cpu_ms, footprint_kb)` of one process now; `None` when it cannot be read.
+    fn usage(&mut self, _pid: i32) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// The real system.
@@ -63,6 +67,9 @@ impl Os for RealOs {
     fn sleep(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
     }
+    fn usage(&mut self, pid: i32) -> Option<(u64, u64)> {
+        sys::pid_cpu_footprint(pid)
+    }
 }
 
 /// How an end came out.
@@ -73,18 +80,26 @@ pub enum Ended {
     No(String),
 }
 
-fn same(os: &mut dyn Os, t: &Target) -> bool {
-    // A list that cannot be read is no proof the process is still the same one: nothing more is sent.
-    os.processes().is_some_and(|l| {
+/// Whether the id still belongs to the process: `None` when the list cannot be read, which proves neither.
+fn same_known(os: &mut dyn Os, t: &Target) -> Option<bool> {
+    os.processes().map(|l| {
         l.iter()
             .any(|p| p.pid == t.pid && p.started_ms == t.started_ms)
     })
 }
 
+fn same(os: &mut dyn Os, t: &Target) -> bool {
+    same_known(os, t) == Some(true)
+}
+
+const UNREAD: &str = "the process list could not be read";
+
 /// Ends the process `t` while its id still belongs to it.
 fn end_process(os: &mut dyn Os, t: &Target, wait_ms: u64, poll_ms: u64) -> Ended {
-    if !same(os, t) {
-        return Ended::No(GONE.to_string());
+    match same_known(os, t) {
+        None => return Ended::No(UNREAD.to_string()),
+        Some(false) => return Ended::No(GONE.to_string()),
+        Some(true) => {}
     }
     match os.signal(t.pid, SIGTERM) {
         Sent::Gone => return Ended::Stopped,
@@ -95,8 +110,10 @@ fn end_process(os: &mut dyn Os, t: &Target, wait_ms: u64, poll_ms: u64) -> Ended
     while waited < wait_ms {
         os.sleep(poll_ms);
         waited += poll_ms;
-        if !same(os, t) {
-            return Ended::Stopped;
+        match same_known(os, t) {
+            None => return Ended::No(UNREAD.to_string()),
+            Some(false) => return Ended::Stopped,
+            Some(true) => {}
         }
     }
     match os.signal(t.pid, SIGKILL) {
@@ -310,6 +327,7 @@ mod tests {
         rows: Vec<Process>,
         gone: bool,
         gone_on_term: bool,
+        unread: bool,
         calls: Vec<String>,
         slept: u64,
     }
@@ -320,6 +338,7 @@ mod tests {
                 rows,
                 gone: false,
                 gone_on_term: false,
+                unread: false,
                 calls: Vec::new(),
                 slept: 0,
             }
@@ -328,6 +347,9 @@ mod tests {
 
     impl Os for Fake {
         fn processes(&mut self) -> Option<Vec<Process>> {
+            if self.unread {
+                return None;
+            }
             Some(if self.gone {
                 Vec::new()
             } else {
@@ -430,6 +452,19 @@ mod tests {
         );
         assert_eq!(stubborn.calls, ["sig15 77", "sig9 77"]);
         assert_eq!(stubborn.slept, STOP_WAIT_MS);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_end_with_no_readable_list_is_not_reported_as_stopped() {
+        let d = scratch("unread", "rust");
+        let mut os = Fake::new(vec![proc(77, 1000)]);
+        os.unread = true;
+        assert_eq!(
+            Acts::new(&d).end(&mut os, &target(77, 1000, &[])),
+            Ok(Ended::No(UNREAD.to_string()))
+        );
+        assert!(os.calls.is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

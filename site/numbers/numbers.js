@@ -56,6 +56,9 @@ function show(words) {
 	}
 	const listed = ["runs", "fleet", ...reach].filter((k) => words[k] !== NOT_ENOUGH);
 	sec.querySelector(".na-facts").hidden = listed.length === 0;
+	// An odd count of lines leaves the last one alone in a two-column row on a phone: it takes the whole row.
+	const shown = [...sec.querySelectorAll(".na-facts li")].filter((li) => !li.hidden);
+	shown.forEach((li, k) => li.classList.toggle("na-lone", shown.length % 2 === 1 && k === shown.length - 1));
 	const lead = words.gb !== NOT_ENOUGH;
 	root.dataset.state = lead ? "ready" : "empty";
 	if (!lead) { fill(false); pose.src = "art/hide.webp"; return; }

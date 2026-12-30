@@ -5,7 +5,7 @@
  */
 
 import { platform } from "../platform/index.mjs";
-import { isScriptHost, withoutLiveSession } from "../shapes.mjs";
+import { isScriptHost, withoutLiveSession, withoutRelaunched } from "../shapes.mjs";
 import { ruleFacts } from "../facts.mjs";
 import { KINDS } from "../kinds.mjs";
 
@@ -23,8 +23,8 @@ export function testShaped(command) {
 export default {
 	...ruleFacts("orphan-test-run"),
 	kind: KINDS.tests,
-	find({ processes, scratchRoot = platform?.scratchRoot?.() }) {
-		return withoutLiveSession(processes.filter((p) => testShaped(p.command)), processes, scratchRoot);
+	find({ processes, now = Date.now(), scratchRoot = platform?.scratchRoot?.() }) {
+		return withoutRelaunched(withoutLiveSession(processes.filter((p) => testShaped(p.command)), processes, scratchRoot), processes, now);
 	},
 	idle({ started, now }, { graceMinutes }) {
 		return now - started >= graceMinutes * 60_000 ? null : `started less than ${graceMinutes} minutes ago`;

@@ -206,7 +206,7 @@
 			{
 				"pid": 1400,
 				"verdict": "keep",
-				"reason": "started less than 2 minutes ago"
+				"reason": "started less than 10 minutes ago"
 			}
 		],
 		"left": []
