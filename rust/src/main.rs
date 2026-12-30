@@ -240,6 +240,7 @@ fn main() {
     }
     // The walk removes the folders its judge lets go through the same cleaner as the process job, so `report.json` has one writer.
     let mut walking = swarmjanitor::clean::CleaningJudge::shared(judging, cleaner.clone());
+    let job_roots = roots.clone();
     let job = run::WalkJob {
         roots,
         top_names: Some(&mut top),
@@ -259,6 +260,7 @@ fn main() {
         }),
         look_rules: Some(&mut look_rules),
         scratch_root: Some(run::scratch_root()),
+        temp_roots: Some(temp_roots(uid, &job_roots)),
     };
     // The transcript owner pass takes the history stream each turn and refreshes the reader when it named something.
     let mut history_events = || swarmjanitor::take_history_dirty();
@@ -339,4 +341,34 @@ fn cached_roots(file: &std::path::Path) -> Vec<String> {
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     log.write(&[("engine", Value::Str("rust")), ("error", Value::Str(why))]);
     std::process::exit(2);
+}
+
+/// The places of the three folder rules the walk adds to the repository folders: the user temp folder, the shared temp
+/// folder, and the backstop roots (the temp folder, Claude's scratch folder and each walk root that is no checkout).
+fn temp_roots(uid: u32, roots: &[String]) -> swarmjanitor::foldwalk::TempRoots {
+    let real = |p: &str| {
+        std::fs::canonicalize(p)
+            .map_or_else(|_| p.to_string(), |c| c.to_string_lossy().into_owned())
+    };
+    let user_temp = std::env::temp_dir().to_string_lossy().into_owned();
+    let scratch = run::scratch_root();
+    let mut backstop = vec![real(&user_temp), real(&scratch)];
+    backstop.extend(
+        roots
+            .iter()
+            .filter(|r| std::fs::symlink_metadata(format!("{r}/.git")).is_err())
+            .map(|r| real(r)),
+    );
+    backstop.sort();
+    backstop.dedup();
+    swarmjanitor::foldwalk::TempRoots {
+        user_temp: Some(user_temp.clone()),
+        shared_temp: Some("/private/tmp".to_string()),
+        backstop,
+        uid,
+        skip: vec![scratch, user_temp],
+        user_temp_ok: swarmjanitor::temprules::is_user_temp_root,
+        shared_temp_ok: swarmjanitor::temprules::is_shared_temp_root,
+        next: 0,
+    }
 }

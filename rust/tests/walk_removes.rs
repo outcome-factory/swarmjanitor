@@ -68,6 +68,7 @@ fn walk(tag: &str, engine: &str) -> (PathBuf, Vec<String>, String) {
         look_rules: None,
         ask: None,
         scratch_root: Some(scratch.to_string_lossy().into_owned()),
+        temp_roots: None,
         top_names: None,
     };
     let mut log = Log::new(Vec::new());

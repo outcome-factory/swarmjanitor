@@ -98,6 +98,7 @@ fn run_loop(tag: &str, engine: &str) -> (PathBuf, PathBuf, Vec<String>) {
         look_rules: None,
         ask: None,
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
     };
     let mut log = Log::new(Vec::new());
