@@ -35,7 +35,7 @@ pub const FULL_MISS_GAP_S: u64 = WALK_EVERY_S;
 pub const MEMORY_BAR_BYTES: u64 = 5 * 1024 * 1024;
 /// Memory bar of the idle binary, in bytes (2 MB).
 pub const IDLE_MEMORY_BAR_BYTES: u64 = 2 * 1024 * 1024;
-/// The report file the preview rewrites each turn, in the settings folder (`rust-report.json`).
+/// The report file the Rust engine rewrites each turn, in the settings folder (`rust-report.json`).
 pub const REPORT_FILE: &str = "rust-report.json";
 /// The engine version in the log.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

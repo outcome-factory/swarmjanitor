@@ -1,6 +1,6 @@
 //! What the user's settings add to the look: the boards whose runs own folders (`settings.json`, `boards`), the owner
 //! commands it names (`ownerCommands`) and the apps the user protects (`rules.json`, `protected`). Port of the readers
-//! in `src/settings.mjs` and `userProtected` of `src/protected.mjs`. It only reads. The preview starts no program, so an
+//! in `src/settings.mjs` and `userProtected` of `src/protected.mjs`. It only reads and starts no program, so an
 //! owner command is kept as named (`commands`); the look runs it for each folder it judges.
 
 use crate::json::{parse, Json};

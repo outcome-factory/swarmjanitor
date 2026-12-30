@@ -1,4 +1,4 @@
-//! The saved facts of the Node engine's choices, judged again in preview. Node saves one line for each item it judged
+//! The saved facts of the Node engine's choices, judged again by the Rust engine. Node saves one line for each item it judged
 //! (`choice-facts.jsonl`, `src/choices.mjs`); this part reads the lines it has not judged, gives its own verdict from the
 //! facts alone and appends it to `choice-rust.jsonl`. It reads no disk, starts no program, ends nothing and removes
 //! nothing: the verdict is only written down, and the Node engine's hourly compare puts the two side by side.

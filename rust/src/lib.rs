@@ -1,4 +1,4 @@
-//! The Rust engine of Swarm Janitor, in preview.
+//! The Rust engine of Swarm Janitor.
 //!
 //! The `engine` setting picks the engine that cleans, "node" or "rust" (`engineswitch.rs`). The acts of `act.rs` run
 //! only while the setting names "rust" at the moment of the act; with "node" this crate reads and logs, writes `spell.json`

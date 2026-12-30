@@ -908,7 +908,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();
 	const starts = countStarts();
-	// The facts of each choice are saved on this Mac for the Rust preview to judge again; the hour compares the two.
+	// The facts of each choice are saved on this Mac for the Rust engine to judge again; the hour compares the two.
 	setFactsSink(createFactsLog(dir).sink);
 	// One ask a minute: the self line's reading takes the probe's reply, and the compare sample is made from it.
 	sampleNode = async (ask = probe?.cpuMs()) => {

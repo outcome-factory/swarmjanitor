@@ -2,8 +2,8 @@
 //! line (`cpuSpells` in `src/heat.mjs`). From each reading it decides whether the Mac is hot or cool, which fast pass
 //! to start and which lines to log, the same as Node does for the same readings (`test/cases/heat/readings.json`).
 //!
-//! It only decides and describes. The preview logs the verdict lines; it never writes the verdict or status file,
-//! and it acts on no process.
+//! It only decides and describes. The Rust engine logs the verdict lines; it never writes the Node verdict or status
+//! file, and this part acts on no process (`clean.rs` does the acts).
 
 use crate::log::Obj;
 use crate::readings::Pressure;

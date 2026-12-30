@@ -1,13 +1,13 @@
 /**
- * src/choices.mjs — the same-choice compare: the Node engine saves the facts of each item it judges, the Rust preview
- * judges the same facts and ends and removes nothing, and each hour the two verdicts of each compared item become one
+ * src/choices.mjs — the same-choice compare: the Node engine saves the facts of each item it judges, the Rust engine
+ * judges the same facts again (this pass ends and removes nothing; the Rust cleaner acts on its own judge), and each hour the two verdicts of each compared item become one
  * line of `results.jsonl` (src/results.mjs).
  *
  * Saved facts (`choice-facts.jsonl`, the settings folder, this Mac only): one small JSON line for each item, with every
  * removed folder and stopped program and a sample of the kept ones. A line holds the kind, the last part of the folder
  * path or the program's file name, whether the owner could be read, the owner's state, the number of the judge question
  * that kept it, and Node's verdict. It holds no transcript text and no full path, and it never leaves the Mac. The file is
- * rolled at `ROLL_BYTES` (the old one is replaced), so the facts stay under 2 * ROLL_BYTES; the Rust preview's answers
+ * rolled at `ROLL_BYTES` (the old one is replaced), so the facts stay under 2 * ROLL_BYTES; the Rust engine's answers
  * (`choice-rust.jsonl`) stay under 2 * 2 MB, both far below 20 MB.
  *
  * Groups: folder-removed, folder-kept, program-stopped, program-kept. About 5 programs are stopped in 6 hours, so
@@ -82,7 +82,7 @@ const lines = (dir, [old, current]) => jsonlLog(join(dir, current), { oldFile: j
 const groupOf = (f) => `${f.kind}-${f.node === "keep" ? "kept" : f.kind === "folder" ? "removed" : "stopped"}`;
 
 /**
- * The hour's readings: each saved item that the Rust preview has judged and that is newer than `afterId`, one reading each.
+ * The hour's readings: each saved item that the Rust engine has judged and that is newer than `afterId`, one reading each.
  * Gives `{ readings, lastId, groups }`; at most `HOUR_LIMIT`, oldest first, and a group only gets what it holds.
  */
 export function compareChoices(dir, { afterId = "", now = Date.now() } = {}) {
