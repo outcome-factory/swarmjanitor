@@ -523,6 +523,24 @@ pub fn walk_look_spec(dir: &std::path::Path) -> LookSpec {
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
+static TP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn trace_peak(l: &str) {
+    if std::env::var_os("SJ_TRACE").is_some() {
+        let r = crate::report::Reading::take();
+        let o = TP.swap(r.peak, std::sync::atomic::Ordering::Relaxed);
+        if r.peak > o {
+            eprintln!("PEAKUP {l} {} -> {} now={}", o, r.peak, r.footprint);
+        }
+    }
+}
+pub fn trace(l: &str) {
+    trace_peak(l);
+    if std::env::var_os("SJ_TRACE").is_some() {
+        let r = crate::report::Reading::take();
+        eprintln!("TRACE {l} now={} peak={}", r.footprint, r.peak);
+    }
+}
+
 fn walk_once<W: Write>(
     log: &mut Log<W>,
     walker: &mut Walker,
@@ -538,6 +556,7 @@ fn walk_once<W: Write>(
         choice.tick();
     };
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
+    trace("start");
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
         let pass = walker.pass_root(root, &mut pacer, &mut |_| {});
@@ -549,6 +568,7 @@ fn walk_once<W: Write>(
     // each repository and the session scratch folders, and the plain copies when the loop was given the names reader. The
     // repositories are packed and read once; only the candidates are kept, sorted, and asked by search.
     let found = find_found(&job.roots);
+    trace("found");
     let any_found = !found.is_empty();
     // Each candidate keeps the rule that found it, as Node's `item.rule` does: the rules load by file name, so a folder
     // two rules find is asked under the first (plain copies, then session scratch, then worktrees).
@@ -572,6 +592,8 @@ fn walk_once<W: Write>(
         j.note_plain(plain_of);
     }
     drop(found);
+    crate::give_back_memory();
+    trace("plain+drop");
     // The session scratch folders are kept as hashes and listed again when they are asked.
     if let Some(root) = job.scratch_root.as_deref() {
         crate::find::scratch_each(root, &mut |p| set.add_listed(&p, 1));
@@ -580,6 +602,7 @@ fn walk_once<W: Write>(
         crate::foldwalk::add_candidates(t, &mut set);
     }
     set.finish();
+    trace("scratch+finish");
     let owns = job.owns_cache && setting_names_rust(job.cache_file.as_deref());
     let cache = if owns {
         job.cache_file.as_deref().and_then(read_cache)
@@ -632,6 +655,7 @@ fn walk_once<W: Write>(
         None => Default::default(),
     };
     let mut known = verdicts.len();
+    trace("cache-read");
     let mut keeps = LookKeeps::from_head(&head);
     let now = now_ms();
     let candidate = |p: String| {
@@ -675,6 +699,7 @@ fn walk_once<W: Write>(
         rule_of: &rule_of,
     });
     let mut slow = SlowPass::default();
+    trace("pre-judge");
     let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own, mut reused) =
         (0i64, 0i64, 0i64, 0i64, 0i64);
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
@@ -860,6 +885,7 @@ fn walk_once<W: Write>(
         }
     }
     report.candidates += slow.candidates as u64;
+    trace("judged");
     report.asked += slow.checked as u64;
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
@@ -1074,6 +1100,7 @@ impl Choice {
         }
         let cpu0 = crate::cpu_ms();
         self.judged += crate::choice::pass(dir);
+        crate::give_back_memory();
         self.cpu_ms += crate::cpu_ms() - cpu0;
     }
 }
@@ -1142,6 +1169,7 @@ fn run_inner<W: Write>(
     while turns.is_none_or(|n| done < n) {
         // The saved choice facts are judged on their own clock, before the walk, so a long first walk does not hold them.
         choice_turn(log, &mut choice);
+        trace_peak("choice-top");
         if let Some(w) = watching.as_mut() {
             let t = w.source.now_ms();
             let reading = Reading {
@@ -1169,6 +1197,8 @@ fn run_inner<W: Write>(
             if done % j.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 walk_once(log, &mut walker, j, &mut report, &mut kept_at, &mut choice);
+                crate::give_back_memory();
+                trace_peak("walk_once-end");
                 // One line in `results.jsonl` for each full pass, beside the report file.
                 if let Some(dir) = report_file.and_then(Path::parent) {
                     crate::fullpass::append(
@@ -1185,16 +1215,21 @@ fn run_inner<W: Write>(
                 passed = true;
             } else {
                 events_once(log, &mut walker, j);
+                crate::give_back_memory();
+                trace_peak("events_once");
             }
             transcript_turn(log, j, done);
+            trace_peak("transcript_turn");
         }
         if let Some(t) = transcripts.as_mut() {
             transcripts_once(log, t, done == 0);
+            trace_peak("transcripts_once");
         }
         if let Some(t) = job.as_ref().and_then(|j| j.transcripts.clone()) {
             if done % crate::consts::TRANSCRIPT_LOOK_EVERY_S == 0 {
                 let cpu0 = crate::cpu_ms();
                 let opened = t.borrow_mut().look();
+                trace_peak("transcripts-look");
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("transcripts")),
@@ -1209,6 +1244,7 @@ fn run_inner<W: Write>(
                 let list = (p.read)();
                 let seen: Vec<Seen> = list.iter().map(Seen::from).collect();
                 spells.saw_processes(&seen);
+                trace_peak("processes");
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
@@ -1218,6 +1254,7 @@ fn run_inner<W: Write>(
                 if let (Some(l), false) = (p.look.as_mut(), list.is_empty()) {
                     let cpu0 = crate::cpu_ms();
                     let all = (l.all)();
+                    trace_peak("look-all");
                     let total = all.len();
                     l.source.set_heat(watch.mem_hot(), watch.cpu_hot());
                     l.source.set_critical_since(watch.critical_since());
@@ -1264,6 +1301,7 @@ fn run_inner<W: Write>(
                             judged
                         }
                     };
+                    trace_peak("look-judged");
                     log.write(&[
                         ("engine", Value::Str("rust")),
                         ("event", Value::Str("look")),
@@ -1280,6 +1318,7 @@ fn run_inner<W: Write>(
             if done % o.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let asked = (o.pass)();
+                trace_peak(o.name);
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("owners")),
@@ -1291,6 +1330,7 @@ fn run_inner<W: Write>(
         }
         if let Some(s) = spell.as_mut() {
             let pressure = (s.level)().and_then(Pressure::from_level);
+            trace_peak("spells");
             if let Some(line) = spells.update(now_ms(), pressure) {
                 log.write_object(&line);
             }
