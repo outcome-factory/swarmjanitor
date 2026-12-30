@@ -10,7 +10,8 @@
  * and named in the log; a file that is not JSON is refused and the last good settings hold.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isAlive } from "./proc.mjs";
 import { writeJson } from "./state-file.mjs";
@@ -83,6 +84,9 @@ const LEASE_WAIT_MS = 30_000;
 const LEASE_POLL_MS = 25;
 const leaseFile = (dir) => join(dir, LEASE_FILE);
 
+/** A lease whose holder is gone, or that is too old to be one act, is stale. */
+const isStale = (st, holder) => Date.now() - st.mtimeMs > LEASE_STALE_MS || (Number.isInteger(holder) && holder !== process.pid && !isAlive(holder));
+
 function takeLease(dir) {
 	try {
 		const fd = openSync(leaseFile(dir), "wx");
@@ -92,11 +96,34 @@ function takeLease(dir) {
 	} catch (e) {
 		if (e.code !== "EEXIST") throw e;
 	}
-	// A lease whose holder is gone, or that is too old to be one act, is dropped.
+	// A stale lease is taken over by one taker: the claim file is named by the inode of the stale file and made with an
+	// exclusive create, so of many takers one wins. The winner moves the file to a name of its own by one atomic rename
+	// (a file that turns out live is put back); the exclusive create above then decides who holds the lease.
+	const mine = join(dir, `${LEASE_FILE}.stale.${process.pid}.${randomBytes(6).toString("hex")}`);
+	let claim;
 	try {
-		const holder = Number.parseInt(readFileSync(leaseFile(dir), "utf8"), 10);
-		const old = Date.now() - statSync(leaseFile(dir)).mtimeMs > LEASE_STALE_MS;
-		if (old || (Number.isInteger(holder) && holder !== process.pid && !isAlive(holder))) unlinkSync(leaseFile(dir));
+		const st = statSync(leaseFile(dir));
+		if (!isStale(st, Number.parseInt(readFileSync(leaseFile(dir), "utf8"), 10))) return false;
+		claim = join(dir, `${LEASE_FILE}.claim.${st.ino}`);
+		try {
+			closeSync(openSync(claim, "wx"));
+		} catch (e) {
+			if (e.code === "EEXIST" && Date.now() - statSync(claim).mtimeMs > LEASE_STALE_MS) unlinkSync(claim);
+			return false;
+		}
+		renameSync(leaseFile(dir), mine);
+		if (isStale(statSync(mine), Number.parseInt(readFileSync(mine, "utf8"), 10))) unlinkSync(mine);
+		else {
+			linkSync(mine, leaseFile(dir));
+			unlinkSync(mine);
+		}
+	} catch {
+		try {
+			unlinkSync(mine);
+		} catch {}
+	}
+	try {
+		if (claim) unlinkSync(claim);
 	} catch {}
 	return false;
 }
