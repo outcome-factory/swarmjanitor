@@ -78,7 +78,7 @@ function reachedRoots(opts) {
 }
 
 /** The never-reached folder `path` is in, equals or holds, as `{ name, holds }` (`holds`: path only holds it), or null. Links are followed. */
-export function neverReachedAt(path, opts = {}) {
+function neverReachedAt(path, opts = {}) {
 	const paths = [...new Set([path, real(path)].map(key))];
 	if (paths.some((p) => TRASH.test(p))) return { name: "the Trash", holds: false };
 	for (const [name, roots] of reachedRoots(opts)) {
