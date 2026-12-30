@@ -2,7 +2,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync as makeTempDir, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,13 @@ import { openCache } from "../src/cache.mjs";
 import { MARKS, createEngine } from "../src/engine.mjs";
 import { folderFinders } from "../src/rules.mjs";
 import { AGING_MS, FAILED_MAX_MS, GOING_MAX, HAND_EVERY_MS, agingUntil, lookPrint, slowPass, whileKeep } from "../src/slow.mjs";
+
+// The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
+const mkdtempSync = (prefix) => {
+	const dir = makeTempDir(prefix);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	return dir;
+};
 
 const item = (path, state) => ({ path, print: () => state.print, check: async () => (state.checks++, state.keep) });
 

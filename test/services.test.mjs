@@ -4,12 +4,19 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync as makeTempDir, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseJobs } from "../src/launchd.mjs";
 import { SERVICE_MARKS, SERVICES, parseCpu, readRecord, recordFile, restoreAll, serviceList, serviceSettings, servicesGuard } from "../src/services.mjs";
+
+// The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
+const mkdtempSync = (prefix) => {
+	const dir = makeTempDir(prefix);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	return dir;
+};
 
 const UID = 501;
 const APP = "/Applications/Swarm Janitor.app";

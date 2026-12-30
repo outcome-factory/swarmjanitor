@@ -322,19 +322,14 @@ fn a_crash_in_the_middle_of_a_removal_leaves_a_folder_no_later_act_trusts() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
-fn a_broken_settings_file_or_one_of_the_other_engine_lets_no_act_run() {
-    let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("empty", b"".to_vec()),
-        ("cut", br#"{"engine":"ru"#.to_vec()),
+fn a_setting_that_names_the_other_engine_lets_no_act_run_and_a_broken_one_means_the_default() {
+    // A value that is not exactly "rust" names the Node engine: no act runs.
+    let node_cases: Vec<(&str, Vec<u8>)> = vec![
         ("upper", br#"{"engine":"Rust"}"#.to_vec()),
         ("number", br#"{"engine":1}"#.to_vec()),
-        ("null", br#"{"engine":null}"#.to_vec()),
-        ("array", br#"["rust"]"#.to_vec()),
         ("node", br#"{"engine":"node"}"#.to_vec()),
-        ("bytes", vec![0xff, 0xfe, 0x00, b'r', b'u', b's', b't']),
-        ("nested", br#"{"x":{"engine":"rust"}}"#.to_vec()),
     ];
-    for (tag, text) in cases {
+    for (tag, text) in node_cases {
         let d = settings(&format!("set-{tag}"), &text);
         let folder = d.join("work");
         std::fs::create_dir_all(&folder).unwrap();
@@ -351,12 +346,23 @@ fn a_broken_settings_file_or_one_of_the_other_engine_lets_no_act_run() {
         assert!(folder.exists(), "{tag}");
         std::fs::remove_dir_all(&d).unwrap();
     }
-    // No settings file at all, and one that is a folder.
-    for tag in ["missing", "folder"] {
-        let d = rust_settings(&format!("set-{tag}"));
-        std::fs::remove_file(d.join("settings.json")).unwrap();
-        if tag == "folder" {
-            std::fs::create_dir(d.join("settings.json")).unwrap();
+    // No key, a null key, a broken file, no file: the default, which is Rust, as the Node engine reads it.
+    let default_cases: Vec<(&str, Option<Vec<u8>>)> = vec![
+        ("empty", Some(b"".to_vec())),
+        ("cut", Some(br#"{"engine":"ru"#.to_vec())),
+        ("null", Some(br#"{"engine":null}"#.to_vec())),
+        ("array", Some(br#"["rust"]"#.to_vec())),
+        (
+            "bytes",
+            Some(vec![0xff, 0xfe, 0x00, b'r', b'u', b's', b't']),
+        ),
+        ("nested", Some(br#"{"x":{"engine":"node"}}"#.to_vec())),
+        ("missing", None),
+    ];
+    for (tag, text) in default_cases {
+        let d = settings(&format!("set-{tag}"), text.as_deref().unwrap_or(b""));
+        if text.is_none() {
+            std::fs::remove_file(d.join("settings.json")).unwrap();
         }
         let folder = d.join("work");
         std::fs::create_dir_all(&folder).unwrap();
@@ -366,11 +372,7 @@ fn a_broken_settings_file_or_one_of_the_other_engine_lets_no_act_run() {
             judged.as_deref(),
             &mut go(),
         );
-        assert!(
-            matches!(r, Err(Refused::OtherEngine(Engine::Node))),
-            "{tag}"
-        );
-        assert!(folder.exists());
+        assert!(r.is_ok(), "{tag}: {r:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
@@ -498,7 +500,7 @@ fn attack_both_engines() {
 
 #[test]
 fn attack_broken_settings() {
-    a_broken_settings_file_or_one_of_the_other_engine_lets_no_act_run();
+    a_setting_that_names_the_other_engine_lets_no_act_run_and_a_broken_one_means_the_default();
     println!("attack-pass broken-settings");
 }
 
