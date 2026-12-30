@@ -67,6 +67,8 @@ test("engine-memory-slow-pass: a slow pass of 2,000 candidates with the dev Mac'
 	const root = mkdtempSync(join(tmpdir(), "slow-pass-"));
 	for (let i = 0; i < FOLDERS; i++) mkdirSync(join(root, `desk-test-${String(i).padStart(6, "0")}`));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
+	// The Node engine acts and walks only while the setting names it.
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	plantOldCache(dir, root);
 	plantSessions(root);
 	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none") }, stdio: ["ignore", "pipe", "inherit"] });
