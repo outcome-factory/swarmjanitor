@@ -20,10 +20,19 @@ fn orphan(pid: i32, command: &str) -> Process {
     }
 }
 
+/// The system's readers, with a launchd that runs one job, none of the planted processes.
+fn planted() -> Readers {
+    Readers {
+        jobs: || Some([999_999].into()),
+        ..Readers::default()
+    }
+}
+
 fn source(dir: &std::path::Path) -> LookSource {
     let facts = dir.join("facts.json");
     std::fs::write(&facts, include_str!("../../src/facts.json")).unwrap();
     LookSource::new(Some(facts), 501)
+        .with_readers(planted())
         .with_home(Some("/Users/test".into()))
         .with_clock(NOW, vec!["/tmp".into()])
 }
@@ -105,6 +114,34 @@ fn a_process_a_rule_finds_but_the_loop_did_not_list_as_a_candidate_is_judged_too
     assert_eq!(got, vec![(200, "orphan-test-run".to_string())]);
 }
 
+#[test]
+fn a_job_launchd_runs_is_kept_by_a_rule_that_names_it_and_so_is_all_when_launchd_gives_no_answer() {
+    // A job's program in a package runner's folder looks like a leftover tool server: its parent is launchd too.
+    let job = orphan(300, "npx -y @planted/files-server");
+    let child = Process {
+        ppid: 300,
+        ..orphan(301, "node --test planted-finished.test.mjs")
+    };
+    let leftover = orphan(302, "npx -y @planted/other-server");
+    let list = [job, child, leftover];
+    let ended = |name: &str, jobs: fn() -> Option<std::collections::HashSet<i32>>| {
+        let dir = dir_for(name);
+        let src = source_in(&dir, "/Users/test").with_readers(Readers { jobs, ..planted() });
+        let got = run_once(&src, &list);
+        let _ = std::fs::remove_dir_all(&dir);
+        got
+    };
+    assert_eq!(
+        ended("job-kept", || Some([300].into())),
+        vec![(302, "unconnected-tool-server".to_string())]
+    );
+    assert!(ended("job-unasked", || None).is_empty());
+    // With no job among them the rule names the first one, so the test above shows the job list kept it.
+    assert!(ended("job-none", || Some([999_999].into()))
+        .iter()
+        .any(|(pid, _)| *pid == 300));
+}
+
 // ── The rules that read more than the list: boards, ports, quiet time, headless jobs, session marks, heat ──────────
 
 const MIN: i64 = 60_000;
@@ -122,6 +159,7 @@ fn source_in(dir: &std::path::Path, home: &str) -> LookSource {
     let facts = dir.join("facts.json");
     std::fs::write(&facts, include_str!("../../src/facts.json")).unwrap();
     LookSource::new(Some(facts), 501)
+        .with_readers(planted())
         .with_home(Some(home.into()))
         .with_clock(NOW, vec!["/tmp".into()])
 }
@@ -176,10 +214,7 @@ fn lone_servers(p: &[Process]) -> TcpStates {
 }
 
 fn readers(tcp: fn(&[Process]) -> TcpStates) -> Readers {
-    Readers {
-        tcp,
-        ..Readers::default()
-    }
+    Readers { tcp, ..planted() }
 }
 
 #[test]
@@ -291,7 +326,7 @@ fn a_test_run_of_an_ended_session_is_ended_only_while_memory_is_hot() {
     let marks = Readers {
         marks: ended_session_marks,
         launchd: no_jobs,
-        ..Readers::default()
+        ..planted()
     };
     let mut hot = source_in(&dir, "/Users/test")
         .with_never_touch_set(false)
@@ -364,7 +399,7 @@ fn an_idle_tool_server_copy_is_ended_while_the_mac_is_hot_and_the_one_that_conne
     ];
     let readers = Readers {
         open_files: tool_files,
-        ..Readers::default()
+        ..planted()
     };
     let mut src = source_in(&dir, "/Users/test")
         .with_never_touch_set(false)
@@ -425,7 +460,7 @@ fn a_runaway_agent_command_is_ended_only_after_memory_stayed_critical_and_only_w
             }
         },
         launchd: no_jobs,
-        ..Readers::default()
+        ..planted()
     };
     let mut src = source_in(&dir, "/Users/test")
         .with_never_touch_set(false)
@@ -542,7 +577,7 @@ fn bulk_source(dir: &std::path::Path) -> LookSource {
     let readers = Readers {
         listening: no_listeners,
         cwd: no_cwd,
-        ..Readers::default()
+        ..planted()
     };
     source_in(dir, "/Users/test")
         .with_settings(dir, Vec::new())
@@ -677,7 +712,7 @@ fn a_never_touch_pattern_keeps_the_process_it_matches_and_the_rule_ends_the_one_
     ];
     let readers = Readers {
         open_files: two_groups_files,
-        ..Readers::default()
+        ..planted()
     };
     let rules = |text: &str| {
         std::fs::write(dir.join("rules.json"), text).unwrap();

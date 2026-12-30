@@ -41,6 +41,8 @@ pub struct Readers {
     pub marks: fn(&[Process]) -> HashMap<i32, crate::owners::SessionMarks>,
     /// The pids of the processes launchd runs as jobs, among those given.
     pub launchd: fn(&[Process]) -> std::collections::HashSet<i32>,
+    /// The pids of the running jobs, as launchd itself lists them; `None` when it cannot be asked.
+    pub jobs: fn() -> Option<std::collections::HashSet<i32>>,
     /// The open sockets and pipes of each process given; a process the kernel refuses is not in the answer.
     pub open_files: fn(&[Process]) -> HashMap<i32, Vec<crate::shapes::OpenFile>>,
     /// The Mac's memory in MB; `None` when it cannot be read.
@@ -57,12 +59,27 @@ fn checkout_git(path: &str) -> crate::types::GitAnswer {
     crate::gitcli::GitCli::new(path).checkout_answer()
 }
 
+/// Asks launchd for its running jobs. The label in a process's environment cannot tell a job from a leftover it started
+/// (children inherit it), so this list is read, by the starter that stops a late command. No answer or an empty one is
+/// `None`, and then every process is kept.
+fn running_jobs() -> Option<std::collections::HashSet<i32>> {
+    let text = crate::owners::command::run_command(
+        &["/bin/launchctl".to_string()],
+        "list",
+        "",
+        crate::owners::command::TIMEOUT,
+    )
+    .ok()?;
+    Some(crate::launchd::parse_job_pids(&text)).filter(|jobs| !jobs.is_empty())
+}
+
 impl Default for Readers {
     fn default() -> Self {
         Readers {
             tcp: crate::listeners::tcp_states,
             marks: crate::owners::session_marks,
             launchd: |p| crate::owners::launchd_jobs(p).into_keys().collect(),
+            jobs: running_jobs,
             open_files: crate::openfiles::open_files,
             total_mb: || crate::sys::total_memory_bytes().map(|b| b as f64 / 1_048_576.0),
             cwd: |pid| read_proc_files(pid).cwd,
@@ -287,6 +304,8 @@ impl LookSource {
             self.fill_for_hits(&mut rule_look, &hits, &all);
             let mut bulk_looks = HashMap::new();
             let first_bulk = hits.len();
+            // Asked once a look, and only when something would go: a job launchd runs is kept by every rule.
+            let mut jobs = None;
             hits.extend(self.bulk_hits(&all, &rule_look, &mut bulk_looks));
             for (i, (rule, p)) in hits.iter().enumerate() {
                 let bulk = i >= first_bulk;
@@ -296,6 +315,10 @@ impl LookSource {
                 let look = bulk_looks.get(rule).unwrap_or(&rule_look);
                 let v = crate::rulejudge::judge_process(rule, p, look);
                 if v.is_keep() {
+                    continue;
+                }
+                let jobs = jobs.get_or_insert_with(|| (self.readers.jobs)());
+                if crate::launchd::job_keep(p, &all, jobs.as_ref()).is_some() {
                     continue;
                 }
                 if bulk {

@@ -12,7 +12,7 @@ use swarmjanitor::act::Os;
 use swarmjanitor::clean::Cleaner;
 use swarmjanitor::json::{self, Json};
 use swarmjanitor::log::Log;
-use swarmjanitor::lookloop::LookSource;
+use swarmjanitor::lookloop::{LookSource, Readers};
 use swarmjanitor::owners::set::OwnerPaths;
 use swarmjanitor::run::{run_jobs, LookJob, ProcessJob};
 use swarmjanitor::sys::{Priority, Sent};
@@ -187,7 +187,12 @@ fn the_engine_never_ends_itself_the_node_engine_or_the_probe() {
 /// What the judge needs to give a verdict for a process: the protected list (empty) and the home folder.
 fn source(dir: &Path) -> LookSource {
     fs::write(dir.join("facts.json"), "{\"protected\":[]}").unwrap();
-    LookSource::new(Some(dir.join("facts.json")), 501).with_home(Some("/planted-home".into()))
+    LookSource::new(Some(dir.join("facts.json")), 501)
+        .with_readers(Readers {
+            jobs: || Some([999_999].into()),
+            ..Readers::default()
+        })
+        .with_home(Some("/planted-home".into()))
 }
 
 #[test]
