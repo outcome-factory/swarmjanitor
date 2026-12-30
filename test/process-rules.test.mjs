@@ -315,3 +315,38 @@ test("running-jobs-stay: a launchd job from a package runner folder is kept by e
 		for (const rule of Object.values(none.rules)) assert.deepEqual(rule.goes, []);
 	}
 });
+
+// A program its owner starts again at once: ending it only makes the owner start another, so it stays.
+const fresh = { started: T0 - MIN, startKey: "fresh" };
+
+test("orphan-headless-browser: an orphan browser whose runner started the same command a minute ago stays; without that one it ends", async () => {
+	const chrome = "/opt/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+	const cmd = `${chrome} --enable-automation --remote-debugging-pipe --user-data-dir=/tmp/pw-shared`;
+	const runner = proc(30, 1, "/usr/local/bin/node /code/app/node_modules/.bin/playwright test");
+	const relaunched = await pass([proc(10, 1, cmd), runner, proc(20, 30, cmd, fresh)]);
+	assert.deepEqual(goes(relaunched, "orphan-headless-browser"), []);
+	const finished = await pass([proc(10, 1, cmd), runner, proc(20, 30, cmd)]);
+	assert.deepEqual(goes(finished, "orphan-headless-browser"), [[10, "end"]]);
+});
+
+test("orphan-test-run: an orphan test run whose runner started the same test a minute ago stays; a finished one ends", async () => {
+	const cmd = "/usr/local/bin/node --test /code/app/test/a.test.mjs";
+	const runner = proc(30, 1, "/bin/zsh -l");
+	const relaunched = await pass([proc(10, 1, cmd), runner, proc(20, 30, cmd, fresh)]);
+	assert.deepEqual(goes(relaunched, "orphan-test-run"), []);
+	const finished = await pass([proc(10, 1, cmd), runner]);
+	assert.deepEqual(goes(finished, "orphan-test-run"), [[10, "end"]]);
+});
+
+test("grace: an orphan browser, test run or session leftover under 10 minutes old stays, since its owner may start it again; an older one ends", async () => {
+	const chrome = "/opt/Chromium.app/Contents/MacOS/Chromium --headless --user-data-dir=/tmp/pw-grace";
+	const test = "/usr/local/bin/node --test /code/app/test/b.test.mjs";
+	const shell = "/bin/zsh -c source /Users/foo/.claude/shell-snapshots/snapshot-zsh-1-ab7.sh && eval 'npm run watch'";
+	const at = (minutes) => ({ started: T0 - minutes * MIN, startKey: `grace-${minutes}` });
+	const young = await pass([proc(10, 1, chrome, at(5)), proc(11, 1, test, at(5)), proc(12, 1, shell, at(5))]);
+	for (const rule of ["orphan-headless-browser", "orphan-test-run", "gone-session-leftover"]) assert.deepEqual(goes(young, rule), [], rule);
+	const older = await pass([proc(10, 1, chrome, at(15)), proc(11, 1, test, at(15)), proc(12, 1, shell, at(15))]);
+	assert.deepEqual(goes(older, "orphan-headless-browser"), [[10, "end"]]);
+	assert.deepEqual(goes(older, "orphan-test-run"), [[11, "end"]]);
+	assert.deepEqual(goes(older, "gone-session-leftover"), [[12, "end"]]);
+});

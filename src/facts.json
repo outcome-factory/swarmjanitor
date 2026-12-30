@@ -79,7 +79,7 @@
 			"on": true,
 			"rebuildable": false,
 			"marks": {
-				"graceMinutes": 2
+				"graceMinutes": 10
 			}
 		},
 		"idle-dev-server": {
@@ -118,7 +118,7 @@
 			}
 		},
 		"idle-tool-servers": {
-			"about": "a tool server copy an agent session started, over 10 minutes old, that never connected while another copy with the same command line did",
+			"about": "a tool server copy an agent session started, over 30 minutes old, that never connected while another copy with the same command line did",
 			"subject": "process",
 			"owner": "none",
 			"act": "end",
@@ -126,7 +126,7 @@
 			"rebuildable": false,
 			"inSessions": true,
 			"marks": {
-				"idleMinutes": 10,
+				"idleMinutes": 30,
 				"neverTouch": ""
 			}
 		},
@@ -189,7 +189,7 @@
 			"on": true,
 			"rebuildable": false,
 			"marks": {
-				"graceMinutes": 5
+				"graceMinutes": 10
 			}
 		},
 		"orphan-test-run": {
@@ -200,7 +200,7 @@
 			"on": true,
 			"rebuildable": false,
 			"marks": {
-				"graceMinutes": 2
+				"graceMinutes": 10
 			}
 		},
 		"pause-bulk-work": {

@@ -46,6 +46,28 @@ export function createQuiet() {
 	};
 }
 
+/** How soon a copy must have been started for its owner to count as still launching them: the window the engine watches an ended program for. */
+export const RELAUNCH_MS = 10 * 60_000;
+
+/**
+ * Gives the candidates of a rule, minus each one whose owner starts a new copy at once: a process that is not in its
+ * tree, runs the same command line, was started in the last 10 minutes and has a live parent other than launchd. Ending the candidate only makes that owner start another, so it
+ * stays; it goes in the pass after the owner has stopped launching copies.
+ */
+export function withoutRelaunched(candidates, processes, now = Date.now()) {
+	if (!candidates.length) return candidates;
+	const present = new Set(processes.map((p) => p.pid));
+	const kids = new Map();
+	for (const p of processes) kids.set(p.ppid, [...(kids.get(p.ppid) ?? []), p.pid]);
+	const recent = processes.filter((p) => Number.isFinite(p.started) && now - p.started < RELAUNCH_MS && p.ppid > 1 && present.has(p.ppid));
+	if (!recent.length) return candidates;
+	return candidates.filter((c) => {
+		const tree = new Set([c.pid]);
+		for (const pid of tree) for (const k of kids.get(pid) ?? []) tree.add(k);
+		return !recent.some((p) => !tree.has(p.pid) && p.command === c.command);
+	});
+}
+
 /**
  * The TCP ports of process `pid` from one lsof call on it alone: `{ listening, connected }`, or null when lsof could
  * not be read. A name with `->` is a live connection; one without is a port it listens on.

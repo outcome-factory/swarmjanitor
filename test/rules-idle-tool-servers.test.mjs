@@ -184,3 +184,16 @@ test("idle-tool-servers: a copy that listens on a port is in use and stays, whil
 	const r = await run({ openFiles });
 	assert.deepEqual(r.goes, [206, 306], "the listening copy stays");
 });
+
+test("idle-tool-servers: a copy under 30 minutes old that never connected stays, since its session starts another soon after", async () => {
+	const NEWER = "Wed Nov 25 21:10:00 2026";
+	const procs = table([
+		[100, 1, OLD, "/opt/codex --output-format stream-json"],
+		[201, 100, OLD, "node /srv/bridge.mjs"],
+		[202, 100, NEWER, "node /srv/bridge.mjs"],
+	]);
+	const r = await run({ procs, openFiles: openFilesOf(procs, [201]) });
+	assert.deepEqual(r.goes, [], "a copy 20 minutes old is not ended");
+	const old = table([[100, 1, OLD, "/opt/codex --output-format stream-json"], [201, 100, OLD, "node /srv/bridge.mjs"], [202, 100, OLD, "node /srv/bridge.mjs"]]);
+	assert.deepEqual((await run({ procs: old, openFiles: openFilesOf(old, [201]) })).goes, [202]);
+});
