@@ -38,7 +38,7 @@ import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoade
 import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
 import { rustInputRevs } from "./rust-inputs.mjs";
-import { readSetting, writeSettings } from "./settings.mjs";
+import { readSetting, writeSettings, writeSettingsSync } from "./settings.mjs";
 import { readJsonChecked, readJsonHead, writeJson, writeText } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
 
@@ -628,6 +628,17 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			} catch {}
 			const { asked } = updateCheck({ dir, commit, readFolders, now: () => now });
 			if (asked) early.push("the new Rust engine could not read a folder it read before: a permission question may have appeared");
+		}
+		// No Rust binary and a build that failed: the setting names the Node engine once, so something cleans. A last good binary keeps the setting.
+		if (rust.problem && !existsSync(rustBinary(root)) && readSetting(dir, "engine") !== "node") {
+			try {
+				writeSettingsSync(dir, (o) => {
+					o.engine = "node";
+				});
+				changes.push("set the engine to node: the Rust engine could not be built");
+			} catch (e) {
+				early.push(`engine not set to node: ${e.message}`);
+			}
 		}
 		return { changes, problems: [...early, ...r.problems, ...(rust.problem ? [rust.problem] : [])] };
 	};

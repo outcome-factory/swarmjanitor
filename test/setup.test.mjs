@@ -872,3 +872,27 @@ test("setup-writes-claude-settings-by-rename: the hook is written to a temp file
 	assert.ok(json(real).hooks);
 	assert.deepEqual(readdirSync(join(real, "..")), ["claude-settings.json"]);
 });
+
+test("update-no-rust-binary: an update with no cargo and no binary sets the Node engine once; a last good binary keeps the setting", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const c = copyWithRust();
+	c.cargo.missing = true;
+	const run = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+	const r = run();
+	assert.equal(json(join(dir, "settings.json")).engine, "node");
+	assert.equal(json(join(dir, "settings.json")).autoUpdate, true);
+	assert.equal(r.changes.filter((x) => x.startsWith("set the engine to node")).length, 1);
+	assert.equal(run().changes.filter((x) => x.startsWith("set the engine to node")).length, 0);
+
+	const dir2 = newHome();
+	write(join(dir2, "settings.json"), { autoUpdate: true });
+	const d = copyWithRust();
+	const up = () => update({ dir: dir2, root: d.root, auto: true, git: d.git, cargo: d.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+	up();
+	d.tree.id = "t2";
+	d.cargo.fail = true;
+	const r2 = up();
+	assert.ok(r2.problems.some((p) => p.startsWith("rust engine not built")));
+	assert.equal(json(join(dir2, "settings.json")).engine, undefined);
+});

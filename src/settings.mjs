@@ -188,3 +188,24 @@ export async function writeSettings(dir, edit, opts) {
 	if (done.refused) throw new Error(done.why);
 	return done;
 }
+
+/**
+ * `writeSettings` for a caller that cannot wait (the update job is synchronous): it takes the lease once and never waits.
+ * Gives `{ changed }`; throws when the lease is held by another act, or for a file that is not a JSON object.
+ */
+export function writeSettingsSync(dir, edit) {
+	mkdirSync(dir, { recursive: true });
+	if (!takeLease(dir)) throw new Error("another act holds the lease");
+	try {
+		const read = readJsonChecked(settingsFile(dir));
+		if (read.error) throw new Error(`settings.json is not ${read.error.includes("is not JSON:") ? "JSON" : "a JSON object"}: it is left as it is`);
+		const parsed = read.value ?? {};
+		if (edit(parsed) === false) return { changed: false };
+		writeJson(settingsFile(dir), parsed, { indent: "\t" });
+		return { changed: true };
+	} finally {
+		try {
+			if (holdsLease(dir)) unlinkSync(leaseFile(dir));
+		} catch {}
+	}
+}
