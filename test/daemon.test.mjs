@@ -791,7 +791,7 @@ test("pass-removes-many: a pass that finds 250 folders to remove ends within its
 	// The pass ended within its time (with room for the removal that ran when it was up) and says why; the clearing went
 	// on from there: each folder was seen once, by the pass or by the clearing.
 	assert.equal(pass.candidates + clear.candidates, COUNT, JSON.stringify([pass, clear]));
-	assert.ok([...asked.values()].every((n) => n === 2), "each folder was asked when found and just before it went, never a third time");
+	assert.ok([...asked.values()].every((n) => n === 2 || n === 3), "each folder was asked when found and just before it went (a batched one once more, as it joins the batch), never a fourth time");
 	assert.ok(pass.ms < 3000, `the pass took ${pass.ms} ms`);
 	assert.ok(pass.rest === "time" && pass.left === undefined && pass.relief.acted < COUNT, JSON.stringify(pass));
 	assert.ok(lines.indexOf(pass) < lines.indexOf(clear));

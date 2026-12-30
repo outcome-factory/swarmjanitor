@@ -85,7 +85,7 @@
     el.classList.add('rv'); seen(el, function (on) { if (on) el.classList.add('in'); }, .2);
   });
   [].forEach.call(document.querySelectorAll('.rac-pop'), function (r) {
-    r.innerHTML = '<img class="a" src="art/hide.webp" alt=""><img class="b" src="art/' + r.dataset.pose + '.webp" alt="">';
+    r.innerHTML = '<img class="a" src="art/hide.webp" alt="" role="presentation"><img class="b" src="art/' + r.dataset.pose + '.webp" alt="" role="presentation">';
     if (reduce) { r.classList.add('up'); return; }
     var t = null;
     seen(r, function (on) { clearTimeout(t); if (on) t = setTimeout(function () { r.classList.add('up'); }, 380); else r.classList.remove('up'); }, .6);

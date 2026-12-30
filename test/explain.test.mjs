@@ -133,3 +133,19 @@ test("explain-backstop: a folder no owner reader knows, changed lately, waits fo
 		useRules(null);
 	}
 });
+
+test("names the folder it means for a parent of a protected folder", async () => {
+	const home = process.env.HOME;
+	const view = setup([]);
+	try {
+		const parent = await explainFolder(home, { view, look, openFiles: noOpen });
+		assert.equal(parent.verdict, "never");
+		assert.equal(parent.why, "it holds Downloads, which no rule reaches");
+		const inside = await explainFolder(join(home, "Downloads"), { view, look, openFiles: noOpen });
+		assert.equal(inside.why, "no rule reaches Downloads");
+		const lib = await explainFolder(join(home, "Library"), { view, look, openFiles: noOpen });
+		assert.match(lib.why, /^it holds .+, which no rule reaches$/);
+	} finally {
+		useRules(null);
+	}
+});
