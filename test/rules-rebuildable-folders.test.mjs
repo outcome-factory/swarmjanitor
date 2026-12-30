@@ -5,7 +5,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import rule from "../src/rules/rebuildable-folders.mjs";
@@ -78,5 +78,14 @@ test("rebuildable-folders: a live program that names the worktree keeps its node
 	const procs = [{ pid: 4242, ppid: 1, command: `node ${join(s.wts[0], "scripts", "watch.mjs")}`, started: Date.now() - 60_000 }];
 	const v = await run(s.repo, NOT_IDLE, quietLook({ procs }));
 	assert.equal(v[s.nm(s.wts[0])], "in use");
+	assert.equal(v[s.nm(s.wts[1])], "remove");
+});
+
+test("rebuildable-folders: a node_modules written in the last 10 minutes stays, since its owner still installs into it; an idle one goes", async () => {
+	const s = scene("busy", "quiet");
+	const soon = new Date(Date.now() - 2 * 60_000);
+	utimesSync(join(s.nm(s.wts[0]), "pkg", "index.js"), soon, soon);
+	const v = await run(s.repo);
+	assert.equal(v[s.nm(s.wts[0])], "changed within the last 10 minutes, or that could not be checked");
 	assert.equal(v[s.nm(s.wts[1])], "remove");
 });
