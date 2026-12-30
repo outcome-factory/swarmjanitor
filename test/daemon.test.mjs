@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync as makeTempDir, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,6 +18,13 @@ import { historyFile, readHistory } from "../src/history.mjs";
 import { OVER_CODE, backstopRoots, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 import { get } from "./_lib/openapi.mjs";
+
+// The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
+const mkdtempSync = (prefix) => {
+	const dir = makeTempDir(prefix);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	return dir;
+};
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 
@@ -403,7 +410,7 @@ function boardScene() {
 	d.exec("CREATE TABLE runs (id TEXT, state TEXT)");
 	d.exec("INSERT INTO runs VALUES ('run-over', 'done'), ('run-live', 'running')");
 	d.close();
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ boards: [{ db, worktrees }] }));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node", boards: [{ db, worktrees }] }));
 	const app = (run) => join(worktrees, "demo-repo", run, ".proof", "Proof.app", "Contents", "MacOS", "Proof");
 	const old = Date.now() - 60 * 60_000;
 	const procs = [
@@ -911,6 +918,7 @@ process.stdin.on("end", () => process.exit(0));
 		join(rulesDir, "demo-caches.mjs"),
 		`import { readdirSync } from "node:fs";
 import { join } from "node:path";
+
 export default {
 	name: "demo-caches",
 	about: "a demo cache that is made again when needed, unused while space is low",
