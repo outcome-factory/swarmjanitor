@@ -399,3 +399,31 @@ fn a_program_only_its_marks_tie_to_a_live_session_is_kept() {
     l.procs = Some(vec![r(500, 100), r(800, 50)]);
     assert!(matches!(judge_with(&item, &l), Verdict::Remove(_)));
 }
+
+/// A folder the walk cannot read through is kept (the same walk keeps a folder holding another user's file or another
+/// volume), even when its owner is over and no idle check runs.
+#[test]
+fn a_folder_the_inspect_walk_cannot_pass_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let (p, f) = old_dir("inspect");
+    let inner = p.join("locked");
+    fs::create_dir_all(&inner).unwrap();
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::Over { who: "s".into() }, GitAnswer::Clean),
+        &look(),
+    );
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(v.is_keep(), "{v:?}");
+}
+
+#[test]
+fn a_folder_with_its_own_files_still_goes_after_the_inspect_walk() {
+    let (p, f) = old_dir("inspect-ok");
+    fs::write(p.join("a.txt"), "x").unwrap();
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::Over { who: "s".into() }, GitAnswer::Clean),
+        &look(),
+    );
+    assert!(matches!(v, Verdict::Remove(_)), "{v:?}");
+}

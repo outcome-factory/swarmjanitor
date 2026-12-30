@@ -27,9 +27,16 @@ const KEEP_EVERY_MS: i64 = 60 * 60_000;
 
 /// The folder name Claude derives from a working directory.
 pub fn claude_scratch_name(p: &str) -> String {
-    p.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
+    // One dash for each UTF-16 unit, as Node's replace writes (a character outside the BMP is two).
+    let mut out = String::with_capacity(p.len());
+    for c in p.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else {
+            out.extend(std::iter::repeat_n('-', c.len_utf16()));
+        }
+    }
+    out
 }
 
 /// One folder while it is read, changed or written: the tree of a chunk lives only for that moment.
@@ -2596,6 +2603,12 @@ fn scratch_numbers(line: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scratch_name_has_one_dash_for_each_utf16_unit() {
+        assert_eq!(claude_scratch_name("/a/b😀c"), "-a-b--c");
+        assert_eq!(claude_scratch_name("é x"), "--x");
+    }
 
     #[test]
     fn a_rust_run_leaves_the_node_list_byte_identical() {
