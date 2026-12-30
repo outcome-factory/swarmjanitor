@@ -486,13 +486,13 @@ ${update ? BACKGROUND : ENGINE_PRIORITY}
 }
 
 /**
- * The Rust preview's job plist: `binary --dir <settings folder> --roots-from-cache yes [--facts <facts.json>]` (with no facts the
+ * The Rust preview's job plist: `binary --dir <settings folder> --roots-from-cache yes --own-cache yes [--facts <facts.json>]` (with no facts the
  * engine keeps every process, so the job always gets them) started at login and again by launchd when it ends
  * (KeepAlive), at most once every 10 seconds, at low priority (Background, nice 10). Its lock is rust.lock (held by the
  * binary) and its output goes to rust.log: nothing here is the Node engine's engine.pid, engine.log or label.
  */
 export function rustJobPlist({ binary, dir, facts }) {
-	const args = [binary, "--dir", dir, "--roots-from-cache", "yes", ...(facts ? ["--facts", facts] : [])].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
+	const args = [binary, "--dir", dir, "--roots-from-cache", "yes", "--own-cache", "yes", ...(facts ? ["--facts", facts] : [])].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
 	const log = xml(join(dir, "rust.log"));
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">

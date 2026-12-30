@@ -228,7 +228,7 @@ fn the_loop_never_ends_an_app_or_service_that_no_rule_matches() {
     let kept = proc(100, 50, "/opt/tools/helper-a", 970_000, 1_500, 204_800);
     let app = proc(101, 99, "/opt/tools/helper-b", 900_000, 12_500, 51_200);
     let all = vec![parent, kept.clone(), app.clone()];
-    let (mut cleaner, signals) = cleaner(&dir, &all);
+    let (cleaner, signals) = cleaner(&dir, &all);
     let mut read = || vec![kept.clone(), app.clone()];
     let mut everything = || all.clone();
     let job = ProcessJob {
@@ -238,7 +238,7 @@ fn the_loop_never_ends_an_app_or_service_that_no_rule_matches() {
             source: source(&dir),
             all: &mut everything,
             owners: Some(OwnerPaths::default()),
-            cleaner: Some(&mut cleaner),
+            cleaner: Some(std::rc::Rc::new(std::cell::RefCell::new(cleaner))),
         }),
     };
     let mut log = Log::new(Vec::new());
