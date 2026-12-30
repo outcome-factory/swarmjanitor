@@ -487,6 +487,7 @@ fn copy_group(
             }
         }
     }
+    if std::env::var_os("SJ_TRACE").is_some() { let n: usize = tops.values().map(|v| v.as_ref().map_or(0, |x| x.len())).sum(); eprintln!("TOPS repos={} entries={} names={}", known.len(), tops.len(), n); }
     out.extend(
         copies
             .into_iter()
