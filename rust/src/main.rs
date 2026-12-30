@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--roots-from-cache yes` (with no `--walk-root`, walk the roots Node keeps in `cache.json`), `--own-cache yes` (lets this engine write `cache.json`, and only while `settings.json` names rust) and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--roots-from-cache yes` (with no `--walk-root`, walk the roots Node keeps in `cache.json`), `--own-cache yes` (lets this engine write `cache.json`, and only while `settings.json` names rust) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -84,7 +84,7 @@ fn main() {
             ("unreadable", Value::Str(why)),
         ]);
     }
-    // The preview walks the folders the Node engine last found (`roots` of its `cache.json`), so its verdicts meet Node's.
+    // The Rust engine walks the folders the Node engine last found (`roots` of its `cache.json`), so its verdicts meet Node's.
     if roots_from_cache && roots.is_empty() {
         roots = cached_roots(&dir.join("cache.json"));
     }
@@ -141,7 +141,7 @@ fn main() {
         ),
         dir: dir.clone(),
         app: false,
-        // The judge's answer about ending fseventsd is not read in preview: the guard keeps it.
+        // The judge's answer about ending fseventsd is not read here: the guard keeps it.
         verdict: swarmjanitor::fseventsd::Verdict::Keep,
         mb: &mut fseventsd_mb,
     };
@@ -216,7 +216,7 @@ fn main() {
     // The plain-copy finder reads each repository's remote default branch from its .git folder; no program starts.
     let mut memo = swarmjanitor::gitobj::TopMemo::default();
     let mut top = |repo: &str| memo.names(repo);
-    // The preview's question to the transcript reader: how many transcripts name a probe session.
+    // The Rust engine's question to the transcript reader: how many transcripts name a probe session.
     let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
     // The rules part of the look print is the registered rules as `rules.json` left them and the boot minute, as the
     // Node loop writes it, so a look keep the Node engine stored is answered and its folder is not judged again.

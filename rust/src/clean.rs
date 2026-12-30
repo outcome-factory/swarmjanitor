@@ -273,6 +273,7 @@ impl Cleaner {
             .raw("maker", &maker.render());
         let rec = match &result {
             Removal::Removed { bytes } => {
+                crate::report::count_act();
                 let mut o = head.raw("done", "true");
                 let mut listed = None;
                 let mut freed = *bytes;
@@ -374,6 +375,7 @@ impl Cleaner {
             }
         };
         if done {
+            crate::report::count_act();
             match act {
                 "lower" => {
                     self.lowered.insert(key);

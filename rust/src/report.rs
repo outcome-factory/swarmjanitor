@@ -1,29 +1,47 @@
-//! `rust-report.json`: what the Rust preview says about itself each turn, so the two engines can be compared side by
-//! side with the programs each one starts. One small JSON object, rewritten each turn in the settings folder. It is
-//! the one file the preview writes besides its lock, and it holds numbers, and the item of each verdict that differs.
+//! `rust-report.json`: what the Rust engine says about itself each turn, so the two engines can be compared side by
+//! side with the programs each one starts. One small JSON object, rewritten each turn in the settings folder. It holds
+//! numbers, and the item of each verdict that differs. The engine writes other files (state files, logs, removals) but
+//! never a Node state file.
 //!
 //! Fields: `footprintBytes` and `peakFootprintBytes` (physical footprint, `docs/rust.md` "How to measure"; on a system
 //! with no `proc_pid_rusage` the peak resident size stands in and `footprintSource` says `rss`), `cpuMs` (user plus
-//! system time of this process), `programsStarted` (programs this process started; the preview starts none),
-//! `acts` (processes ended or folders removed; the preview does neither, so it stays 0), `differs` (verdicts that differ
-//! from the one the Node engine stored for the same unchanged folder; `diffs` lists them, item and both verdicts and reasons) and `overBar` (peak footprint above the
-//! 5 MB bar).
+//! system time of this process), `programsStarted` (programs this process has started: each git program that
+//! `gitcli.rs` starts, counted by `count_program`), `acts` (acts this process has done: each folder `clean.rs` removed
+//! and each process it ended, paused, slowed or resumed, counted by `count_act`), `differs` (verdicts that differ
+//! from the one the Node engine stored for the same unchanged folder; `diffs` lists them, item and both verdicts and
+//! reasons) and `overBar` (peak footprint above the 5 MB bar).
 
 use crate::consts::{MEMORY_BAR_BYTES, VERSION};
 use crate::log::{iso, json_string};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// The report as it was last written at a turn's end, and when any report was last written: the walk rests between its
 /// slices, and one first walk takes much longer than an hour, so the rest refreshes the file from these (`refresh`).
 static LAST: Mutex<Option<Report>> = Mutex::new(None);
 static LAST_AT_MS: AtomicI64 = AtomicI64::new(0);
+/// Acts done and programs started by this process since it began: the cleaner and the git reader count into these, and
+/// every report adds them to its own fields.
+static ACTS: AtomicU64 = AtomicU64::new(0);
+static PROGRAMS: AtomicU64 = AtomicU64::new(0);
+
+/// Counts one act the engine did (a folder removed, a process ended or held).
+pub fn count_act() {
+    ACTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts one program the engine started (git, through `gitcli.rs`).
+pub fn count_program() {
+    PROGRAMS.fetch_add(1, Ordering::Relaxed);
+}
+
 /// The least time between two refreshes during a walk.
 pub const REFRESH_MS: i64 = 10_000;
 
-/// What the preview has counted so far.
+/// What the engine has counted so far. `acts` and `programs_started` hold counts a caller added by hand; the counters
+/// of `count_act` and `count_program` are added on top when the report is rendered.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
     pub turns: u64,
@@ -119,6 +137,8 @@ impl Report {
 
     /// The report text for `reading` at `at_ms`, one line with its newline.
     pub fn render(&self, at_ms: i64, r: &Reading) -> String {
+        let acts = self.acts + ACTS.load(Ordering::Relaxed);
+        let programs_started = self.programs_started + PROGRAMS.load(Ordering::Relaxed);
         let mut out = String::from("{\"at\":");
         json_string(&iso(at_ms), &mut out);
         out.push_str(",\"engine\":\"rust\",\"version\":");
@@ -131,20 +151,20 @@ impl Report {
             r.footprint,
             r.peak,
             r.cpu_ms,
-            self.programs_started,
-            self.acts,
+            programs_started,
+            acts,
             self.differs,
             self.candidates,
             self.asked,
             r.peak > MEMORY_BAR_BYTES
         ));
-        // The two parts the Node engine's compare line reads: this process, and the programs it started (none).
+        // The two parts the Node engine's compare line reads: this process, and the programs it started.
         out.truncate(out.len() - 2);
         out.push_str(&format!(
             ",\"own\":{{\"mb\":{:.3},\"cpuMs\":{:.1}}},\"programs\":{{\"mb\":0,\"cpuMs\":0,\"started\":{}}},\"diffs\":[",
             r.peak as f64 / 1_048_576.0,
             r.cpu_ms,
-            self.programs_started
+            programs_started
         ));
         for (i, d) in self.diffs.iter().enumerate() {
             if i > 0 {

@@ -1,6 +1,6 @@
 //! Port of the reuse rules of `src/cache.mjs` and `src/slow.mjs`: when a cached keep answers for an item without a
 //! look at it. Pure. The cache here lives in memory for one run; the Node engine's `cache.json` is not read or written
-//! (the preview never writes the Node engine's files).
+//! (the Rust engine writes the Node engine's `cache.json` only through its own cache writer, and only while `settings.json` names rust).
 //!
 //! A keep of the item's own is cached with its print (what changes when the item changes) and the time its print is
 //! next read (`until`). Until then nothing of the item is read; after it the keep holds on while the print matches.

@@ -312,7 +312,7 @@ pub fn scratch_each(root: &str, f: &mut dyn FnMut(String)) {
 }
 
 /// The top-level names of a known repository's remote default branch, or `None` when it has none or cannot be read.
-/// The caller supplies it: reading the names takes a git program, which the preview does not start.
+/// The caller supplies it: reading the names takes a git program, which this finder does not start (`gitcli.rs` does).
 pub type TopNames<'a> = dyn FnMut(&str) -> Option<Vec<String>> + 'a;
 
 /// The first known repository whose remote default branch has every one of its top-level names in `names`.

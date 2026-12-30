@@ -26,6 +26,7 @@ impl GitCli {
 
     fn cmd(&self, args: &[&str]) -> Command {
         self.starts.set(self.starts.get() + 1);
+        crate::report::count_program();
         let mut c = Command::new("git");
         c.args(GIT_SAFE).arg("-C").arg(&self.repo).args(args);
         for n in GIT_POINTERS {
