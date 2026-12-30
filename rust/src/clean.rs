@@ -238,6 +238,11 @@ impl Cleaner {
             Verdict::Pause(w) => ("pause", w),
             Verdict::Keep(_) => return None,
         };
+        // A process no rule matches is only named, never ended or held (`act: "name"` in `src/judge.mjs`): its parent
+        // is launchd for every app the user opened and every service, so "its owner is gone" says nothing there.
+        if rule == NO_RULE || rule_of_why(why) == NO_RULE {
+            return None;
+        }
         // The engine never ends itself, the other engine or the probe that engine started: the judge reads each of
         // them as a program no rule matches whose owner (launchd) is gone.
         if self.is_engine(p) {
@@ -390,6 +395,9 @@ pub fn cpu_pct(p: &Process, now_ms: i64) -> Option<f64> {
     }
     Some((p.cpu_ms as f64 / alive as f64 * 1000.0).round() / 10.0)
 }
+
+/// The rule name the judge gives a process that no rule matches.
+const NO_RULE: &str = "no-rule-process";
 
 /// The rule a verdict's reason names (`rule <name>: ...`); `heat` when it names none.
 pub fn rule_of_why(why: &str) -> &str {

@@ -166,22 +166,12 @@ fn the_engine_never_ends_itself_the_node_engine_or_the_probe() {
         cleaner(&dir, &[me.clone(), node.clone(), probe.clone(), a.clone()]);
     for p in [&me, &node, &probe] {
         assert!(cleaner
-            .act_process(
-                p,
-                &Verdict::Remove("finished".into()),
-                "no-rule-process",
-                NOW
-            )
+            .act_process(p, &Verdict::Remove("finished".into()), "heat", NOW)
             .is_none());
     }
     assert!(signals.borrow().is_empty());
     assert!(cleaner
-        .act_process(
-            &a,
-            &Verdict::Remove("finished".into()),
-            "no-rule-process",
-            NOW
-        )
+        .act_process(&a, &Verdict::Remove("finished".into()), "heat", NOW)
         .is_some());
     assert_eq!(*signals.borrow(), vec![(100, 15)]);
     let _ = fs::remove_dir_all(&dir);
@@ -194,7 +184,7 @@ fn source(dir: &Path) -> LookSource {
 }
 
 #[test]
-fn a_process_with_a_living_owner_is_left_alone_and_one_whose_owner_is_over_is_ended() {
+fn a_process_no_rule_matches_is_never_ended_even_when_its_owner_is_over() {
     let dir = state("owner", "rust");
     let [a, b, _] = planted();
     let (mut cleaner, signals) = cleaner(&dir, &[a.clone(), b.clone()]);
@@ -218,22 +208,21 @@ fn a_process_with_a_living_owner_is_left_alone_and_one_whose_owner_is_over_is_en
         &mut |p, v| lines.extend(cleaner.act_process(p, v, "heat", NOW)),
     );
     assert_eq!((judged.asked, judged.kept), (2, 1));
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].contains("101 (helper-b)") && lines[0].contains("\"act\":\"end\""));
-    assert_eq!(*signals.borrow(), vec![(101, 15)]);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(signals.borrow().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn the_loop_reads_the_owner_of_each_candidate_and_ends_only_the_orphan() {
+fn the_loop_never_ends_an_app_or_service_that_no_rule_matches() {
     let dir = state("loop", "rust");
-    // `kept` runs under `parent` (alive); `orphan`'s parent is gone.
+    // `kept` runs under `parent` (alive); the parent of `app` is gone: the judge says remove.
     let parent = proc(50, 1, "/opt/tools/parent", 100_000, 0, 0);
     let kept = proc(100, 50, "/opt/tools/helper-a", 970_000, 1_500, 204_800);
-    let orphan = proc(101, 99, "/opt/tools/helper-b", 900_000, 12_500, 51_200);
-    let all = vec![parent, kept.clone(), orphan.clone()];
+    let app = proc(101, 99, "/opt/tools/helper-b", 900_000, 12_500, 51_200);
+    let all = vec![parent, kept.clone(), app.clone()];
     let (mut cleaner, signals) = cleaner(&dir, &all);
-    let mut read = || vec![kept.clone(), orphan.clone()];
+    let mut read = || vec![kept.clone(), app.clone()];
     let mut everything = || all.clone();
     let job = ProcessJob {
         every_turns: 1,
@@ -258,9 +247,12 @@ fn the_loop_reads_the_owner_of_each_candidate_and_ends_only_the_orphan() {
     );
     let text = String::from_utf8(log.into_inner()).unwrap();
     let acts: Vec<&str> = text.lines().filter(|l| l.contains("\"act\":{")).collect();
-    assert_eq!(acts.len(), 1, "{text}");
-    assert!(acts[0].contains("101 (helper-b)") && acts[0].contains("\"freedCpuPct\""));
-    assert!(text.contains("\"asked\":2") && text.contains("\"kept\":1"));
-    assert_eq!(*signals.borrow(), vec![(101, 15)]);
+    assert!(acts.is_empty(), "{text}");
+    // The judge still answers for each: the app is counted, only the act is left out.
+    assert!(
+        text.contains("\"asked\":2") && text.contains("\"kept\":1"),
+        "{text}"
+    );
+    assert!(signals.borrow().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
