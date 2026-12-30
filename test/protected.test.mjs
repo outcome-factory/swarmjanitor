@@ -101,7 +101,7 @@ test("never-reached: an item planted in Downloads, the Trash, a browser profile,
 			const v = await judge("take-all", { path: p, now: Date.now() });
 			assert.match(v.keep ?? "", /^no rule reaches /, name);
 		}
-		assert.equal((await judge("take-all", { path: home, now: Date.now() })).keep.startsWith("no rule reaches"), true);
+		assert.equal((await judge("take-all", { path: home, now: Date.now() })).keep.startsWith("it holds "), true);
 	} finally {
 		useRules(null);
 	}
