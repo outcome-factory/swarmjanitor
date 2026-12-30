@@ -478,13 +478,18 @@ fn holds_shared_files(path: &Path) -> bool {
 /// A judge with a `Cleaner`: it answers as the judge inside does, and lets the loop remove the folders it let go.
 pub struct CleaningJudge<J: Judge> {
     pub inner: J,
-    pub cleaner: Cleaner,
+    pub cleaner: std::rc::Rc<RefCell<Cleaner>>,
     /// Lists a folder's bytes when the check counted none (a test gives its own).
     pub size: fn(&Path) -> Option<u64>,
 }
 
 impl<J: Judge> CleaningJudge<J> {
     pub fn new(inner: J, cleaner: Cleaner) -> Self {
+        Self::shared(inner, std::rc::Rc::new(RefCell::new(cleaner)))
+    }
+
+    /// With a cleaner the process job holds too, so the day's sums in `report.json` have one writer.
+    pub fn shared(inner: J, cleaner: std::rc::Rc<RefCell<Cleaner>>) -> Self {
         CleaningJudge {
             inner,
             cleaner,
@@ -522,7 +527,7 @@ impl<J: Judge> Judge for CleaningJudge<J> {
         self.inner.note_plain(copies);
     }
     fn day_line(&mut self, now: i64) -> Option<String> {
-        self.cleaner.day_line(now)
+        self.cleaner.borrow_mut().day_line(now)
     }
     fn act_remove(
         &mut self,
@@ -537,7 +542,7 @@ impl<J: Judge> Judge for CleaningJudge<J> {
             Verdict::Remove(_) => Ok(Check::Go { bytes: None }),
             Verdict::Keep(w) | Verdict::Pause(w) => Ok(Check::Keep(w)),
         };
-        self.cleaner.remove(
+        self.cleaner.borrow_mut().remove(
             path,
             judged,
             rule.unwrap_or("heat"),

@@ -23,7 +23,7 @@ use crate::spellfile;
 use crate::spells::{MemorySpells, Seen};
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -199,7 +199,7 @@ pub struct LookJob<'a> {
     /// unknown and the judge keeps it).
     pub owners: Option<crate::owners::set::OwnerPaths>,
     /// Ends or holds each process the judge picks, through the acts of `act.rs`; with none, nothing is acted on.
-    pub cleaner: Option<&'a mut crate::clean::Cleaner>,
+    pub cleaner: Option<std::rc::Rc<std::cell::RefCell<crate::clean::Cleaner>>>,
 }
 
 /// One owner reader as a job of the loop: every `every_turns` turns it runs `pass` (one look of the reader over its
@@ -374,6 +374,36 @@ struct Tally {
     /// The folders the judge kept, with the time, so a keep less than `KEEP_REUSE_MS` old is answered with no look.
     kept_at: HashMap<u64, i64>,
     reused: i64,
+    /// The folders kept, by the reason the judge gave.
+    reasons: BTreeMap<String, i64>,
+}
+
+/// The reason of a keep as a short group name: the judge's words up to the first `:` or `(`, so folders kept for the
+/// same cause count together whatever program or owner they name.
+fn keep_group(why: &str) -> String {
+    let end = why.find([':', '(']).unwrap_or(why.len());
+    why[..end].trim().chars().take(60).collect()
+}
+
+fn note_keep(reasons: &mut BTreeMap<String, i64>, why: &str) {
+    let group = keep_group(why);
+    // A judge with more than 24 distinct reasons counts the rest together, so the map stays small.
+    let key = if reasons.len() >= 24 && !reasons.contains_key(&group) {
+        "other".to_string()
+    } else {
+        group
+    };
+    *reasons.entry(key).or_insert(0) += 1;
+}
+
+/// The counts as one line text, most first: `reason=count; reason=count`.
+fn render_reasons(reasons: &BTreeMap<String, i64>) -> String {
+    let mut list: Vec<(&String, &i64)> = reasons.iter().collect();
+    list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    list.iter()
+        .map(|(k, n)| format!("{k}={n}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 impl Tally {
@@ -403,6 +433,7 @@ impl Tally {
                 self.judged += 1;
                 self.reused += 1;
                 self.kept += 1;
+                note_keep(&mut self.reasons, "kept by an earlier walk");
                 continue;
             }
             if !self.begun {
@@ -421,8 +452,9 @@ impl Tally {
             }
             match answer {
                 Verdict::Remove(_) => self.would_remove += 1,
-                Verdict::Keep(_) | Verdict::Pause(_) => {
+                Verdict::Keep(why) | Verdict::Pause(why) => {
                     self.kept += 1;
+                    note_keep(&mut self.reasons, &why);
                     self.kept_at.insert(crate::owners::fnv1a(path), now);
                 }
             }
@@ -436,6 +468,26 @@ const MANY_KEEPS: usize = 256;
 /// How long a keep of the judge is reused, in milliseconds (one hour, four walks). A keep is the safe answer, so
 /// reuse can only keep longer, never remove sooner; a `Remove` is always judged again against a fresh look.
 const KEEP_REUSE_MS: i64 = 60 * 60 * 1000;
+
+/// The look of the loop's own judge as the cache records it: an owner list and a process list, the rules as
+/// `rules.json` left them at start, and the boot minute of the machine, so the print equals the one the Node loop
+/// makes on the same machine and each engine reuses the look keeps of the other.
+pub fn walk_look_spec(dir: &std::path::Path) -> LookSpec {
+    let user = std::fs::read_to_string(dir.join("rules.json"))
+        .ok()
+        .and_then(|t| crate::json::parse(&t));
+    let (entries, _) = crate::rules::folder_entries(user.as_ref());
+    LookSpec {
+        print: crate::lookprint::node_equal_print(
+            &entries,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            crate::sys::boot_ms().map(|b| b / 1000),
+        ),
+        low: false,
+    }
+}
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
@@ -592,6 +644,7 @@ fn walk_once<W: Write>(
         (0i64, 0i64, 0i64, 0i64, 0i64);
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
     let mut recorded = Verdicts::default();
+    let mut reasons: BTreeMap<String, i64> = BTreeMap::new();
     if !owns {
         // The cache is read a line at a time. Each line answers the candidates it names and is dropped, and the folders
         // it names are judged as the line is read, so memory grows with neither the kept verdicts nor the asked paths.
@@ -680,6 +733,7 @@ fn walk_once<W: Write>(
         would_remove = tally.would_remove;
         kept_by_judge = tally.kept;
         reused = tally.reused;
+        reasons = std::mem::take(&mut tally.reasons);
         *kept_at = std::mem::take(&mut tally.kept_at);
     } else {
         // The Rust engine owns the file: every folder is asked together against the verdicts it holds.
@@ -703,7 +757,7 @@ fn walk_once<W: Write>(
             look.as_ref(),
         );
         // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
-        // the look cannot be read). Nothing is removed: the counts go in the walk line.
+        // the look cannot be read). A folder let go is removed by the judge's act, which logs one act line.
         if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
             j.begin();
             for path in &slow.asked {
@@ -719,9 +773,12 @@ fn walk_once<W: Write>(
                     let print = j.print(path);
                     record_judged(&mut recorded, path, &answer.0, print, now);
                 }
-                match answer.0 {
+                match &answer.0 {
                     Verdict::Remove(_) => would_remove += 1,
-                    Verdict::Keep(_) | Verdict::Pause(_) => kept_by_judge += 1,
+                    Verdict::Keep(why) | Verdict::Pause(why) => {
+                        kept_by_judge += 1;
+                        note_keep(&mut reasons, why);
+                    }
                 }
                 if owns {
                     let after = folder_print(path);
@@ -804,6 +861,7 @@ fn walk_once<W: Write>(
         ("judged", Value::Int(judged)),
         ("wouldRemove", Value::Int(would_remove)),
         ("keptByJudge", Value::Int(kept_by_judge)),
+        ("keptByReason", Value::Str(&render_reasons(&reasons))),
         ("reused", Value::Int(reused)),
         ("recorded", Value::Int(recorded_own)),
         ("cacheWritten", Value::Bool(written)),
@@ -1117,7 +1175,7 @@ fn run_inner<W: Write>(
                     l.source.set_heat(watch.mem_hot(), watch.cpu_hot());
                     l.source.set_critical_since(watch.critical_since());
                     let now = now_ms();
-                    let judged = match l.cleaner.as_deref_mut() {
+                    let judged = match l.cleaner.clone() {
                         None if l.owners.is_none() => l.source.judge_processes(&list, all),
                         cleaner => {
                             let mut set = l
@@ -1129,9 +1187,9 @@ fn run_inner<W: Write>(
                                 None => crate::types::OwnerAnswer::Unknown,
                             };
                             let mut lines = Vec::new();
-                            let mut cleaner = cleaner;
                             let mut act = |p: &crate::types::Process, v: &crate::types::Verdict| {
-                                if let Some(c) = cleaner.as_deref_mut() {
+                                if let Some(c) = cleaner.as_ref() {
+                                    let mut c = c.borrow_mut();
                                     let why = match v {
                                         crate::types::Verdict::Remove(w)
                                         | crate::types::Verdict::Pause(w)
@@ -1147,7 +1205,7 @@ fn run_inner<W: Write>(
                             for line in &lines {
                                 log.write_object(line);
                             }
-                            if let Some(line) = cleaner.and_then(|c| c.day_line(now)) {
+                            if let Some(line) = cleaner.and_then(|c| c.borrow_mut().day_line(now)) {
                                 log.write_object(&line);
                             }
                             judged
