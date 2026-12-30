@@ -14,6 +14,9 @@ public enum HelperRequest: Equatable, Sendable {
 public enum AppLaunch: Equatable, Sendable {
     /// A flag run: pass the request and exit.
     case request(HelperRequest)
+    /// --snapshot <folder>: draw each window offscreen, write one picture of each into the folder and exit. A nil folder
+    /// is a flag with nothing after it.
+    case snapshot(folder: String?)
     /// No flag: the menu bar item and its window.
     case window
 }
@@ -35,6 +38,11 @@ public enum AppFlags {
     public static let servicesOff = "--services-off"
     public static let servicesOn = "--services-on"
     public static let fseventsdRestart = "--fseventsd-restart"
+    public static let snapshot = "--snapshot"
+    /// The pictures a snapshot run writes, one for each window.
+    public static let snapshotFiles = ["menu-bar-window.png", "dashboard-window.png"]
+    /// EX_USAGE: --snapshot with no folder.
+    public static let usage: Int32 = 64
     /// EX_UNAVAILABLE: the helper is off.
     public static let helperOff: Int32 = 69
 
@@ -47,6 +55,7 @@ public enum AppFlags {
         case servicesOff: return .request(.servicesOff(rest))
         case servicesOn: return .request(.servicesOn(rest))
         case fseventsdRestart: return .request(.fseventsdRestart)
+        case snapshot: return .snapshot(folder: rest.first)
         default: return .window
         }
     }

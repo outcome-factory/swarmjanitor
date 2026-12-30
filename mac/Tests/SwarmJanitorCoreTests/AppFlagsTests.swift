@@ -42,4 +42,11 @@ private final class FakePort: HelperPort, @unchecked Sendable {
         #expect(AppFlags.run(.spotlightAdd([]), via: port) == 0)
         #expect(port.sent.isEmpty)
     }
+
+    @Test func snapshotNamesAFolderAndOpensNoRequest() {
+        #expect(AppFlags.snapshot == "--snapshot")
+        #expect(AppFlags.parse(["--snapshot", "/tmp/example/shots"]) == .snapshot(folder: "/tmp/example/shots"))
+        #expect(AppFlags.parse(["--snapshot"]) == .snapshot(folder: nil))
+        #expect(AppFlags.snapshotFiles == ["menu-bar-window.png", "dashboard-window.png"])
+    }
 }
