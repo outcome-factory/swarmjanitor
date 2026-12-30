@@ -7,6 +7,14 @@ use swarmjanitor::owners::board::Board;
 use swarmjanitor::owners::SessionMarks;
 use swarmjanitor::types::{OwnerAnswer, Process, Verdict};
 
+/// The real readers, except that no pid of this machine counts as a launchd job (the planted pids may be real ones).
+fn test_readers() -> Readers {
+    Readers {
+        launchd: |_| Default::default(),
+        ..Readers::default()
+    }
+}
+
 const NOW: i64 = 3_600_000;
 
 fn orphan(pid: i32, command: &str) -> Process {
@@ -26,6 +34,7 @@ fn source(dir: &std::path::Path) -> LookSource {
     LookSource::new(Some(facts), 501)
         .with_home(Some("/Users/test".into()))
         .with_clock(NOW, vec!["/tmp".into()])
+        .with_readers(test_readers())
 }
 
 /// What the loop would act on: every verdict that is not a keep, with the rule it names.
@@ -124,6 +133,7 @@ fn source_in(dir: &std::path::Path, home: &str) -> LookSource {
     LookSource::new(Some(facts), 501)
         .with_home(Some(home.into()))
         .with_clock(NOW, vec!["/tmp".into()])
+        .with_readers(test_readers())
 }
 
 fn run_once(src: &LookSource, all: &[Process]) -> Vec<(i32, String)> {
@@ -178,7 +188,7 @@ fn lone_servers(p: &[Process]) -> TcpStates {
 fn readers(tcp: fn(&[Process]) -> TcpStates) -> Readers {
     Readers {
         tcp,
-        ..Readers::default()
+        ..test_readers()
     }
 }
 
@@ -291,7 +301,7 @@ fn a_test_run_of_an_ended_session_is_ended_only_while_memory_is_hot() {
     let marks = Readers {
         marks: ended_session_marks,
         launchd: no_jobs,
-        ..Readers::default()
+        ..test_readers()
     };
     let mut hot = source_in(&dir, "/Users/test")
         .with_never_touch_set(false)
@@ -364,7 +374,7 @@ fn an_idle_tool_server_copy_is_ended_while_the_mac_is_hot_and_the_one_that_conne
     ];
     let readers = Readers {
         open_files: tool_files,
-        ..Readers::default()
+        ..test_readers()
     };
     let mut src = source_in(&dir, "/Users/test")
         .with_never_touch_set(false)
@@ -425,7 +435,7 @@ fn a_runaway_agent_command_is_ended_only_after_memory_stayed_critical_and_only_w
             }
         },
         launchd: no_jobs,
-        ..Readers::default()
+        ..test_readers()
     };
     let mut src = source_in(&dir, "/Users/test")
         .with_never_touch_set(false)
@@ -542,7 +552,7 @@ fn bulk_source(dir: &std::path::Path) -> LookSource {
     let readers = Readers {
         listening: no_listeners,
         cwd: no_cwd,
-        ..Readers::default()
+        ..test_readers()
     };
     source_in(dir, "/Users/test")
         .with_settings(dir, Vec::new())
@@ -677,7 +687,7 @@ fn a_never_touch_pattern_keeps_the_process_it_matches_and_the_rule_ends_the_one_
     ];
     let readers = Readers {
         open_files: two_groups_files,
-        ..Readers::default()
+        ..test_readers()
     };
     let rules = |text: &str| {
         std::fs::write(dir.join("rules.json"), text).unwrap();
@@ -748,7 +758,7 @@ fn a_job_launchd_runs_is_kept_by_a_rule_that_names_it_and_a_real_leftover_beside
     let list = [job, under, leftover];
     let readers = Readers {
         launchd: the_planted_job_counted,
-        ..Readers::default()
+        ..test_readers()
     };
     let src = source_in(&dir, "/Users/test").with_readers(readers);
     // No rule would act on an empty list: launchd is not asked.
