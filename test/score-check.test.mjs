@@ -65,7 +65,7 @@ test("score check: all 11 numbers agree between the app and the script, and each
 	const saved = readResults(dir).filter((l) => l.check === "score");
 	assert.equal(saved.length, 11);
 	assert.ok(saved.every((l) => l.ok === true && typeof l.at === "string"));
-	assert.deepEqual(Object.keys(saved[0]).sort(), ["at", "case", "check", "ok"]);
+	assert.deepEqual(Object.keys(saved[0]).sort(), ["at", "case", "check", "ok", "reason"]);
 });
 
 test("score check: left alone is null in the app and the script while any left-alone folder is unsized", () => {
@@ -145,4 +145,30 @@ test("score check: a planted log with a kept end, a respawned end and two ends o
 	assert.equal(r.script["memory-cleared"], 350);
 	assert.equal(r.script["processor-recovered"], 12);
 	assert.equal(r.script["disk-freed"], 2e9);
+});
+
+test("score check: a Rust act that is later in time but earlier in the file counts as the last end, and each line carries a reason", () => {
+	const dir = mkdtempSync(join(tmpdir(), "score-order-"));
+	const end = (h, rule, freedMb) => ({ at: iso(NOW - h * HOUR), act: { done: true, act: "end", subject: "process", rule, target: `7 (server-e)`, freedMb } });
+	// The Node log holds the later end; the Rust log holds the earlier one, so a list of Node lines then Rust lines puts the earlier end last.
+	writeFileSync(join(dir, "engine.log"), `${[{ at: iso(NOW - 40 * 24 * HOUR), start: true }, end(1, "idle-tool-servers", 200)].map((l) => JSON.stringify(l)).join("\n")}\n`);
+	writeFileSync(join(dir, "rust.log"), `${JSON.stringify(end(3, "other-rule", 50))}\n`);
+	const r = scoreCheck({ dir, now: NOW });
+	assert.equal(r.script["programs-stopped"], 1);
+	assert.equal(r.script.right, 1);
+	assert.equal(r.script["memory-cleared"], 200);
+	assert.equal(r.app.right, 1);
+	assert.equal(r.app.memoryFreedMb, 200);
+	for (const l of r.lines.filter((x) => ["right", "wrong", "programs-stopped", "memory-cleared"].includes(x.case))) assert.deepEqual([l.ok, l.reason], [true, "same"], l.case);
+	const empty = r.lines.find((l) => l.case === "missed");
+	assert.deepEqual([empty.ok, empty.reason], [false, "both empty"]);
+});
+
+test("score check: a reason names which side is empty or the two values that differ", async () => {
+	const { reasonOf } = await import("../src/score-check.mjs");
+	assert.equal(reasonOf(1, 1, true), "same");
+	assert.equal(reasonOf(null, 2, false), "app empty");
+	assert.equal(reasonOf(2, null, false), "script empty");
+	assert.equal(reasonOf(null, null, false), "both empty");
+	assert.equal(reasonOf(2, 3, false), "differ app=2 script=3");
 });
