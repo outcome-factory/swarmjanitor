@@ -131,7 +131,7 @@ export function readSetting(dir, key) {
  * `{ refused: true, why }` when the setting names the other engine or the lease stays held for `waitMs`.
  */
 /** The engine a setting value names: "node" or "rust" exactly; a missing value (or file) is the default, any other value is "node" (it never starts the Rust engine by a typo). */
-export const DEFAULT_ENGINE = "rust";
+const DEFAULT_ENGINE = "rust";
 export const engineNamed = (value) => (value === undefined || value === null ? DEFAULT_ENGINE : value === "rust" ? "rust" : "node");
 
 export async function withEngineLease(dir, engine, fn, { waitMs = LEASE_WAIT_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
