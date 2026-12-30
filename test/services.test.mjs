@@ -324,3 +324,12 @@ test("with engine node the guard acts while it holds the engine lease", async ()
 	assert.ok(r.mac.calls.includes("kill SIGSTOP 102"));
 	assert.equal(existsSync(join(r.dir, "act.lease")), false, "the lease is released");
 });
+
+test("services-bad-file: a services.json that is not JSON keeps the last good settings; a missing one gives the defaults", () => {
+	const dir = mkdtempSync(join(tmpdir(), "sj-svc-bad-"));
+	assert.equal(serviceSettings(dir, {}).contactsOff, false);
+	writeFileSync(join(dir, "services.json"), JSON.stringify({ contactsOff: true, keep: ["a.b"] }));
+	assert.deepEqual([serviceSettings(dir, {}).contactsOff, serviceSettings(dir, {}).keep], [true, ["a.b"]]);
+	writeFileSync(join(dir, "services.json"), "{ not json, and longer");
+	assert.deepEqual([serviceSettings(dir, {}).contactsOff, serviceSettings(dir, {}).keep], [true, ["a.b"]]);
+});

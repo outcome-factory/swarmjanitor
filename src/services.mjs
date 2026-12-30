@@ -26,9 +26,9 @@ import { execFile } from "node:child_process";
 import { judgeService } from "./judge.mjs";
 import { parseJobs } from "./launchd.mjs";
 import { launchctlJob, launchctlList } from "./platform/darwin.mjs";
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { readJson, writeJson } from "./state-file.mjs";
+import { readJson, watchJsonChecked, writeJson } from "./state-file.mjs";
 import { withEngineLease } from "./engine-switch.mjs";
 import { errorClass } from "./metrics.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
@@ -94,12 +94,19 @@ export const SERVICES = Object.freeze([
 	{ label: "com.apple.contextstored", how: "pause", what: "context store", system: true },
 ]);
 
+const servicesFiles = new Map();
+/** The object in `services.json` of `dir`, read again when the file changed: `{}` for a missing file, the last good one for a bad file. */
+function servicesFile(dir) {
+	let held = servicesFiles.get(dir);
+	if (!held) servicesFiles.set(dir, (held = { watch: watchJsonChecked(join(dir, "services.json")), good: {} }));
+	const r = held.watch();
+	if (r && !r.error) held.good = r.value ?? {};
+	return held.good;
+}
+
 /** The guard's settings: `services.json` in the settings folder, or the defaults. `SWARMJANITOR_SERVICES=off` (tests) turns it off. */
 export function serviceSettings(dir, env = process.env) {
-	let s = {};
-	try {
-		s = JSON.parse(readFileSync(join(dir, "services.json"), "utf8")) ?? {};
-	} catch {}
+	const s = servicesFile(dir);
 	return {
 		on: env.SWARMJANITOR_SERVICES !== "off" && s.on !== false,
 		contactsOff: s.contactsOff === true,

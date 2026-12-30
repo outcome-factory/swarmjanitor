@@ -33,7 +33,8 @@
  * Its `protected` part adds apps to the protected list (src/protected.mjs); a rule may not take that name.
  */
 
-import { lstatSync, opendirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, opendirSync, readFileSync, readdirSync } from "node:fs";
+import { watchJsonChecked } from "./state-file.mjs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
@@ -162,29 +163,16 @@ export function createRegistry({ dir = RULES_DIR, settings, taken = [], log = ()
 	let loaded = { rules: [], refused: [] };
 	let user = {};
 	let userFault = null;
-	let stamp;
+	const watch = settings ? watchJsonChecked(settings) : () => null;
 	let view = null;
 
 	const readUser = () => {
-		let st = null;
-		try {
-			st = statSync(settings);
-		} catch {}
-		const now = st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "none";
-		if (now === stamp && view) return false;
-		stamp = now;
-		if (!st) {
-			user = {};
+		const r = watch();
+		if (!r) return false;
+		if (r.error) userFault = { file: "rules.json", why: `not read, the last good settings hold: ${r.error}` };
+		else {
+			user = r.value ?? {};
 			userFault = null;
-			return true;
-		}
-		try {
-			const parsed = JSON.parse(readFileSync(settings, "utf8"));
-			if (!isObject(parsed)) throw new Error("not an object");
-			user = parsed;
-			userFault = null;
-		} catch (e) {
-			userFault = { file: "rules.json", why: `not read, the last good settings hold: ${e.message}` };
 		}
 		return true;
 	};
