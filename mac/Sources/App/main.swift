@@ -12,7 +12,7 @@ if case .request(let request) = AppFlags.parse(Array(CommandLine.arguments.dropF
 
 if case .snapshot(let folder) = AppFlags.parse(Array(CommandLine.arguments.dropFirst())) {
     guard let folder else {
-        FileHandle.standardError.write(Data("usage: swarmjanitor-app --snapshot <folder>\n".utf8))
+        fputs("usage: swarmjanitor-app --snapshot <folder>\n", stderr)
         exit(AppFlags.usage)
     }
     exit(MainActor.assumeIsolated { Snapshot.run(folder: folder) })

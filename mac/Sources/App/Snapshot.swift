@@ -44,18 +44,18 @@ enum Snapshot {
         space.refresh()
         RunLoop.main.run(until: Date().addingTimeInterval(settle))
 
-        do { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) } catch { return 1 }
         let menu = NSHostingView(rootView: DashboardView(model: model, groups: groups, space: space))
         let dashboard = NSHostingView(rootView: DistributionView(model: distribution))
         let pictures: [(String, NSView, NSSize)] = [
             (AppFlags.snapshotFiles[0], menu, NSSize(width: 320, height: max(menu.fittingSize.height, 200))),
             (AppFlags.snapshotFiles[1], dashboard, NSSize(width: 900, height: 700)),
         ]
+        var written: [(name: String, data: Data)] = []
         for (name, view, size) in pictures {
             guard let data = png(of: view, size: size) else { return 1 }
-            do { try data.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name)) } catch { return 1 }
+            written.append((name, data))
         }
-        return 0
+        return AppFlags.writeSnapshots(written, into: folder) ? 0 : 1
     }
 
     /// The view drawn in a window that is never shown, so it has no screen and takes no focus.

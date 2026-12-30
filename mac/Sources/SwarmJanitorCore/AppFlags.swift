@@ -74,4 +74,13 @@ public enum AppFlags {
         case .failed: return 1
         }
     }
+
+    /// Writes each named picture into the folder (made when missing). False when any write fails.
+    public static func writeSnapshots(_ pictures: [(name: String, data: Data)], into folder: String) -> Bool {
+        do {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            for picture in pictures { try picture.data.write(to: URL(fileURLWithPath: folder).appendingPathComponent(picture.name)) }
+            return true
+        } catch { return false }
+    }
 }
