@@ -92,7 +92,7 @@ fn take_lease(dir: &Path) -> Result<bool, std::io::Error> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    // A stale lease is moved to a name of its own by one atomic rename, so of many takers only one gets the file; the
+    // A stale lease is moved to a name of its own by a link and an unlink, so of many takers only one gets the file; the
     // exclusive create above then decides who holds the lease. A file taken that turns out live is put back.
     let stale = |f: &Path| {
         let holder = std::fs::read_to_string(f)
@@ -113,7 +113,7 @@ fn take_lease(dir: &Path) -> Result<bool, std::io::Error> {
         return Ok(false);
     }
     // One taker wins the claim, named by the inode of the stale file; it moves the file to a name of its own by one
-    // atomic rename (a file that turns out live is put back). The exclusive create above then decides the holder.
+    // link and an unlink (a file that turns out live is put back). The exclusive create above then decides the holder.
     let claim = dir.join(format!("{LEASE_FILE}.claim.{}", meta.ino()));
     if std::fs::OpenOptions::new()
         .write(true)
@@ -132,7 +132,8 @@ fn take_lease(dir: &Path) -> Result<bool, std::io::Error> {
         return Ok(false);
     }
     let mine = dir.join(format!("{LEASE_FILE}.stale.{}", std::process::id()));
-    if std::fs::rename(&file, &mine).is_ok() {
+    if std::fs::hard_link(&file, &mine).is_ok() {
+        let _ = std::fs::remove_file(&file);
         if stale(&mine) {
             let _ = std::fs::remove_file(&mine);
         } else {
