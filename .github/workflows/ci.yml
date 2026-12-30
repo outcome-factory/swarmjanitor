@@ -113,7 +113,9 @@ jobs:
       # A change of Node code alone builds only the probe: no Swift file changed, so its tests cannot differ.
       - if: needs.linux.outputs.mac == 'node'
         run: swift build --package-path mac --product swarmjanitor-probe
-      # Only the test files that need a Mac; the Linux job runs the rest.
+      # Only the test files that need a Mac; the Linux job runs the rest. The files that time a walk or measure memory run one at a time.
+      - if: needs.linux.outputs.mac == 'all' || needs.linux.outputs.mac == 'node'
+        run: node ops/node-tests.mjs mac-serial | xargs node --test --test-timeout=170000 --test-force-exit
       - if: needs.linux.outputs.mac == 'all' || needs.linux.outputs.mac == 'node'
         run: node ops/node-tests.mjs mac | xargs node --test --test-concurrency=4 --test-timeout=170000 --test-force-exit
 

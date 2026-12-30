@@ -72,11 +72,13 @@ test("cargo test and clippy run before the release build and the memory bar", ()
 
 // The Node tests split between the systems: each file runs once, and the Mac job takes only the files that need a Mac.
 test("every Node test file runs on exactly one system, and the Mac list names real files", async () => {
-	const { files, MAC_BOUND } = await import("../ops/node-tests.mjs");
+	const { files, MAC_BOUND, MAC_SERIAL } = await import("../ops/node-tests.mjs");
 	const all = readdirSync(fileURLToPath(new URL(".", import.meta.url))).filter((f) => f.endsWith(".test.mjs")).map((f) => `test/${f}`).sort();
-	const mac = files("mac"), linux = files("linux");
-	assert.deepEqual([...mac, ...linux].sort(), all);
-	assert.equal(mac.length, MAC_BOUND.length);
+	const mac = files("mac"), serial = files("mac-serial"), linux = files("linux");
+	assert.deepEqual([...mac, ...serial, ...linux].sort(), all);
+	assert.equal(mac.length + serial.length, MAC_BOUND.length);
+	assert.equal(serial.length, MAC_SERIAL.length);
+	assert.ok(MAC_SERIAL.every((f) => MAC_BOUND.includes(f)));
 	assert.equal(new Set(MAC_BOUND).size, MAC_BOUND.length);
 	assert.ok(linux.length > mac.length);
 });
@@ -93,6 +95,8 @@ test("every run but a pull request has its own ci group, and the Rust-only scope
 	assert.match(ci, /mac == 'rust'\n\s+run: node ops\/node-tests\.mjs linux \| xargs grep -l "rust\/"/);
 });
 
-test("the Mac Node test step runs four files at once, as most of them wait on timers and disk, not on the cores", () => {
+test("the Mac Node test step runs four files at once, but the files that time or measure the engine one at a time", () => {
 	assert.match(job("mac"), /node ops\/node-tests\.mjs mac \| xargs node --test --test-concurrency=4 /);
+	assert.match(job("mac"), /node ops\/node-tests\.mjs mac-serial \| xargs node --test --test-timeout/);
+	assert.doesNotMatch(job("mac"), /mac-serial[^\n]*concurrency/);
 });
