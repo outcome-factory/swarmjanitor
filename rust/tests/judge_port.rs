@@ -291,8 +291,10 @@ fn a_process_is_only_named_never_ended_and_a_live_parent_keeps_it() {
         &proc_item(500, 501, OwnerAnswer::Over { who: "p".into() }),
         &plook(),
     );
-    assert!(matches!(v, Verdict::Remove(_)), "{v:?}");
-    assert!(why(&v).contains("its owner is gone"));
+    assert!(matches!(v, Verdict::Keep(_)), "{v:?}");
+    assert!(why(&v).contains("only names a process"), "{v:?}");
+    let v = judge_with(&proc_item(500, 501, OwnerAnswer::Unknown), &plook());
+    assert!(matches!(v, Verdict::Keep(_)), "{v:?}");
     let v = judge_with(&proc_item(500, 501, OwnerAnswer::NotMine), &plook());
     assert_eq!(why(&v), "the process is no longer in the list");
     let v = judge_with(
@@ -393,9 +395,9 @@ fn a_program_only_its_marks_tie_to_a_live_session_is_kept() {
     assert_eq!(why(&v), "its owner is alive: its parent process runs");
     // Process 800 started after the program: another process with that number, so no proof.
     l.procs = Some(vec![r(500, 100), r(800, 200)]);
-    assert!(matches!(judge_with(&item, &l), Verdict::Remove(_)));
+    assert!(matches!(judge_with(&item, &l), Verdict::Keep(_)));
     // No marks: no owner is known.
     l.marks.clear();
     l.procs = Some(vec![r(500, 100), r(800, 50)]);
-    assert!(matches!(judge_with(&item, &l), Verdict::Remove(_)));
+    assert!(matches!(judge_with(&item, &l), Verdict::Keep(_)));
 }

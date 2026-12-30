@@ -502,18 +502,12 @@ fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
     if state == "alive" {
         return keep("its owner is alive: its parent process runs").q(6);
     }
-    let why = if state == "over" {
-        "its owner is gone"
-    } else {
-        "no owner is known and it is idle past the backstop"
-    };
-    Out {
-        verdict: Verdict::Remove(format!(
-            "rule no-rule-process: a process no rule matches; {why}"
-        )),
-        lifts_at: None,
-        question: 0,
-    }
+    // The Node rule `no-rule-process` has `act: "name"`: it names a process and never ends or holds it.
+    // The verdict is a keep, so an open app or a service stays whatever its owner is.
+    keep(format!(
+        "rule no-rule-process only names a process, it never ends one (its owner is {state})"
+    ))
+    .q(6)
 }
 
 /// One step of the judge's question list. The first step that keeps the item wins; the list is in the order the

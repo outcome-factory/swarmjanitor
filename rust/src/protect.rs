@@ -176,7 +176,8 @@ mod tests {
             )
         };
         assert!(ask(21).is_keep());
-        assert!(!ask(40).is_keep());
+        // No rule ends a process: even a stray one is only named.
+        assert!(ask(40).is_keep());
         let none = process_look(procs, None, 501, 0);
         assert!(none.protected.is_none());
     }

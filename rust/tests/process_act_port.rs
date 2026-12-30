@@ -194,7 +194,7 @@ fn source(dir: &Path) -> LookSource {
 }
 
 #[test]
-fn a_process_with_a_living_owner_is_left_alone_and_one_whose_owner_is_over_is_ended() {
+fn no_process_is_ended_whether_its_owner_lives_or_is_over() {
     let dir = state("owner", "rust");
     let [a, b, _] = planted();
     let (mut cleaner, signals) = cleaner(&dir, &[a.clone(), b.clone()]);
@@ -217,15 +217,14 @@ fn a_process_with_a_living_owner_is_left_alone_and_one_whose_owner_is_over_is_en
         },
         &mut |p, v| lines.extend(cleaner.act_process(p, v, "heat", NOW)),
     );
-    assert_eq!((judged.asked, judged.kept), (2, 1));
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].contains("101 (helper-b)") && lines[0].contains("\"act\":\"end\""));
-    assert_eq!(*signals.borrow(), vec![(101, 15)]);
+    assert_eq!((judged.asked, judged.kept), (2, 2));
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(signals.borrow().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn the_loop_reads_the_owner_of_each_candidate_and_ends_only_the_orphan() {
+fn the_loop_reads_the_owner_of_each_candidate_and_ends_none() {
     let dir = state("loop", "rust");
     // `kept` runs under `parent` (alive); `orphan`'s parent is gone.
     let parent = proc(50, 1, "/opt/tools/parent", 100_000, 0, 0);
@@ -258,9 +257,8 @@ fn the_loop_reads_the_owner_of_each_candidate_and_ends_only_the_orphan() {
     );
     let text = String::from_utf8(log.into_inner()).unwrap();
     let acts: Vec<&str> = text.lines().filter(|l| l.contains("\"act\":{")).collect();
-    assert_eq!(acts.len(), 1, "{text}");
-    assert!(acts[0].contains("101 (helper-b)") && acts[0].contains("\"freedCpuPct\""));
-    assert!(text.contains("\"asked\":2") && text.contains("\"kept\":1"));
-    assert_eq!(*signals.borrow(), vec![(101, 15)]);
+    assert!(acts.is_empty(), "{text}");
+    assert!(text.contains("\"asked\":2") && text.contains("\"kept\":2"));
+    assert!(signals.borrow().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
