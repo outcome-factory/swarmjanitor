@@ -25,7 +25,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
-import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
+import { DEFAULT_PROTECTED, neverWhy, protectedBy } from "./protected.mjs";
 import { commitsMissingFromRemote, git, isHostRemote, localRemote } from "./probes.mjs";
 import { hasCacheTag, installTime, isPythonEnv, readFolder, settingNames } from "./deepfolders.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
@@ -1352,8 +1352,8 @@ export function useRules(view) {
  */
 function untouchable(list, rule) {
 	return (it) => {
-		const never = typeof it.path === "string" ? neverReached(it.path) : null;
-		if (never) return `no rule reaches ${never}`;
+		const never = typeof it.path === "string" ? neverWhy(it.path) : null;
+		if (never) return never;
 		if (typeof it.pid !== "number") return null;
 		// What an entry matches itself (a session, an app) is never touched; what is only under one may be, in a memory spell.
 		const own = protectedBy(it, [], list);
