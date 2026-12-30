@@ -14,7 +14,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isAlive } from "./proc.mjs";
-import { writeJson } from "./state-file.mjs";
+import { readJsonChecked, watchJsonChecked, writeJson } from "./state-file.mjs";
 
 /** The user's settings file, in the settings folder. */
 export const settingsFile = (dir) => join(dir, "settings.json");
@@ -50,29 +50,22 @@ function readOwnerCommands(parsed) {
 /** The settings of folder `dir`: `current()` gives `{ boards, ownerCommands? }`, read again when the file changes. */
 export function createSettings(dir, { log = () => {} } = {}) {
 	const file = settingsFile(dir);
-	let stamp;
+	const watch = watchJsonChecked(file);
 	let good = { boards: [] };
 	return {
 		file,
 		current() {
-			let st = null;
-			try {
-				st = statSync(file);
-			} catch {}
-			const now = st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "none";
-			if (now === stamp) return good;
-			stamp = now;
-			if (!st) return (good = { boards: [] });
-			try {
-				const parsed = JSON.parse(readFileSync(file, "utf8"));
-				const { boards, refused } = readBoards(parsed);
-				const commands = readOwnerCommands(parsed);
-				for (const why of [...refused, ...commands.refused]) log({ settings: "settings.json", refused: why });
-				good = commands.ownerCommands.length ? { boards, ownerCommands: commands.ownerCommands } : { boards };
-			} catch (e) {
-				log({ settings: "settings.json", refused: `not read, the last good settings hold: ${e.message}` });
+			const r = watch();
+			if (!r) return good;
+			if (r.error) {
+				log({ settings: "settings.json", refused: `not read, the last good settings hold: ${r.error}` });
+				return good;
 			}
-			return good;
+			if (!r.value) return (good = { boards: [] });
+			const { boards, refused } = readBoards(r.value);
+			const commands = readOwnerCommands(r.value);
+			for (const why of [...refused, ...commands.refused]) log({ settings: "settings.json", refused: why });
+			return (good = commands.ownerCommands.length ? { boards, ownerCommands: commands.ownerCommands } : { boards });
 		},
 	};
 }
@@ -146,12 +139,7 @@ export function touchLease(dir) {
 
 /** The value of `key` in `settings.json` of `dir`; undefined when the file is missing, not JSON or not an object. */
 export function readSetting(dir, key) {
-	try {
-		const parsed = JSON.parse(readFileSync(settingsFile(dir), "utf8"));
-		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed[key] : undefined;
-	} catch {
-		return undefined;
-	}
+	return readJsonChecked(settingsFile(dir)).value?.[key];
 }
 
 /**
@@ -190,13 +178,9 @@ export async function withEngineLease(dir, engine, fn, { waitMs = LEASE_WAIT_MS,
 export async function writeSettings(dir, edit, opts) {
 	const file = settingsFile(dir);
 	const done = await withEngineLease(dir, null, () => {
-		let parsed = {};
-		try {
-			parsed = JSON.parse(readFileSync(file, "utf8"));
-		} catch (e) {
-			if (e.code !== "ENOENT") throw new Error("settings.json is not JSON: it is left as it is");
-		}
-		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("settings.json is not a JSON object: it is left as it is");
+		const read = readJsonChecked(file);
+		if (read.error) throw new Error(`settings.json is not ${read.error.includes("is not JSON:") ? "JSON" : "a JSON object"}: it is left as it is`);
+		const parsed = read.value ?? {};
 		if (edit(parsed) === false) return { changed: false };
 		writeJson(file, parsed, { indent: "\t" });
 		return { changed: true };

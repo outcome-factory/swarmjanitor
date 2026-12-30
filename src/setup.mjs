@@ -37,6 +37,7 @@ import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
+import { rustInputRevs } from "./rust-inputs.mjs";
 import { readSetting, writeSettings } from "./settings.mjs";
 import { readJsonChecked, readJsonHead, writeJson, writeText } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
@@ -274,7 +275,7 @@ function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
 	if (!existsSync(join(root, "rust", "Cargo.toml"))) return {};
 	let tree = null;
 	try {
-		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", "HEAD:rust", "HEAD:src/facts.json", "HEAD:src/makers.json"]).trim().split("\n").join(",");
+		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", ...rustInputRevs().map((p) => `HEAD:${p}`)]).trim().split("\n").join(",");
 	} catch {}
 	const last = rustStatus(dir);
 	if (existsSync(rustBinary(root)) && last?.state === "built" && last.tree === tree) return {};

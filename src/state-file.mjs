@@ -3,7 +3,7 @@
  * reader (the update job reads engine.json every 5 minutes) never sees half a file; when the write fails, the temporary
  * file is removed and the old file stays.
  */
-import { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 
 /** Fills a temporary file through `fill(fd)`, then renames it over `file`; the temporary file is gone when anything throws. */
 export function writeAtomic(file, fill, { mode = 0o666, tmp = `${file}.${process.pid}.tmp` } = {}) {
@@ -43,6 +43,25 @@ export function readJsonChecked(file) {
 	} catch (e) {
 		return { error: `${file} is not JSON: ${e.message}` };
 	}
+}
+
+/**
+ * A reader of the JSON object in `file` that reads it again only when it changed (one stat). Each call gives null when the file is
+ * as it was at the last call, else what `readJsonChecked` gives (`{ value: null }` for a missing file, `{ error }` for a bad one),
+ * so the caller keeps its last good value on an error and takes its default on a null value.
+ */
+export function watchJsonChecked(file) {
+	let stamp;
+	return () => {
+		let st = null;
+		try {
+			st = statSync(file);
+		} catch {}
+		const now = st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "none";
+		if (now === stamp) return null;
+		stamp = now;
+		return readJsonChecked(file);
+	};
 }
 
 /** The JSON value on the first line of `file`, or null when it is missing or that line is not JSON. */
