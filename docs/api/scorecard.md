@@ -1,6 +1,6 @@
 # The scorecard numbers
 
-`GET /v1/scorecard` gives 11 numbers for each window (6 hours, day, week, month, each ending now). Each number has one rule. A number that was not measured is `null`, never 0: the engine log does not reach the window, or the thing it needs was never recorded.
+`GET /v1/scorecard` gives 11 numbers for each window (6 hours, day, week, month, each ending now). Each number has one rule. A number that was not measured is `null`, never 0: the engine log does not reach the window, or the thing it needs was never recorded. The log is the Node engine log plus the act lines of the Rust engine log (`rust.log`), where the Rust engine writes the acts it does.
 
 | Number (API field) | Rule |
 |---|---|

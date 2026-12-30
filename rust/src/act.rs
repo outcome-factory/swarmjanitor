@@ -41,6 +41,10 @@ pub trait Os {
     fn priority(&mut self, pid: i32, how: Priority) -> Sent;
     fn alive(&mut self, pid: i32) -> bool;
     fn sleep(&mut self, ms: u64);
+    /// `(cpu_ms, footprint_kb)` of one process now; `None` when it cannot be read.
+    fn usage(&mut self, _pid: i32) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// The real system.
@@ -62,6 +66,9 @@ impl Os for RealOs {
     }
     fn sleep(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+    fn usage(&mut self, pid: i32) -> Option<(u64, u64)> {
+        sys::pid_cpu_footprint(pid)
     }
 }
 
