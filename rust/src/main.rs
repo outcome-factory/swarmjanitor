@@ -105,7 +105,9 @@ fn main() {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
         look: Some(run::LookJob {
-            source: swarmjanitor::lookloop::LookSource::new(facts, uid).with_home(home.clone()),
+            source: swarmjanitor::lookloop::LookSource::new(facts, uid)
+                .with_home(home.clone())
+                .with_settings(&dir, named.boards.clone()),
             all: &mut all,
             owners: home.as_deref().map(|h| {
                 let mut paths = swarmjanitor::owners::set::OwnerPaths::for_home(h);

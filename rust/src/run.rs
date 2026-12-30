@@ -1114,6 +1114,7 @@ fn run_inner<W: Write>(
                     let cpu0 = crate::cpu_ms();
                     let all = (l.all)();
                     let total = all.len();
+                    l.source.set_heat(watch.mem_hot(), watch.cpu_hot());
                     let now = now_ms();
                     let judged = match l.cleaner.as_deref_mut() {
                         None if l.owners.is_none() => l.source.judge_processes(&list, all),

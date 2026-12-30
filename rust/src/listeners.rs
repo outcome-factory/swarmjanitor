@@ -18,6 +18,7 @@ const SOCKINFO_UN: i32 = 3;
 /// `tcp_sockinfo`: `in_sockinfo` is 80 bytes, then `tcpsi_state`.
 const OFF_TCP_STATE: usize = OFF_PROTO + 80;
 const TSI_S_LISTEN: i32 = 1;
+const TSI_S_ESTABLISHED: i32 = 4;
 /// `un_sockinfo`: the peer socket (8), the peer's pcb (8), then the bound `sockaddr_un` (length, family, path).
 const OFF_UN_PEER: usize = OFF_PROTO;
 const OFF_UN_PATH: usize = OFF_PROTO + 16 + 2;
@@ -38,6 +39,29 @@ pub fn listens(socket: &[u8]) -> bool {
         }
         _ => false,
     }
+}
+
+/// True when this raw socket record is a TCP connection in the established state.
+pub fn established(socket: &[u8]) -> bool {
+    int_at(socket, OFF_KIND) == Some(SOCKINFO_TCP)
+        && int_at(socket, OFF_TCP_STATE) == Some(TSI_S_ESTABLISHED)
+}
+
+/// For each process of `procs`: (listens on a TCP port, holds a live TCP connection), as the ports rule reads them.
+/// A process whose sockets the kernel does not show (another owner's) is the caller's to leave out.
+pub fn tcp_states(procs: &[Process]) -> std::collections::HashMap<i32, (bool, bool)> {
+    let mut out = std::collections::HashMap::new();
+    for p in procs {
+        let (mut listen, mut live) = (false, false);
+        sys::for_each_socket(p.pid, &mut |s| {
+            if int_at(s, OFF_KIND) == Some(SOCKINFO_TCP) && listens(s) {
+                listen = true;
+            }
+            live = live || established(s);
+        });
+        out.insert(p.pid, (listen, live));
+    }
+    out
 }
 
 /// The pids among `procs` that listen. Empty where the sockets cannot be read.
@@ -71,6 +95,15 @@ mod tests {
         assert!(listens(&b));
         b[OFF_TCP_STATE..OFF_TCP_STATE + 4].copy_from_slice(&4i32.to_ne_bytes());
         assert!(!listens(&b));
+    }
+
+    #[test]
+    fn a_tcp_socket_is_live_only_in_the_established_state() {
+        let mut b = record(SOCKINFO_TCP);
+        assert!(!established(&b));
+        b[OFF_TCP_STATE..OFF_TCP_STATE + 4].copy_from_slice(&TSI_S_ESTABLISHED.to_ne_bytes());
+        assert!(established(&b));
+        assert!(!established(&record(SOCKINFO_UN)));
     }
 
     #[test]
