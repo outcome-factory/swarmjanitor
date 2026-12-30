@@ -71,6 +71,16 @@ pub fn remove_tree(path: &std::path::Path) -> std::io::Result<()> {
     remove_tree_with(path, &|_, dev| dev != root)
 }
 
+/// As `remove_tree`, and `each_folder` runs just before each subfolder is opened (the caller renews its lease there).
+pub fn remove_tree_each(
+    path: &std::path::Path,
+    each_folder: &mut dyn FnMut(&std::path::Path),
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let root = path.symlink_metadata()?.dev();
+    remove_tree_hooked(path, &|_, dev| dev != root, each_folder)
+}
+
 /// As `remove_tree`, with the device test given (a test's own): it gets the folder's path and its device number.
 pub fn remove_tree_with(
     path: &std::path::Path,
