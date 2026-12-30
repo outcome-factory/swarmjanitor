@@ -13,8 +13,6 @@ import { LEASE_FILE, LEASE_STALE_MS, engineNamed, readSetting, touchLease, withE
 
 export { LEASE_FILE, LEASE_STALE_MS, touchLease, withEngineLease };
 export const ENGINES = ["node", "rust"];
-/** Whether the Rust loop calls its acts: the folder removal, and the end and hold of a process (rust/src/clean.rs). */
-const RUST_ACTS_WIRED = true;
 /** The engine named in `settings.json` of `dir`: the default "rust" when the file or the key is missing; "node" for the value "node" or any other value. */
 export const readEngine = (dir) => engineNamed(readSetting(dir, "engine"));
 
@@ -25,7 +23,6 @@ export const readEngine = (dir) => engineNamed(readSetting(dir, "engine"));
  */
 export async function setEngine(dir, name, opts) {
 	if (!ENGINES.includes(name)) throw new Error(`engine takes ${ENGINES.join(" or ")}`);
-	if (name === "rust" && !(opts?.rustActsWired ?? RUST_ACTS_WIRED)) throw new Error("the Rust engine cannot clean yet (its loop calls no act), so the engine stays as it is");
 	let before;
 	await writeSettings(dir, (o) => {
 		before = engineNamed(o.engine);
