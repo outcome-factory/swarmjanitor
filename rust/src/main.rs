@@ -100,10 +100,11 @@ fn main() {
         list
     };
     // Ends or holds the processes the judge picks, only while `settings.json` names rust (the act reads it again).
-    let cleaner = std::rc::Rc::new(std::cell::RefCell::new(swarmjanitor::clean::Cleaner::new(
-        &dir,
-        swarmjanitor::log::now_ms(),
-    )));
+    let cleaner = std::rc::Rc::new(std::cell::RefCell::new(
+        swarmjanitor::clean::Cleaner::new(&dir, swarmjanitor::log::now_ms())
+            // The free disk of the data volume corrects the bytes of a cloned or hard-linked folder (`freedBytes` of Node).
+            .with_free_disk(swarmjanitor::sys::free_bytes, 1000),
+    ));
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,

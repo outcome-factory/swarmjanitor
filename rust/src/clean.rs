@@ -16,11 +16,12 @@ use crate::act::{Acts, Check, Ended, Held, Hold, Os, RealOs, Removal, Target};
 use crate::json::{self, Json};
 use crate::log::Obj;
 use crate::makers::UNKNOWN;
+use crate::relief;
 use crate::run::Judge;
 use crate::types::Process;
 use crate::types::Verdict;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +60,45 @@ pub struct Cleaner {
     os: Box<dyn Os>,
     /// The processes this engine lowered (pid and start time).
     lowered: HashSet<(i32, i64)>,
+    /// What the relief plan holds: folders that came back or were refused for want of permission, and changing ones.
+    relief: relief::State,
+    /// How the last removal ended when it was refused, for the relief lists.
+    refusal: Option<Refusal>,
+    /// The folders of the last walk no rule matched (the day line lists the biggest).
+    unmatched_folders: Vec<String>,
+    /// The processes of the last look no rule matched: pid, name and memory in MB.
+    unmatched_procs: Vec<(i32, String, i64)>,
+}
+
+/// Why the last removal was refused, as the relief lists read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The system refused for want of permission: the folder is only named for a day.
+    Denied,
+    /// The folder changed since it was judged: it is left for an hour.
+    Changed,
+}
+
+/// The most folders and processes the day line lists (`REPORT_MARKS.holders`).
+pub const HOLDERS: usize = 5;
+
+/// Reads a relief list (`[[key, at], ...]`) as `readList` of `src/relief.mjs` does; a bad entry is dropped.
+fn read_list(path: &Path) -> HashMap<String, i64> {
+    let mut by = HashMap::new();
+    if let Some(Json::Arr(list)) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| json::parse(&t))
+    {
+        for e in &list {
+            if let (Some(k), Some(at)) = (
+                e.arr().first().and_then(Json::as_str),
+                e.arr().get(1).and_then(Json::as_int),
+            ) {
+                by.insert(k.to_string(), at);
+            }
+        }
+    }
+    by
 }
 
 /// The folder's size in bytes as `du` counts it: blocks of 512 bytes, links not followed, a file with several links once.
@@ -129,7 +169,32 @@ impl Cleaner {
             settle_ms: 1000,
             os: Box::new(RealOs),
             lowered: HashSet::new(),
+            relief: relief::State {
+                respawning: read_list(&dir.join("respawning.json")),
+                denied: read_list(&dir.join("denied.json")),
+                ..relief::State::default()
+            },
+            refusal: None,
+            unmatched_folders: Vec::new(),
+            unmatched_procs: Vec::new(),
         }
+    }
+
+    /// Holds the folders of a walk no rule matched, for the day line.
+    pub fn note_unmatched_folders(&mut self, folders: Vec<String>) {
+        self.unmatched_folders = folders;
+    }
+
+    /// Starts the list of processes no rule matched: a look gives the whole list each time.
+    pub fn begin_unmatched_processes(&mut self) {
+        self.unmatched_procs.clear();
+    }
+
+    /// Holds a process no rule matched, for the day line.
+    pub fn note_unmatched_process(&mut self, p: &Process) {
+        let mb = (p.footprint_kb as f64 / 1024.0).round() as i64;
+        self.unmatched_procs
+            .push((p.pid, crate::names::label_here(&p.command), mb));
     }
 
     /// What the process acts ask of the system (a test gives its own).
@@ -167,9 +232,25 @@ impl Cleaner {
         check: Recheck,
         size: &mut dyn FnMut(&Path) -> Option<u64>,
     ) -> Option<String> {
+        self.remove_named(path, judged, rule, why, None, check, size)
+    }
+
+    /// As `remove`, with the agent and session the owner reader named, which the act line's maker carries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn remove_named(
+        &mut self,
+        path: &str,
+        judged: Option<&str>,
+        rule: &str,
+        why: &str,
+        owner: Option<(&str, &str)>,
+        check: Recheck,
+        size: &mut dyn FnMut(&Path) -> Option<u64>,
+    ) -> Option<String> {
         let target = Path::new(path);
+        self.refusal = None;
         // The maker reads the folder's git config: before the folder goes, or the read finds nothing.
-        let maker = crate::makers::maker_of(false, path, rule, crate::makers::git_source);
+        let maker = crate::makers::maker_named(false, path, rule, owner, crate::makers::git_source);
         let shared = self.free.is_some() && (is_clone_folder(path) || holds_shared_files(target));
         let free_before = if shared {
             self.free.and_then(|f| f())
@@ -216,12 +297,20 @@ impl Cleaner {
             Removal::Changed(m) => {
                 let o = head.raw("done", "false").str("refused", m);
                 if m.starts_with("it changed since") {
+                    self.refusal = Some(Refusal::Changed);
                     o.raw("changed", "true")
                 } else {
                     o
                 }
             }
-            Removal::Kept(m) | Removal::Failed(m) => head.raw("done", "false").str("refused", m),
+            Removal::Kept(m) | Removal::Failed(m) => {
+                let lower = m.to_lowercase();
+                if lower.contains("permission denied") || lower.contains("operation not permitted")
+                {
+                    self.refusal = Some(Refusal::Denied);
+                }
+                head.raw("done", "false").str("refused", m)
+            }
         };
         Some(Obj::new().raw("act", &rec.build()).build())
     }
@@ -377,11 +466,91 @@ impl Cleaner {
             let share = (unknown as f64 / freed as f64 * 1000.0).round() / 1000.0;
             day = day.opt_num("unknownShare", Some(share));
         }
-        let day = day.raw("unmatched", "{\"folders\":[],\"processes\":[]}");
+        let day = day.raw("unmatched", &self.unmatched_json());
         self.day_from = now;
         self.sums.clear();
         self.save();
         Some(Obj::new().raw("day", &day.build()).build())
+    }
+
+    /// The biggest folders and processes no rule matched, as `unmatched` of the day line in `src/report.mjs`.
+    fn unmatched_json(&self) -> String {
+        let mut folders: Vec<(&String, u64)> = self
+            .unmatched_folders
+            .iter()
+            .map(|p| (p, tree_bytes(Path::new(p)).unwrap_or(0)))
+            .collect();
+        folders.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
+        let folders: Vec<String> = folders
+            .iter()
+            .take(HOLDERS)
+            .map(|(p, b)| Obj::new().str("path", p).int("bytes", *b as i64).build())
+            .collect();
+        let mut procs: Vec<&(i32, String, i64)> = self.unmatched_procs.iter().collect();
+        procs.sort_by_key(|(_, _, mb)| std::cmp::Reverse(*mb));
+        let procs: Vec<String> = procs
+            .iter()
+            .take(HOLDERS)
+            .map(|(pid, name, mb)| {
+                Obj::new()
+                    .int("pid", *pid as i64)
+                    .str("name", name)
+                    .int("rssMb", *mb)
+                    .build()
+            })
+            .collect();
+        format!(
+            "{{\"folders\":[{}],\"processes\":[{}]}}",
+            folders.join(","),
+            procs.join(",")
+        )
+    }
+
+    /// Orders the folders the judge let go as `src/relief.mjs` does: the ones that came back or were refused for want of
+    /// permission are only named (the second list), the rest go largest first. Gives the paths to act on, in order.
+    pub fn relief_order(&self, goes: &[(String, u64)], now: i64) -> Vec<String> {
+        let items: Vec<relief::Item> = goes
+            .iter()
+            .map(|(path, bytes)| relief::Item {
+                key: path.clone(),
+                folder: true,
+                bytes: *bytes as i64,
+                waste: true,
+                act: "remove".to_string(),
+            })
+            .collect();
+        relief::plan(&items, &self.relief, now, false).acts
+    }
+
+    /// Takes the last refusal into the relief lists: a refusal for want of permission is held a day (`denied.json`), a
+    /// folder that changed for an hour.
+    fn note_refusal(&mut self, path: &str, now: i64) {
+        match self.refusal.take() {
+            Some(Refusal::Denied) => {
+                self.relief.denied.insert(path.to_string(), now);
+                let mut list: Vec<(&String, &i64)> = self.relief.denied.iter().collect();
+                list.sort();
+                let text = format!(
+                    "[{}]",
+                    list.iter()
+                        .map(|(k, at)| {
+                            let mut q = String::new();
+                            crate::log::json_string(k, &mut q);
+                            format!("[{q},{at}]")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                let _ = crate::replace::replace(&self.dir.join("denied.json"), |out| {
+                    use std::io::Write;
+                    out.write_all(text.as_bytes())
+                });
+            }
+            Some(Refusal::Changed) => {
+                self.relief.changing.insert(path.to_string(), now);
+            }
+            None => {}
+        }
     }
 
     fn acts_json(&self) -> String {
@@ -428,6 +597,11 @@ pub fn cpu_pct(p: &Process, now_ms: i64) -> Option<f64> {
 
 /// The rule name the judge gives a process that no rule matches.
 const NO_RULE: &str = "no-rule-process";
+
+/// True for a process no rule matches (its verdict names no rule or the no-rule one).
+pub fn is_no_rule(rule: &str, why: &str) -> bool {
+    rule == NO_RULE || rule_of_why(why) == NO_RULE
+}
 
 /// The act of a rule that lowers, pauses or resumes instead of ending, from the rule's facts.
 fn gentle_act(rule: &str) -> Option<&'static str> {
@@ -528,6 +702,44 @@ impl<J: Judge> Judge for CleaningJudge<J> {
     }
     fn day_line(&mut self, now: i64) -> Option<String> {
         self.cleaner.borrow_mut().day_line(now)
+    }
+    fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
+        self.inner.owner_of(path)
+    }
+    fn note_unmatched(&mut self, folders: Vec<String>) {
+        self.cleaner.borrow_mut().note_unmatched_folders(folders);
+    }
+    fn act_removes(&mut self, goes: Vec<crate::run::Go>, now: i64) -> Vec<String> {
+        let sized: Vec<(String, u64)> = goes
+            .iter()
+            .map(|g| (g.path.clone(), (self.size)(Path::new(&g.path)).unwrap_or(0)))
+            .collect();
+        let order = self.cleaner.borrow().relief_order(&sized, now);
+        let mut lines = Vec::new();
+        for path in order {
+            let Some(g) = goes.iter().find(|g| g.path == path) else {
+                continue;
+            };
+            let inner = RefCell::new(&mut self.inner);
+            let rule = g.rule.as_deref();
+            let mut check = || match inner.borrow_mut().ask_rule(&g.path, rule).0 {
+                Verdict::Remove(_) => Ok(Check::Go { bytes: None }),
+                Verdict::Keep(w) | Verdict::Pause(w) => Ok(Check::Keep(w)),
+            };
+            let owner = g.owner.as_ref().map(|(a, s)| (a.as_str(), s.as_str()));
+            let mut cleaner = self.cleaner.borrow_mut();
+            lines.extend(cleaner.remove_named(
+                &g.path,
+                g.judged.as_deref(),
+                rule.unwrap_or("heat"),
+                &g.why,
+                owner,
+                &mut check,
+                &mut self.size,
+            ));
+            cleaner.note_refusal(&g.path, now);
+        }
+        lines
     }
     fn act_remove(
         &mut self,

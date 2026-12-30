@@ -9,6 +9,58 @@ pub mod procfiles;
 pub mod spacemalloc;
 pub mod sqlite;
 
+/// The bytes free for a user on the volume that holds `path` (`bavail` times the block size, as `diskSpace` of
+/// `src/platform/darwin.mjs` reads it); `None` when the volume cannot be read.
+pub fn free_bytes_of(path: &str) -> Option<u64> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        /// The head of `struct statfs`: macOS (64-bit) puts the block size first, Linux the type; the rest is padding.
+        #[repr(C)]
+        struct Statfs {
+            #[cfg(target_os = "macos")]
+            f_bsize: u32,
+            #[cfg(target_os = "macos")]
+            f_iosize: i32,
+            #[cfg(target_os = "linux")]
+            f_type: i64,
+            #[cfg(target_os = "linux")]
+            f_bsize: i64,
+            f_blocks: u64,
+            f_bfree: u64,
+            f_bavail: u64,
+            rest: [u8; 2048],
+        }
+        extern "C" {
+            fn statfs(path: *const std::ffi::c_char, buf: *mut Statfs) -> i32;
+        }
+        let c = cstring(path.as_bytes()).ok()?;
+        let mut buf = std::mem::MaybeUninit::<Statfs>::zeroed();
+        // SAFETY: c is a valid NUL-terminated string; buf is larger than the kernel's struct, so the call fills a part of it.
+        let rc = unsafe { statfs(c.as_ptr(), buf.as_mut_ptr()) };
+        if rc != 0 {
+            return None;
+        }
+        // SAFETY: the buffer was zeroed and the call succeeded, so every field holds a value.
+        let b = unsafe { buf.assume_init() };
+        let _ = (b.f_blocks, b.f_bfree, &b.rest);
+        (b.f_blocks > 0).then(|| b.f_bavail.saturating_mul(b.f_bsize as u64))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The free bytes of the data volume (`/System/Volumes/Data` on a Mac, `/` elsewhere).
+pub fn free_bytes() -> Option<u64> {
+    free_bytes_of(if cfg!(target_os = "macos") {
+        "/System/Volumes/Data"
+    } else {
+        "/"
+    })
+}
+
 /// Removes the folder `path` and what it holds, but never walks into a folder on another device (a mount point).
 /// A folder that `other_device` names stays in place, with its parent. Errors when something was left that way.
 /// The walk goes by open folder handles, never by path, so a subfolder swapped for a link during the walk is removed
