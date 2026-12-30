@@ -278,18 +278,3 @@ fn a_process_judged_with_no_footprint_read_gives_its_memory_to_the_end_line() {
     assert_eq!(act.get("freedCpuPct").cloned(), Some(Json::Num(5.0)));
     let _ = fs::remove_dir_all(&dir);
 }
-
-#[test]
-fn a_process_judged_with_no_footprint_read_gives_its_memory_to_the_end_line() {
-    let dir = state("usage", "rust");
-    let [a, ..] = planted();
-    let bare = proc(a.pid, a.ppid, "/opt/tools/helper-a", a.started_ms, 0, 0);
-    let (mut cleaner, _) = cleaner(&dir, std::slice::from_ref(&a));
-    let line = cleaner
-        .act_process(&bare, &Verdict::Remove("finished".into()), "heat", NOW)
-        .unwrap();
-    let act = normal(&line);
-    assert_eq!(act.get("freedMb").cloned(), Some(Json::Num(200.0)));
-    assert_eq!(act.get("freedCpuPct").cloned(), Some(Json::Num(5.0)));
-    let _ = fs::remove_dir_all(&dir);
-}
