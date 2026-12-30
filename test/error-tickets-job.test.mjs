@@ -133,7 +133,7 @@ test("no pass for over 2 hours: the job is started at once, and still none an ho
 	w.later(STALE_MS + 1);
 	await w.watch.check();
 	assert.deepEqual(w.classes(), []);
-	assert.ok(w.lc.calls.includes(`kickstart gui/501/${ERROR_TICKETS_LABEL}`));
+	assert.ok(w.lc.calls.includes(`kickstart -k gui/501/${ERROR_TICKETS_LABEL}`), "a pass that hangs is ended and started again, not left holding the job");
 	w.later(60 * 60_000);
 	await w.watch.check();
 	assert.deepEqual(w.classes(), ["error-tickets:Stale"]);

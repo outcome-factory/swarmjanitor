@@ -311,6 +311,57 @@ impl Lists {
     }
 }
 
+/// A user's never-touch list of one rule. A list that cannot be read matches every process, so the rule keeps all.
+#[derive(Debug, Clone, Default)]
+pub struct NeverList {
+    pub unreadable: bool,
+    pub patterns: Vec<Pattern>,
+}
+
+impl NeverList {
+    /// The list as the user wrote it (JSON array text, or one pattern a line); empty text is an empty list.
+    pub fn read(text: &str) -> NeverList {
+        match patterns(text) {
+            Some(patterns) => NeverList {
+                unreadable: false,
+                patterns,
+            },
+            None => NeverList::unreadable(),
+        }
+    }
+
+    /// A list that cannot be read: it matches everything.
+    pub fn unreadable() -> NeverList {
+        NeverList {
+            unreadable: true,
+            patterns: Vec::new(),
+        }
+    }
+
+    /// True when the list holds `command` (or cannot be read).
+    pub fn matches(&self, command: &str) -> bool {
+        self.unreadable || any(&self.patterns, command)
+    }
+}
+
+/// True when a process of `procs` matches the rule's bulk list. A list that cannot be read finds none.
+pub fn any_bulk(marks: &Marks, procs: &[Process]) -> bool {
+    Lists::read(marks).is_some_and(|l| procs.iter().any(|p| any(&l.bulk, &p.command)))
+}
+
+/// The processes of `procs` that match the rule's lower-only list (git by default): the ones whose working folder the
+/// run's lock check reads.
+pub fn lower_only_pids(marks: &Marks, procs: &[Process]) -> Vec<i32> {
+    let Some(l) = Lists::read(marks) else {
+        return Vec::new();
+    };
+    procs
+        .iter()
+        .filter(|p| any(&l.lower_only, &p.command))
+        .map(|p| p.pid)
+        .collect()
+}
+
 fn any(res: &[Pattern], cmd: &str) -> bool {
     res.iter().any(|r| r.matches(cmd))
 }

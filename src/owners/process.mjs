@@ -12,10 +12,15 @@
  * The system also starts its own services with parent pid 1: a rule hands this
  * reader only processes the system never starts (a headless browser, a test
  * runner). A tree goes from its root: a child of an orphan is kept by its parent.
+ *             A program of the system (under /System, /usr/libexec and the like) that launchd
+ *             owns is not orphaned: launchd runs, so its owner is alive.
  * No list throws, which keeps every process.
  */
 
 import { pidMap } from "../proc.mjs";
+
+/** Where macOS keeps the programs launchd starts and owns (a service, an XPC helper). */
+const SYSTEM_PREFIXES = ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/"];
 
 export function processOwner({ procs }) {
 	if (!Array.isArray(procs)) throw new Error("no process list");
@@ -24,6 +29,7 @@ export function processOwner({ procs }) {
 		const p = byPid.get(item.pid);
 		if (!p) return "not mine";
 		if (item.sessionPid != null && !byPid.has(item.sessionPid)) return ["yes", "its session process is gone"];
+		if (p.ppid === 1 && SYSTEM_PREFIXES.some((x) => String(p.command ?? "").startsWith(x))) return ["no", "launchd starts it and runs it"];
 		if (p.ppid <= 1 || !byPid.has(p.ppid)) return ["yes", "its parent process is gone"];
 		return ["no", "its parent process runs"];
 	};

@@ -63,11 +63,11 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 	};
 	const base = { check: "removals", engine: "node" };
 	return {
-		checked({ rule = null, stop = false, fault = false } = {}) {
+		checked({ rule = null, stop = false, fault = false, inputs = null, backSec = null } = {}) {
 			n += 1;
 			if (stop) stops += 1;
 			keep();
-			if (fault) appendResult(dir, { ...base, fault: true, rule, item: stop ? "program" : "folder" }, { now });
+			if (fault) appendResult(dir, { ...base, fault: true, rule, item: stop ? "program" : "folder", ...(inputs ? { inputs } : {}), ...(Number.isFinite(backSec) ? { backSec } : {}) }, { now });
 		},
 		lost(names = []) {
 			for (const rule of names) appendResult(dir, { ...base, fault: true, rule, item: "planted" }, { now });
@@ -80,6 +80,21 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 			keep();
 		},
 	};
+}
+
+/**
+ * The "planted-kept" check: each hourly canary run adds `{ at, check: "planted-kept", engine, planted, lost, update, hot }`
+ * (`lost` a number; `update` true when the engine was updated since the last check; `hot` true when the Mac was hot
+ * since the last check). A lost item adds `fault: true`. When the setting went back to `node` (the last line of this
+ * check was for `rust`), one more line `{ check: "planted-kept", engine: "rust", fault: true, back: "node" }` is written.
+ * Counts only, never a path. Returns the line written for the run.
+ */
+export function plantedKeptCheck({ dir, engine, planted, lost = 0, update = false, hot = false, now = Date.now }) {
+	const before = readResults(dir).filter((r) => r.check === "planted-kept" && r.back === undefined).at(-1);
+	if (engine === "node" && before?.engine === "rust") appendResult(dir, { check: "planted-kept", engine: "rust", fault: true, back: "node" }, { now });
+	const line = { check: "planted-kept", engine, planted, lost, update: Boolean(update), hot: Boolean(hot), ...(lost > 0 ? { fault: true } : {}) };
+	appendResult(dir, line, { now });
+	return line;
 }
 
 /**

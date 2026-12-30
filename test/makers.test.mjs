@@ -43,7 +43,7 @@ test("makers: the app and company come from the list, and an unknown stays unkno
 	const reader = makerOf({ rule: "worktrees", path: "/w/a", agent: "command 2" }, { source: noSource });
 	assert.equal(reader.agent, "command");
 	const none = makerOf({ rule: "temp-entries", path: "/tmp/a-folder" }, { source: noSource });
-	assert.deepEqual([none.app, none.company, none.agent, none.session, none.source], Array(5).fill(UNKNOWN));
+	assert.deepEqual([none.app, none.company, none.agent, none.session, none.source], [UNKNOWN, UNKNOWN, "other tool", "other tool", UNKNOWN]);
 	assert.equal(makerOf({ rule: "not-a-rule", path: "/tmp/b" }, { source: noSource }).type, UNKNOWN);
 	assert.equal(countable(none).known, false);
 	assert.equal(countable(known).known, true);
