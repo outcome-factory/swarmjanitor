@@ -153,6 +153,40 @@ fn with_the_setting_at_node_no_process_is_signalled_and_nothing_is_logged() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn the_engine_never_ends_itself_the_node_engine_or_the_probe() {
+    let dir = state("self", "rust");
+    fs::write(dir.join("engine.pid"), "4242\n").unwrap();
+    let own = std::process::id() as i32;
+    let me = proc(own, 1, "/opt/tools/swarmjanitor-rs", 900_000, 1_000, 10_240);
+    let node = proc(4242, 1, "/opt/tools/node engine", 900_000, 1_000, 10_240);
+    let probe = proc(4243, 4242, "/opt/tools/probe", 900_000, 1_000, 10_240);
+    let [a, ..] = planted();
+    let (mut cleaner, signals) =
+        cleaner(&dir, &[me.clone(), node.clone(), probe.clone(), a.clone()]);
+    for p in [&me, &node, &probe] {
+        assert!(cleaner
+            .act_process(
+                p,
+                &Verdict::Remove("finished".into()),
+                "no-rule-process",
+                NOW
+            )
+            .is_none());
+    }
+    assert!(signals.borrow().is_empty());
+    assert!(cleaner
+        .act_process(
+            &a,
+            &Verdict::Remove("finished".into()),
+            "no-rule-process",
+            NOW
+        )
+        .is_some());
+    assert_eq!(*signals.borrow(), vec![(100, 15)]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// What the judge needs to give a verdict for a process: the protected list (empty) and the home folder.
 fn source(dir: &Path) -> LookSource {
     fs::write(dir.join("facts.json"), "{\"protected\":[]}").unwrap();

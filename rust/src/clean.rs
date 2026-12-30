@@ -238,6 +238,11 @@ impl Cleaner {
             Verdict::Pause(w) => ("pause", w),
             Verdict::Keep(_) => return None,
         };
+        // The engine never ends itself, the other engine or the probe that engine started: the judge reads each of
+        // them as a program no rule matches whose owner (launchd) is gone.
+        if self.is_engine(p) {
+            return None;
+        }
         let target = Target {
             pid: p.pid,
             started_ms: p.started_ms,
@@ -283,6 +288,15 @@ impl Cleaner {
             self.count(rule, 0, freed, false);
         }
         Some(Obj::new().raw("act", &rec.build()).build())
+    }
+
+    /// True for this process, the Node engine named by its lock file and the probe that engine started.
+    fn is_engine(&self, p: &Process) -> bool {
+        let own = std::process::id() as i32;
+        let node = std::fs::read_to_string(self.dir.join("engine.pid"))
+            .ok()
+            .and_then(|t| t.trim().parse::<i32>().ok());
+        p.pid == own || p.ppid == own || node.is_some_and(|n| p.pid == n || p.ppid == n)
     }
 
     fn count(&mut self, rule: &str, bytes: i64, mb: i64, unknown: bool) {
