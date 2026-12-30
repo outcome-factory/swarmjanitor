@@ -33,6 +33,13 @@ pub struct LookSource {
     facts: Option<PathBuf>,
     uid: u32,
     home: Option<String>,
+    /// A fixed time for the rules (a test gives one); the clock when none.
+    now_at: Option<i64>,
+    /// The folders a headless browser's profile lives under.
+    temp_roots: Vec<String>,
+    /// The user's never-touch list holds patterns this part cannot match (no regex). Unknown counts as true, and the
+    /// rules that read that list then find nothing.
+    never_touch_set: bool,
     seen: HashMap<(i32, i64), (i64, ProcFiles)>,
     /// Processes whose files were read, in all.
     pub files_read: u64,
@@ -51,6 +58,17 @@ pub fn read_protected(text: &str) -> Option<Vec<String>> {
     )
 }
 
+fn default_temp_roots() -> Vec<String> {
+    let mut roots: Vec<String> = ["/tmp", "/private/tmp", "/private/var/folders"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if let Ok(t) = std::env::var("TMPDIR") {
+        roots.push(t.trim_end_matches('/').to_string());
+    }
+    roots
+}
+
 fn refs(all: &[Process]) -> Vec<ProcRef> {
     all.iter()
         .map(|p| ProcRef {
@@ -63,20 +81,6 @@ fn refs(all: &[Process]) -> Vec<ProcRef> {
         .collect()
 }
 
-/// As `refs`, but takes the list: each program path moves into its entry, so the look holds one copy of the paths and
-/// not two (the peak of a turn with 650 processes).
-fn refs_owned(all: Vec<Process>) -> Vec<ProcRef> {
-    all.into_iter()
-        .map(|p| ProcRef {
-            pid: p.pid,
-            ppid: p.ppid,
-            uid: p.uid,
-            command: p.command,
-            started_ms: p.started_ms,
-        })
-        .collect()
-}
-
 impl LookSource {
     /// `facts` is the `facts.json` that holds the protected list; with none, the list is unread and the judge keeps.
     pub fn new(facts: Option<PathBuf>, uid: u32) -> Self {
@@ -84,9 +88,25 @@ impl LookSource {
             facts,
             uid,
             home: None,
+            now_at: None,
+            temp_roots: default_temp_roots(),
+            never_touch_set: true,
             seen: HashMap::new(),
             files_read: 0,
         }
+    }
+
+    /// The clock the rules read, and the folders a headless browser's profile lives under.
+    pub fn with_clock(mut self, now_ms: i64, temp_roots: Vec<String>) -> Self {
+        self.now_at = Some(now_ms);
+        self.temp_roots = temp_roots;
+        self
+    }
+
+    /// Says whether the user's never-touch list holds a pattern this part cannot match.
+    pub fn with_never_touch_set(mut self, set: bool) -> Self {
+        self.never_touch_set = set;
+        self
     }
 
     /// The user's home folder, which the protected entries of an Applications folder need. With none, the protected
@@ -141,18 +161,42 @@ impl LookSource {
     ) -> Judged {
         // The marks of the candidates, read from the kernel (no `ps` starts).
         let marks = crate::owners::session_marks(candidates);
-        let procs = refs_owned(all);
+        // What each process rule finds in the list, judged by that rule (`rulejudge::judge_process`, the rules of
+        // `src/facts.json`). A process a rule names is judged by it and by nothing else; the rest of the candidates
+        // are no rule's, and the judge below only names them (the act never ends one).
+        let hits = self.rule_hits(&all);
+        let procs = refs(&all);
+        let protected = self.protected(&procs);
+        let mut out = Judged::default();
+        let mut judged_pids: Vec<i32> = Vec::new();
+        if !hits.is_empty() {
+            let rule_look = self.rule_look(all, protected.clone());
+            for (rule, p) in &hits {
+                if judged_pids.contains(&p.pid) {
+                    continue;
+                }
+                let v = crate::rulejudge::judge_process(rule, p, &rule_look);
+                if v.is_keep() {
+                    continue;
+                }
+                judged_pids.push(p.pid);
+                out.asked += 1;
+                act(p, &v);
+            }
+        }
         let look = Look {
             read: true,
             user_id: self.uid,
-            protected: self.protected(&procs),
+            protected,
             home: self.home.clone(),
             procs: Some(procs),
             marks,
             ..Look::default()
         };
-        let mut out = Judged::default();
         for p in candidates {
+            if judged_pids.contains(&p.pid) {
+                continue;
+            }
             out.asked += 1;
             let verdict = judge_with(&Item::Process(p.clone(), owner(p)), &look);
             if verdict.is_keep() {
@@ -162,6 +206,51 @@ impl LookSource {
             }
         }
         out
+    }
+
+    /// The processes each process rule finds in the list, as the rule's `find` does, with the rule's name.
+    fn rule_hits(&self, all: &[Process]) -> Vec<(&'static str, Process)> {
+        let ctx = self.find_ctx();
+        let mut hits = Vec::new();
+        for r in crate::rulejudge::rules().iter().filter(|r| !r.folder) {
+            let mut ctx = ctx.clone();
+            if let Some(m) = r.idle_minutes {
+                ctx.idle_minutes = m;
+            }
+            for p in crate::shapes::find(&r.name, all, &ctx) {
+                hits.push((r.name.as_str(), p));
+            }
+        }
+        hits
+    }
+
+    fn now(&self) -> i64 {
+        self.now_at.unwrap_or_else(crate::log::now_ms)
+    }
+
+    fn find_ctx(&self) -> crate::shapes::FindCtx {
+        crate::shapes::FindCtx {
+            now_ms: self.now(),
+            temp_roots: self.temp_roots.clone(),
+            never_touch_set: self.never_touch_set,
+            ..crate::shapes::FindCtx::default()
+        }
+    }
+
+    /// What the rule judge reads. A part this loop does not read yet stays unread, and the rule keeps its item.
+    fn rule_look(
+        &self,
+        all: Vec<Process>,
+        protected: Option<Vec<String>>,
+    ) -> crate::rulejudge::Look {
+        crate::rulejudge::Look {
+            procs: protected.is_some().then_some(all),
+            user_id: Some(self.uid),
+            now_ms: self.now(),
+            home: self.home.clone().unwrap_or_default(),
+            never_touch_set: self.never_touch_set,
+            ..crate::rulejudge::Look::default()
+        }
     }
 
     /// The look for a folder question: the process look, and the working folders and open files of every process.
