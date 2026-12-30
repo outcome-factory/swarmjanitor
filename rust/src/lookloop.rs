@@ -279,6 +279,9 @@ impl LookSource {
         let mut judged_pids: Vec<i32> = Vec::new();
         // A bulk rule may lower and then pause the same process; each rule acts once on a process.
         let mut bulk_done: Vec<(i32, &str)> = Vec::new();
+        // The launchd jobs, asked once a look and only when a rule would act: a job launchd runs, and anything under
+        // one, is kept by every rule (ending it only makes launchd start it again).
+        let mut jobs: Option<Option<std::collections::HashSet<i32>>> = None;
         // A rule asks nothing while the lists it reads are unread: a part that cannot be read keeps.
         if !self.rules_unreadable {
             let (ctx, mut rule_look) = self.rule_inputs(&all, protected.clone());
@@ -294,7 +297,18 @@ impl LookSource {
                     continue;
                 }
                 let look = bulk_looks.get(rule).unwrap_or(&rule_look);
-                let v = crate::rulejudge::judge_process(rule, p, look);
+                let mut v = crate::rulejudge::judge_process(rule, p, look);
+                if v.is_keep() {
+                    continue;
+                }
+                let jobs = jobs.get_or_insert_with(|| {
+                    let mine: Vec<Process> =
+                        all.iter().filter(|q| q.uid == self.uid).cloned().collect();
+                    Some((self.readers.launchd)(&mine))
+                });
+                if let Some(why) = crate::launchd::job_keep(p, &all, jobs.as_ref()) {
+                    v = Verdict::keep(why);
+                }
                 if v.is_keep() {
                     continue;
                 }

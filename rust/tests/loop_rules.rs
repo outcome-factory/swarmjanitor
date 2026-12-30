@@ -722,3 +722,44 @@ fn a_never_touch_pattern_keeps_the_process_it_matches_and_the_rule_ends_the_one_
     assert_eq!(other, both);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── A job launchd runs is kept by every rule ────────────────────────────────────────────────────────────────────────
+
+fn the_planted_job(_: &[Process]) -> std::collections::HashSet<i32> {
+    [300].into()
+}
+
+static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn the_planted_job_counted(p: &[Process]) -> std::collections::HashSet<i32> {
+    ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    the_planted_job(p)
+}
+
+#[test]
+fn a_job_launchd_runs_is_kept_by_a_rule_that_names_it_and_a_real_leftover_beside_it_goes() {
+    let dir = dir_for("job-kept");
+    let job = orphan(300, "npx -y @planted/files-server");
+    let under = Process {
+        ppid: 300,
+        ..orphan(301, "npx -y @planted/other-server")
+    };
+    let leftover = orphan(310, "npx -y @planted/leftover-server");
+    let list = [job, under, leftover];
+    let readers = Readers {
+        launchd: the_planted_job_counted,
+        ..Readers::default()
+    };
+    let src = source_in(&dir, "/Users/test").with_readers(readers);
+    // No rule would act on an empty list: launchd is not asked.
+    assert!(run_once(&src, &[]).is_empty());
+    assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let got = run_once(&src, &list);
+    assert_eq!(got, vec![(310, "unconnected-tool-server".to_string())]);
+    assert_eq!(
+        ASKED.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "asked once a look"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
