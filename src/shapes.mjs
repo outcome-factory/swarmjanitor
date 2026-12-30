@@ -47,7 +47,7 @@ export function createQuiet() {
 }
 
 /** How soon a copy must have been started for its owner to count as still launching them: the window the engine watches an ended program for. */
-export const RELAUNCH_MS = 10 * 60_000;
+const RELAUNCH_MS = 10 * 60_000;
 
 /**
  * Gives the candidates of a rule, minus each one whose owner starts a new copy at once: a process that is not in its
