@@ -10,7 +10,7 @@ use std::path::Path;
 /// A CPU time that grew by at least this many milliseconds between two looks counts as activity (`activityMs`).
 pub const ACTIVITY_MS: u64 = 200;
 
-/// The three rules that lower, pause and resume a bulk run: the acts of this engine end and pause only.
+/// The three rules that lower, pause and resume a bulk run.
 pub const BULK_RULES: [&str; 3] = ["lower-bulk-work", "pause-bulk-work", "resume-bulk-work"];
 
 /// What `rules.json` says to the loop.
@@ -20,8 +20,30 @@ pub struct RuleConf {
     /// Rules the user switched off, and rules whose numbers the user changed: this part reads the shipped numbers only,
     /// so it leaves such a rule to the Node engine.
     pub off: HashSet<String>,
-    /// A rule other than the bulk ones has a never-touch list; this part cannot match its patterns.
-    pub never_touch_set: bool,
+    /// The never-touch list of each rule other than the bulk ones that has one, read as patterns.
+    pub never_touch: HashMap<String, crate::bulk::NeverList>,
+    /// The lists of each bulk rule the user set marks for; a rule not here has the shipped (empty) lists.
+    pub bulk: HashMap<String, crate::bulk::Marks>,
+}
+
+/// A list mark as text. A value that is no text cannot be read: it is a pattern no list parses, so the rule keeps.
+fn list_text(v: &Json) -> String {
+    v.as_str().map_or_else(|| "(".to_string(), str::to_string)
+}
+
+fn bulk_marks(marks: &[(String, Json)]) -> crate::bulk::Marks {
+    let mut m = crate::bulk::Marks::default();
+    for (k, v) in marks {
+        match k.as_str() {
+            "bulk" => m.bulk = list_text(v),
+            "neverTouch" => m.never_touch = list_text(v),
+            "lowerOnly" => m.lower_only = Some(list_text(v)),
+            "lowerOnlyUnder" => m.lower_only_under = list_text(v),
+            "pauseForeground" => m.pause_foreground = v.as_bool() == Some(true),
+            _ => {}
+        }
+    }
+    m
 }
 
 /// The conf in the text of `rules.json`; `None` when it is not an object.
@@ -47,15 +69,13 @@ pub fn parse_conf(src: &str) -> Option<RuleConf> {
         if marks.is_empty() {
             continue;
         }
-        // The bulk rules lower and resume, which the acts of this engine do not do yet: the loop never asks them.
         if BULK_RULES.contains(&name.as_str()) {
+            conf.bulk.insert(name.clone(), bulk_marks(marks));
             continue;
         }
-        let never = marks.iter().any(|(k, val)| {
-            k == "neverTouch" && val.as_str().is_some_and(|s| !s.trim().is_empty())
-        });
-        if never {
-            conf.never_touch_set = true;
+        if let Some((_, val)) = marks.iter().find(|(k, _)| k == "neverTouch") {
+            conf.never_touch
+                .insert(name.clone(), crate::bulk::NeverList::read(&list_text(val)));
         }
         if marks.iter().any(|(k, _)| k != "neverTouch") {
             conf.off.insert(name.clone());
@@ -117,9 +137,18 @@ mod tests {
         assert_eq!(c.user_apps, ["Notes"]);
         assert!(c.off.contains("orphan-test-run") && c.off.contains("idle-simulator"));
         assert!(!c.off.contains("dead-test-runs") && !c.off.contains("lower-bulk-work"));
-        assert!(c.never_touch_set);
+        assert!(c.never_touch["dead-test-runs"].matches("a foo b"));
+        assert!(!c.never_touch["dead-test-runs"].matches("a bar b"));
+        assert_eq!(c.bulk["lower-bulk-work"].bulk, "x");
         assert!(parse_conf("[]").is_none() && parse_conf("nope").is_none());
-        assert!(!parse_conf("{}").unwrap().never_touch_set);
+        assert!(parse_conf("{}").unwrap().never_touch.is_empty());
+        // A list that is no text, or a pattern this matcher does not read, keeps every process.
+        let odd = parse_conf(
+            r#"{"idle-tool-servers":{"marks":{"neverTouch":5}},"dead-test-runs":{"marks":{"neverTouch":"a{2}"}}}"#,
+        )
+        .unwrap();
+        assert!(odd.never_touch["idle-tool-servers"].matches("x"));
+        assert!(odd.never_touch["dead-test-runs"].matches("x"));
     }
 
     #[test]

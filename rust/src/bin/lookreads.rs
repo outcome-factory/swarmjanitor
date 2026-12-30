@@ -708,6 +708,7 @@ fn main() {
                 }),
                 look_rules: None,
                 scratch_root: None,
+                temp_roots: None,
             };
             let mut log = swarmjanitor::log::Log::new(std::io::stdout());
             let turns = arg(&args, 3) as u64;

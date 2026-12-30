@@ -1,6 +1,6 @@
 // The engine runs `scoreHour` each hour (src/daemon.mjs); `node ops/score-check.mjs [--dir <settings folder>] [--hours <n>]`: works out the 11 scorecard numbers for the last hours
 // straight from the engine log and the last walk, asks the app's scorecard for the same hours, and adds one line for each
-// number to results.jsonl: `{"at","check":"score","case":"<number>","ok":<true or false>}`. A number that is empty (null) in the
+// number to results.jsonl: `{"at","check":"score","case":"<number>","ok":<true or false>,"reason":"<why>"}`. A number that is empty (null) in the
 // app or in this script is false. The rules of each number are in docs/api/scorecard.md. This file shares no code with
 // src/after.mjs on purpose: two ways of reading one log must agree.
 import { readFileSync } from "node:fs";
@@ -98,6 +98,16 @@ function numbersFromLog(lines, status, from, to) {
 	};
 }
 
+/** Why a line is true or false, in a few words: `same`, `app empty`, `script empty`, `both empty`, or `differ app=<a> script=<s>`. */
+export function reasonOf(a, s, ok) {
+	const empty = (x) => x === null || x === undefined;
+	if (ok) return "same";
+	if (empty(a) && empty(s)) return "both empty";
+	if (empty(a)) return "app empty";
+	if (empty(s)) return "script empty";
+	return `differ app=${a} script=${s}`;
+}
+
 /**
  * Compares the script's numbers with the app's for the last `hours` and adds the 11 lines. Gives `{ lines, app, script }`.
  * The app's window is the 6 hours, day, week or month that holds `hours` exactly; any other `hours` is refused.
@@ -110,7 +120,8 @@ export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}
 	const api = createApi({ dir, state, now: () => to });
 	const app = api.answer("/v1/scorecard", new URLSearchParams()).body.windows.find((w) => w.window === window).numbers;
 	// The Node log, and the act lines of the Rust log: the Rust engine writes its acts there.
-	const log = [...["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f))), ...["rust.log.1", "rust.log"].flatMap((f) => jsonLines(join(dir, f))).filter((l) => l.act)];
+	// Oldest first by time: the Rust acts follow the Node lines in the list, and "the last end of a program" is the last in time, not in the list.
+	const log = [...["engine.log.1", "engine.log"].flatMap((f) => jsonLines(join(dir, f))), ...["rust.log.1", "rust.log"].flatMap((f) => jsonLines(join(dir, f))).filter((l) => l.act)].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
 	let status = null;
 	try {
 		status = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
@@ -120,7 +131,7 @@ export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}
 		const a = app[FIELD[c]];
 		const s = script[c];
 		const ok = a !== null && a !== undefined && s !== null && Math.abs(a - s) < 1e-6 * Math.max(1, Math.abs(s));
-		return { check: "score", case: c, ok };
+		return { check: "score", case: c, ok, reason: reasonOf(a, s, ok) };
 	});
 	for (const line of lines) appendResult(dir, line, { now: () => now });
 	return { lines, app, script };
