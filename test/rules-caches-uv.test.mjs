@@ -103,7 +103,7 @@ test("uv-holders-by-process: with the walk's process list only the uv processes 
 	// The platform's ask names those processes to lsof.
 	const calls = [];
 	await platform.fileHolders("/c/.lock", { execImpl: async (bin, args) => (calls.push(args), { stdout: "p11\ncuv\n" }), pids: [11, 12] });
-	assert.deepEqual(calls, [["-n", "-P", "-w", "-F", "pc", "-a", "-p", "11,12", "/c/.lock"]]);
+	assert.deepEqual(calls, [["-n", "-P", "-w", "-a", "-p", "11,12", "-F", "pc", "/c/.lock"]]);
 });
 
 test("uv-failures-are-kept: no uv, a failing cache dir or a cache that cannot be read finds nothing and fails nothing", async () => {

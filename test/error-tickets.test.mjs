@@ -34,7 +34,7 @@ function fakes({ rows, titles = [], failCreate = false }) {
 				},
 			});
 		}
-		return json({ data: { issues: { nodes: titles.map((title) => ({ title })), pageInfo: { hasNextPage: false, endCursor: null } } } });
+		return json({ data: { issues: { nodes: titles.map((t) => (typeof t === 'string' ? { title: t } : t)), pageInfo: { hasNextPage: false, endCursor: null } } } });
 	};
 	return { fetchImpl, created, calls, titles };
 }
@@ -123,6 +123,19 @@ test("install --env gives the agent one variable its login shell needs to reach 
 	assert.throws(() => plist({ ...base, env: "no equals" }), /NAME=value/);
 });
 
+test("a class whose only ticket was completed before it was last seen is filed again and counted; an open ticket still covers", async () => {
+	const t = (cls, completedAt) => ({ title: `Fix the Swarm Janitor error ${marker(cls)}`, completedAt });
+	const rows = [["probe:ENOENT", ago(500), ago(10)], ["verdict:Error", ago(500), ago(10)], ["slow-loop:TypeError", ago(500), ago(300)]];
+	const titles = [t("probe:ENOENT", ago(100)), t("verdict:Error", null), t("slow-loop:TypeError", ago(100))];
+	const dry = await run(fakes({ rows, titles: [...titles] }), { dryRun: true });
+	assert.equal(dry.unticketedOverHour, 1);
+	const f = fakes({ rows, titles: [...titles] });
+	const r = await run(f);
+	assert.deepEqual(r.filed, ["T-1"]);
+	assert.equal(f.created[0].title, `Fix the Swarm Janitor error ${marker("probe:ENOENT")}`);
+	assert.deepEqual((await run(f)).filed, []);
+});
+
 test("a pass files at most the cap of 50 fresh classes, and an E-code that is no errno name is never filed", async () => {
 	const names = Object.keys((await import("node:os")).constants.errno).slice(0, 50);
 	const real = names.map((n) => [`probe:${n}`, ago(120)]);
@@ -133,4 +146,44 @@ test("a pass files at most the cap of 50 fresh classes, and an E-code that is no
 	assert.equal(r.filed.length, MAX_FILED_PER_PASS);
 	assert.equal(r.classes, real.length);
 	assert.ok(f.created.every((i) => !/EZQ/.test(i.title)));
+});
+
+test("one dropped connection or 5xx from PostHog or Linear is retried, so the pass does not fail with PassFailed", async () => {
+	const f = fakes({ rows: [["error-tickets:EACCES", ago(120)]] });
+	const inner = f.fetchImpl;
+	let flaky = 0;
+	f.fetchImpl = async (url, init) => {
+		if (url !== LINEAR_URL && flaky++ === 0) throw new TypeError("fetch failed");
+		if (url === LINEAR_URL && JSON.parse(init.body).query.includes("issues(") && flaky++ === 2) return { ok: false, status: 502, json: async () => ({}) };
+		return inner(url, init);
+	};
+	const r = await run(f, { sleep: async () => {} });
+	assert.equal(r.failed, 0);
+	assert.equal(f.created.length, 1);
+});
+
+test("a Linear mutation is never retried after a 5xx: it may have made the ticket", async () => {
+	const f = fakes({ rows: [["error-tickets:EACCES", ago(120)]] });
+	const inner = f.fetchImpl;
+	let creates = 0;
+	f.fetchImpl = async (url, init) => {
+		if (url === LINEAR_URL && JSON.parse(init.body).query.includes("issueCreate")) {
+			creates++;
+			return { ok: false, status: 502, json: async () => ({}) };
+		}
+		return inner(url, init);
+	};
+	const r = await run(f, { sleep: async () => {} });
+	assert.equal(creates, 1);
+	assert.equal(r.failed, 1);
+});
+
+test("a call that keeps failing still fails the pass after 3 tries", async () => {
+	let n = 0;
+	const fetchImpl = async () => {
+		n++;
+		throw new TypeError("fetch failed");
+	};
+	await assert.rejects(pass({ posthogKey: "k", linearKey: "l", parent: "P-1", fetchImpl, sleep: async () => {} }), /fetch failed/);
+	assert.equal(n, 3);
 });

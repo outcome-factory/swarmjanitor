@@ -25,8 +25,9 @@
  * "backstop", "never", "kept", "reasons": [text], "why": { state: [index or null] } }] }`
  */
 
-import { closeSync, lstatSync, openSync, readSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { writeAtomic, writeJson } from "./state-file.mjs";
 import { UNKNOWN, makerOf } from "./makers.mjs";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
@@ -103,9 +104,7 @@ export function loadStore(dir) {
 /** Writes the store whole, like the status: one line per folder, in small batches, so no big string or object is held. */
 export function saveStore(dir, store) {
 	const file = foldersFile(dir);
-	const tmp = `${file}.${process.pid}.tmp`;
-	const fd = openSync(tmp, "w");
-	try {
+	writeAtomic(file, (fd) => {
 		let batch = "";
 		for (const [path, e] of store) {
 			batch += `${JSON.stringify([path, e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0, e.why ?? null])}\n`;
@@ -115,10 +114,7 @@ export function saveStore(dir, store) {
 			}
 		}
 		if (batch) writeSync(fd, batch);
-	} finally {
-		closeSync(fd);
-	}
-	renameSync(tmp, file);
+	});
 }
 
 /** Records the sizes the engine measured elsewhere (the report's listing of the biggest folders) on the folders it knows. */
@@ -142,14 +138,16 @@ const gone = (path) => {
  * Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file.
  * With a `store`, what the walk sees is merged into it by path, and `rows({ full })` drops the folders that are gone
  * (every unseen one after a `full` walk) and groups the whole store. A folder left alone (any state but clearable) takes
- * its size from the store when a walk or the report listed one, else from `sizes` (a Map of path to bytes the sizing job
- * measured over earlier passes, src/sizer.mjs). A folder inside another left-alone folder is counted once, in the outer
- * one. `unsized()` lists the outer left-alone folders with no size yet.
+ * its size from `sizes` (a Map of path to bytes the sizing job measured with du, src/sizer.mjs: the rule the space check
+ * measures by), else from the store's count of the walk or the report. A folder inside another left-alone folder is counted once, in the outer
+ * one. `unsized()` lists the outer left-alone folders with no du size yet.
  */
 export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = [] } = {}) {
 	const visited = new Set();
 	const isLeft = (path) => store.get(path)?.state !== undefined && store.get(path).state !== "clearable";
-	const sizeOf = (path, e) => (Number.isFinite(e.bytes) ? e.bytes : sizes.get(path));
+	// The one size rule of a folder left alone is du's (what the space check measures): the sizing job's du reading wins over
+	// the walk's own count, which skips a file whose other names are outside the folder and is as old as the walk.
+	const sizeOf = (path, e) => sizes.get(path) ?? (Number.isFinite(e.bytes) ? e.bytes : undefined);
 	/** Whether a folder is inside another left-alone one: each is tested by its parents, so no list or sort of every path is needed. */
 	const inside = (path) => {
 		for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (isLeft(path.slice(0, i))) return true;
@@ -200,7 +198,7 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 		isLeft,
 		unsized: () => {
 			const out = [];
-			for (const [path, e] of store) if (e.state !== "clearable" && sizeOf(path, e) === undefined && !inside(path)) out.push(path);
+			for (const [path, e] of store) if (e.state !== "clearable" && !sizes.has(path) && !inside(path)) out.push(path);
 			return out;
 		},
 	};
@@ -209,7 +207,5 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 /** Writes the status whole: the app never reads half a file. */
 export function writeStatus(dir, rows, now = new Date()) {
 	const file = statusFile(dir);
-	const tmp = `${file}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify({ at: now.toISOString(), rows })}\n`);
-	renameSync(tmp, file);
+	writeJson(file, { at: now.toISOString(), rows });
 }

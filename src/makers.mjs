@@ -54,6 +54,14 @@ const NAMED_BY_FOLDER = new Set(["worktrees", "session-scratch"].map((n) => rule
 /** The rules whose folders only a board makes: its run or ticket folder name is the run, which is the session. */
 const BOARD_RULES = new Set(["finished-board-runs", "listed-run-folders", "closed-ticket-folders"].map((n) => ruleFacts(n).name));
 
+/** The kinds that no owner reader names: a tool of no known kind made them, so agent and session read "other tool" (one row for each kind, not for each folder). */
+const OTHER_TOOL = "other tool";
+const UNNAMED_KINDS = new Set(["no-rule-folder", "uv-cache-entries", "temp-clones", "private-tmp-folders", "temp-entries"]);
+
+/** The kinds no one agent owns by nature (a shared browser copy, a package or build cache): agent and session read "shared", so only a real unknown stays in the unknown share. */
+const SHARED = "shared";
+const SHARED_KINDS = new Set(["chrome-copies", "playwright-browsers", "rebuildable-folders", "dev-caches", "module-caches", "idle-node-modules"]);
+
 const underRoot = (path, roots) => typeof path === "string" && (roots ?? []).some((r) => typeof r === "string" && r && path.startsWith(r.endsWith(sep) ? r : r + sep));
 
 const readerOf = (agent) => (typeof agent === "string" ? agent.replace(/ \d+$/, "") : null);
@@ -80,9 +88,24 @@ export function makerOf({ subject = "folder", path, command, rule, agent, sessio
 		company: from?.company ?? UNKNOWN,
 		type,
 		source: !subjectIsProcess && typeof path === "string" ? source(path) : UNKNOWN,
-		agent: reader?.agent ?? (readerOf(agent) || (byBoard ? "board" : UNKNOWN)),
-		session: typeof session === "string" && session ? session : (named ?? UNKNOWN),
+		agent: reader?.agent ?? (readerOf(agent) || (byBoard ? "board" : agentByFolder(rule, isFolder ? path : null))),
+		session: typeof session === "string" && session ? session : (named ?? (isFolder && UNNAMED_KINDS.has(rule) ? OTHER_TOOL : isFolder && SHARED_KINDS.has(rule) ? SHARED : UNKNOWN)),
 	};
+}
+
+/**
+ * The agent of a folder no owner reader named, from its rule and path: a session-scratch folder lives in the agent's own
+ * temp folder (`claude-<uid>/<project>/<session id>`), a worktree under `.claude/worktrees` is the desktop app's, one
+ * under a board's run folders is the board's, and any other worktree is a manual one. UNKNOWN for every other rule.
+ */
+function agentByFolder(rule, path) {
+	if (typeof path !== "string") return UNKNOWN;
+	if (rule === "session-scratch") return "claude";
+	if (UNNAMED_KINDS.has(rule)) return OTHER_TOOL;
+	if (SHARED_KINDS.has(rule)) return SHARED;
+	if (rule !== "worktrees") return UNKNOWN;
+	if (path.includes(`${sep}.claude${sep}worktrees${sep}`)) return "desktop";
+	return /[/\\]\.outcome-factory[/\\]/.test(path) ? "board" : "manual";
 }
 
 /** What metrics may see of a maker: only whether the app is known. */

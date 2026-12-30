@@ -43,7 +43,7 @@ test("status-rows: each folder lands in its agent, session and kind row, in its 
 		assert.deepEqual(row("desktop", "s-guarded", "built").never, [made.guarded]);
 		// No owner known and changed just now: it waits for the backstop.
 		assert.deepEqual(row(null, null, "built").backstop, [made.fresh]);
-		assert.deepEqual(row(null, null, "no-rule-folder").backstop, [made.loose]);
+		assert.deepEqual(row("other tool", "other tool", "no-rule-folder").backstop, [made.loose]);
 		// Open files are read before the judge: in use, so kept, under its session with no agent read.
 		assert.deepEqual(row(null, "s-open", "built").kept, [made.open]);
 
@@ -154,9 +154,9 @@ test("a live rule id and a board root name the agent and session of a folder", (
 	s.seen({ path: "/cache/uv/x", rule: "uv-cache-entries" }, { remove: true });
 	const get = (p) => s.rows().find((r) => r.clearable.includes(p));
 	const pair = (p) => [get(p).agent, get(p).session];
-	assert.deepEqual(pair("/x/scratch-1"), [null, "scratch-1"]);
+	assert.deepEqual(pair("/x/scratch-1"), ["claude", "scratch-1"]);
 	assert.deepEqual(pair("/boards/b1/wt/run-7"), ["board", "run-7"]);
 	assert.deepEqual(pair("/boards/b1/wt/repo/run-8"), ["board", "run-8"]);
 	assert.deepEqual(pair("/other/run-9"), ["board", "run-9"]);
-	assert.deepEqual(pair("/cache/uv/x"), [null, null]);
+	assert.deepEqual(pair("/cache/uv/x"), ["other tool", "other tool"]);
 });

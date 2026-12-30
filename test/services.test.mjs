@@ -4,12 +4,19 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync as makeTempDir, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseJobs } from "../src/launchd.mjs";
 import { SERVICE_MARKS, SERVICES, parseCpu, readRecord, recordFile, restoreAll, serviceList, serviceSettings, servicesGuard } from "../src/services.mjs";
+
+// The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
+const mkdtempSync = (prefix) => {
+	const dir = makeTempDir(prefix);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	return dir;
+};
 
 const UID = 501;
 const APP = "/Applications/Swarm Janitor.app";
@@ -22,11 +29,15 @@ function fakeMac(running = { "com.apple.Siri.agent": 101, "com.apple.photoanalys
 	const run = async (argv) => {
 		calls.push(argv.join(" "));
 		if (argv[0] === "/bin/ps") return { code: 0, out: argv[4].split(",").map((p) => `  ${p}  ${cpu.get(Number(p)) ?? 50.0}`).join("\n") };
-		if (argv[1] === "list") return { code: 0, out: `PID\tStatus\tLabel\n${[...pids].map(([l, p]) => `${p}\t0\t${l}`).join("\n")}\n-\t0\tcom.apple.gamed\n` };
 		return { code: 0, out: "" };
 	};
+	const list = async () => {
+		calls.push("/bin/launchctl list");
+		return `PID\tStatus\tLabel\n${[...pids].map(([l, p]) => `${p}\t0\t${l}`).join("\n")}\n-\t0\tcom.apple.gamed\n`;
+	};
+	const launchctl = (args) => void calls.push(`/bin/launchctl ${args.join(" ")}`);
 	const kill = (pid, sig) => (calls.push(`kill ${sig} ${pid}`), true);
-	return { pids, cpu, calls, deps: { uid: UID, run, kill, app: APP } };
+	return { pids, cpu, calls, deps: { uid: UID, run, list, launchctl, kill, app: APP } };
 }
 
 /** The guard on a clock the test moves; `feed(seconds, reading)` ticks once a second. */
@@ -215,8 +226,11 @@ test("off in the settings, or for the tests, it never acts", async () => {
 
 test("with no app, the system daemons are only named; macOS refusing a disable pauses instead", async () => {
 	const mac = fakeMac();
-	const run = mac.deps.run;
-	mac.deps.run = async (argv) => (argv[1] === "disable" && argv[2].endsWith("com.apple.Siri.agent") ? { code: 150, out: "" } : run(argv));
+	const launchctl = mac.deps.launchctl;
+	mac.deps.launchctl = (args) => {
+		if (args[0] === "disable" && args[1].endsWith("com.apple.Siri.agent")) throw new Error("launchctl disable: refused");
+		launchctl(args);
+	};
 	mac.deps.app = null;
 	const r = rig({ mac });
 	await r.feed(31, WARM);
@@ -287,4 +301,26 @@ test("a missing helper does not keep the record", async () => {
 	const out = await restoreAll(r.dir, { ...mac.deps, app: null });
 	assert.equal(out.helper, "not installed");
 	assert.equal(existsSync(recordFile(r.dir)), false);
+});
+
+test("with engine rust the guard signals and disables nothing, and logs the refusal", async () => {
+	const r = rig();
+	writeFileSync(join(r.dir, "settings.json"), JSON.stringify({ engine: "rust" }));
+	await r.feed(40, WARM);
+	assert.deepEqual(r.mac.calls, [], "no launchctl, ps, taskpolicy or signal ran");
+	assert.equal(existsSync(recordFile(r.dir)), false);
+	assert.equal(r.guard.acted(), false);
+	assert.match(r.lines.find((l) => l.off)?.off.refused ?? "", /rust/);
+});
+
+test("with engine node the guard acts while it holds the engine lease", async () => {
+	const r = rig();
+	writeFileSync(join(r.dir, "settings.json"), JSON.stringify({ engine: "node" }));
+	let held = null;
+	const run = r.mac.deps.run;
+	r.mac.deps.run = async (argv) => ((held ??= existsSync(join(r.dir, "act.lease"))), run(argv));
+	await r.feed(31, WARM);
+	assert.equal(held, true, "the lease file existed during the switch");
+	assert.ok(r.mac.calls.includes("kill SIGSTOP 102"));
+	assert.equal(existsSync(join(r.dir, "act.lease")), false, "the lease is released");
 });

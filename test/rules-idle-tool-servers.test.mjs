@@ -8,7 +8,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import rule from "../src/rules/idle-tool-servers.mjs";
 import { createRelief } from "../src/relief.mjs";
-import { connected, parseLsof, readOpenFiles, toolServers } from "../src/virama.mjs";
+import { platform } from "../src/platform/index.mjs";
+import { connected, readOpenFiles, toolServers } from "../src/virama.mjs";
+
+const { parseLsof } = platform;
 import { pass, recheck, table as rowsTable } from "./_lib/virama-world.mjs";
 
 const OLD = "Wed Nov 25 21:00:00 2026";
@@ -69,8 +72,8 @@ test("idle-tool-servers: a copy whose stdio goes to its session and inner pipe t
 
 test("idle-tool-servers: the open files of real processes come from one lsof call", async () => {
 	const files = await readOpenFiles([process.pid, 999_999]);
-	if (files !== null) assert.ok(files.get(process.pid)?.some((f) => f.type));
-	assert.deepEqual(parseLsof("p7\nf0\ntunix\nd0x1\nn->0x2\nx\np8"), new Map([[7, [{ type: "unix", dev: "0x1", name: "->0x2" }]], [8, []]]));
+	if (files !== null) assert.ok(files.get(process.pid)?.files.some((f) => f.type));
+	assert.deepEqual(parseLsof("p7\nf0\ntunix\nd0x1\nn->0x2\nx\np8"), new Map([[7, { pid: 7, command: "", files: [{ fd: "0", type: "unix", dev: "0x1", name: "->0x2", printed: "->0x2" }] }], [8, { pid: 8, command: "", files: [] }]]));
 });
 
 const LATER = Date.parse("Wed Nov 25 21:30:00 2026");
@@ -168,4 +171,29 @@ test("idle-tool-servers: in a memory spell, copies under a running Claude sessio
 	const left = await relief.run(items, { pressed: () => ended.length < 2 });
 	assert.deepEqual(ended, [206, 306], "largest first, and none once memory is back under the cool mark");
 	assert.deepEqual(left.left, ["node /srv/bridge.mjs"]);
+});
+
+test("idle-tool-servers: a copy that listens on a port is in use and stays, while a quiet copy beside it goes", async () => {
+	const base = openFilesOf(idleWorld(), [201, 305]);
+	// 202 only listens (no connection yet); 206 and its child are quiet.
+	const openFiles = async (pids) => {
+		const files = await base(pids);
+		files.set(202, { ...files.get(202), files: [...files.get(202).files, { fd: "5", type: "IPv4", dev: "0x77", name: "*:8080", printed: "*:8080" }] });
+		return files;
+	};
+	const r = await run({ openFiles });
+	assert.deepEqual(r.goes, [206, 306], "the listening copy stays");
+});
+
+test("idle-tool-servers: a copy under 30 minutes old that never connected stays, since its session starts another soon after", async () => {
+	const NEWER = "Wed Nov 25 21:10:00 2026";
+	const procs = table([
+		[100, 1, OLD, "/opt/codex --output-format stream-json"],
+		[201, 100, OLD, "node /srv/bridge.mjs"],
+		[202, 100, NEWER, "node /srv/bridge.mjs"],
+	]);
+	const r = await run({ procs, openFiles: openFilesOf(procs, [201]) });
+	assert.deepEqual(r.goes, [], "a copy 20 minutes old is not ended");
+	const old = table([[100, 1, OLD, "/opt/codex --output-format stream-json"], [201, 100, OLD, "node /srv/bridge.mjs"], [202, 100, OLD, "node /srv/bridge.mjs"]]);
+	assert.deepEqual((await run({ procs: old, openFiles: openFilesOf(old, [201]) })).goes, [202]);
 });

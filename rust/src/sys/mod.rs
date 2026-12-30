@@ -9,6 +9,58 @@ pub mod procfiles;
 pub mod spacemalloc;
 pub mod sqlite;
 
+/// The bytes free for a user on the volume that holds `path` (`bavail` times the block size, as `diskSpace` of
+/// `src/platform/darwin.mjs` reads it); `None` when the volume cannot be read.
+pub fn free_bytes_of(path: &str) -> Option<u64> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        /// The head of `struct statfs`: macOS (64-bit) puts the block size first, Linux the type; the rest is padding.
+        #[repr(C)]
+        struct Statfs {
+            #[cfg(target_os = "macos")]
+            f_bsize: u32,
+            #[cfg(target_os = "macos")]
+            f_iosize: i32,
+            #[cfg(target_os = "linux")]
+            f_type: i64,
+            #[cfg(target_os = "linux")]
+            f_bsize: i64,
+            f_blocks: u64,
+            f_bfree: u64,
+            f_bavail: u64,
+            rest: [u8; 2048],
+        }
+        extern "C" {
+            fn statfs(path: *const std::ffi::c_char, buf: *mut Statfs) -> i32;
+        }
+        let c = cstring(path.as_bytes()).ok()?;
+        let mut buf = std::mem::MaybeUninit::<Statfs>::zeroed();
+        // SAFETY: c is a valid NUL-terminated string; buf is larger than the kernel's struct, so the call fills a part of it.
+        let rc = unsafe { statfs(c.as_ptr(), buf.as_mut_ptr()) };
+        if rc != 0 {
+            return None;
+        }
+        // SAFETY: the buffer was zeroed and the call succeeded, so every field holds a value.
+        let b = unsafe { buf.assume_init() };
+        let _ = (b.f_blocks, b.f_bfree, &b.rest);
+        (b.f_blocks > 0).then(|| b.f_bavail.saturating_mul(b.f_bsize as u64))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The free bytes of the data volume (`/System/Volumes/Data` on a Mac, `/` elsewhere).
+pub fn free_bytes() -> Option<u64> {
+    free_bytes_of(if cfg!(target_os = "macos") {
+        "/System/Volumes/Data"
+    } else {
+        "/"
+    })
+}
+
 /// Removes the folder `path` and what it holds, but never walks into a folder on another device (a mount point).
 /// A folder that `other_device` names stays in place, with its parent. Errors when something was left that way.
 /// The walk goes by open folder handles, never by path, so a subfolder swapped for a link during the walk is removed
@@ -396,8 +448,8 @@ pub fn set_priority(pid: i32, how: Priority) -> Sent {
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level,
-    proc_table,
+    boot_ms, cpu_ticks, for_each_fd, for_each_socket, pid_args, pid_cpu_footprint, pid_path,
+    pressure_level, proc_table, total_memory_bytes, FdKind,
 };
 
 /// When the machine started, in ms since the epoch, or `None`.
@@ -440,6 +492,26 @@ pub fn pid_path(_pid: i32) -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 pub fn for_each_socket(_pid: i32, _each: &mut dyn FnMut(&[u8])) {}
 
+/// What one open descriptor is: a socket or a pipe.
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FdKind {
+    Socket,
+    Pipe,
+}
+
+/// Calls `each` with the raw record of every socket and pipe of one process; false off the Mac (unreadable).
+#[cfg(not(target_os = "macos"))]
+pub fn for_each_fd(_pid: i32, _each: &mut dyn FnMut(FdKind, &[u8])) -> bool {
+    false
+}
+
+/// The Mac's memory in bytes; `None` off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn total_memory_bytes() -> Option<u64> {
+    None
+}
+
 /// The raw arguments and environment of one process; none off the Mac.
 #[cfg(not(target_os = "macos"))]
 pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
@@ -457,23 +529,21 @@ pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
 /// As `list_subfolders`, kept in one packed list (in the order read) so a folder of 30,000 names holds no `String` for
 /// each.
 pub fn list_subfolders_packed(path: &std::path::Path) -> Option<crate::packed::Packed> {
-    #[cfg(target_os = "macos")]
-    {
-        bulk::list_subfolders(path)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let rd = std::fs::read_dir(path).ok()?;
-        let mut out = crate::packed::Packed::default();
-        for e in rd.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                if let Some(n) = e.file_name().to_str() {
-                    out.push(n);
-                }
-            }
+    collect_subfolders(|each| each_entry(path, false, each))
+}
+
+/// Collects the folder names `read` hands over. `None` when `read` reports a failed read: a short list is never
+/// handed back as a whole folder.
+fn collect_subfolders(
+    read: impl FnOnce(&mut dyn FnMut(&[u8], bool, u32)) -> bool,
+) -> Option<crate::packed::Packed> {
+    let mut out = crate::packed::Packed::default();
+    let ok = read(&mut |name, is_dir, _| {
+        if is_dir {
+            out.push(&String::from_utf8_lossy(name));
         }
-        Some(out)
-    }
+    });
+    ok.then_some(out)
 }
 
 /// Reads the entries directly under `path` with their file flags, and hands each to `each` as (name bytes, is a
@@ -637,74 +707,6 @@ mod bulk {
         // SAFETY: `fd` was opened above and is closed once.
         unsafe { close(fd) };
         ok
-    }
-
-    pub fn list_subfolders(path: &std::path::Path) -> Option<crate::packed::Packed> {
-        let mut c = path.as_os_str().as_bytes().to_vec();
-        c.push(0);
-        // SAFETY: `c` is NUL-ended and lives for the call.
-        let fd = unsafe { open(c.as_ptr().cast(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
-        if fd < 0 {
-            return None;
-        }
-        let mut al = AttrList {
-            bitmapcount: ATTR_BIT_MAP_COUNT,
-            reserved: 0,
-            commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE,
-            volattr: 0,
-            dirattr: 0,
-            fileattr: 0,
-            forkattr: 0,
-        };
-        let mut buf = [0u64; 1024]; // 8 KB
-        let mut out = crate::packed::Packed::default();
-        loop {
-            // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
-            let n = unsafe {
-                getattrlistbulk(
-                    fd,
-                    &mut al,
-                    buf.as_mut_ptr().cast(),
-                    std::mem::size_of_val(&buf),
-                    0,
-                )
-            };
-            if n <= 0 {
-                break;
-            }
-            // SAFETY: the buffer is live and holds `size_of_val` bytes; the kernel filled `n` records in it.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), std::mem::size_of_val(&buf))
-            };
-            let mut p = 0usize;
-            for _ in 0..n {
-                let rd = |at: usize| {
-                    bytes
-                        .get(p + at..p + at + 4)
-                        .and_then(|s| <[u8; 4]>::try_from(s).ok())
-                        .map_or(0, u32::from_ne_bytes)
-                };
-                let len = rd(0) as usize;
-                if len < OBJTYPE_AT + 4 || p + len > bytes.len() {
-                    break;
-                }
-                let name_at = p + NAME_REF_AT + rd(NAME_REF_AT) as i32 as usize;
-                let rec_end = p + len;
-                if name_at < rec_end {
-                    let end = bytes[name_at..rec_end]
-                        .iter()
-                        .position(|&b| b == 0)
-                        .map_or(rec_end, |z| name_at + z);
-                    if rd(OBJTYPE_AT) == VDIR {
-                        out.push(&String::from_utf8_lossy(&bytes[name_at..end]));
-                    }
-                }
-                p += len;
-            }
-        }
-        // SAFETY: `fd` was opened above and is closed once.
-        unsafe { close(fd) };
-        Some(out)
     }
 }
 #[cfg(target_os = "macos")]
@@ -1271,6 +1273,33 @@ mod tests {
         assert_eq!((buf.as_ptr(), buf.capacity()), (ptr, cap));
         assert_eq!(buf, first);
         assert!(!super::kern_procargs_into(i32::MAX, &mut buf));
+    }
+}
+
+#[cfg(test)]
+mod subfolder_tests {
+    use super::collect_subfolders;
+
+    #[test]
+    fn a_failed_read_gives_none_not_a_short_list() {
+        let got = collect_subfolders(|each| {
+            each(b"a", true, 0);
+            each(b"b", true, 0);
+            false
+        });
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn a_whole_read_keeps_folders_only() {
+        let got = collect_subfolders(|each| {
+            each(b"a", true, 0);
+            each(b"f", false, 0);
+            true
+        })
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got.get(0), "a");
     }
 }
 

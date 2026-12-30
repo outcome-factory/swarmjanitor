@@ -546,6 +546,41 @@ test("self-meter: the self line is Swarm Janitor's own CPU over the window, as a
 	assert.equal(MARKS.selfMaxPct, 1);
 });
 
+test("self-meter: a release restart inside the hour keeps the window start and the CPU total", async () => {
+	let file = null;
+	const held = { load: () => JSON.parse(file), save: (o) => { file = JSON.stringify(o); } };
+	let t = 1_000_000;
+	let cpuMs = 500;
+	const first = selfMeter(() => cpuMs, { now: () => t, held });
+	await first();
+	t += 20 * 60_000;
+	cpuMs += 60_000; // 60 s of CPU in the first 20 minutes
+	await first.keep();
+	// The engine restarts: a new process, its own CPU time starts again near zero.
+	t += 60_000;
+	cpuMs = 300;
+	const second = selfMeter(() => cpuMs, { now: () => t, held });
+	assert.equal(await second(), null, "the first call after a start gives no line");
+	t += 39 * 60_000;
+	cpuMs += 30_000; // 30 s in the rest of the hour
+	const line = await second();
+	assert.equal(line.windowMs, 60 * 60_000, "the window is the whole elapsed hour, not the time since the restart");
+	assert.equal(line.pct, 2.5 + 0, "the CPU of both processes counts: 90 s of 3600 s");
+	assert.equal(line.over, true);
+	// A window older than two hours is never carried.
+	t += 3 * 60 * 60_000;
+	const third = selfMeter(() => cpuMs, { now: () => t, held });
+	await third();
+	t += 60_000;
+	assert.equal((await third()).windowMs, 60_000);
+	// A broken file starts a fresh window.
+	file = "{";
+	const fourth = selfMeter(() => cpuMs, { now: () => t, held });
+	await fourth();
+	t += 1000;
+	assert.equal((await fourth()).windowMs, 1000);
+});
+
 test("disk-meter: the disk hour line gives free disk now, its lowest in the hour and the seconds under the low mark", () => {
 	let t = 0;
 	const disk = diskMeter({ now: () => t });
@@ -865,10 +900,16 @@ test("self-minute-share: each self line logs minutePct, equal to cpuMs over cpuS
 	}
 });
 
-test("probe-ask-rate: the compare reading asks the probe, which walks the process table, at most once a minute", () => {
-	assert.ok(MARKS.probeAskEveryMs >= 60_000, String(MARKS.probeAskEveryMs));
+test("probe-ask-rate: the engine sends at most one self ask a minute, and the probe lists only the engine's children", () => {
 	const daemon = readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8");
-	assert.match(daemon, /sampleNode\(\)\.catch\(\(\) => \{\}\), marks\.probeAskEveryMs \?\? MARKS\.probeAskEveryMs\)/);
+	assert.ok(MARKS.probeAskEveryMs >= 60_000 && MARKS.selfEveryMs >= 60_000);
+	assert.doesNotMatch(daemon, /helperTimer/);
+	assert.doesNotMatch(daemon, /setInterval\(\(\) => sampleNode/);
+	assert.match(daemon, /sampleNode\(lastAsk\)/);
+	const swift = readFileSync(new URL("../mac/Sources/SwarmJanitorCore/Probe.swift", import.meta.url), "utf8");
+	const fn = swift.slice(swift.indexOf("func programs(of"), swift.indexOf("func rssKb"));
+	assert.match(fn, /proc_listchildpids/);
+	assert.doesNotMatch(fn, /processes\(\)/);
 });
 
 test("self-watch: the peak on a line is never under the rss the line reports", () => {

@@ -1,4 +1,4 @@
-//! The `engine` setting: which engine cleans, "node" or "rust" (default "node"). Port of `src/engine-switch.mjs`; the
+//! The `engine` setting: which engine cleans, "node" or "rust" (default "rust"). Port of `src/engine-switch.mjs`; the
 //! two follow one protocol. Both read `settings.json` again at the moment of each act, under one lease (`act.lease`,
 //! made with an exclusive create and holding the process id of its holder), and act only when the setting names them.
 //! The switch writes the setting under the same lease, so it waits for the act in progress, and once it returns the
@@ -41,21 +41,19 @@ impl Engine {
     }
 }
 
-/// The engine named in the text of `settings.json`: Rust only when it says so exactly; anything else is Node.
+/// The engine named in the text of `settings.json`: the default (Rust) when the key or the file is missing or unreadable;
+/// Node for the value "node" or any other value.
 pub fn engine_in(text: &str) -> Engine {
-    match parse(text)
-        .as_ref()
-        .and_then(|j| j.get("engine"))
-        .and_then(Json::as_str)
-    {
-        Some("rust") => Engine::Rust,
-        _ => Engine::Node,
+    match parse(text).as_ref().and_then(|j| j.get("engine")) {
+        None | Some(Json::Null) => Engine::Rust,
+        Some(j) if j.as_str() == Some("rust") => Engine::Rust,
+        Some(_) => Engine::Node,
     }
 }
 
-/// The engine named in `settings.json` of `dir`, read now; a missing or unreadable file is Node.
+/// The engine named in `settings.json` of `dir`, read now; a missing or unreadable file is the default, Rust.
 pub fn read_engine(dir: &Path) -> Engine {
-    std::fs::read_to_string(dir.join(SETTINGS_FILE)).map_or(Engine::Node, |t| engine_in(&t))
+    std::fs::read_to_string(dir.join(SETTINGS_FILE)).map_or(Engine::Rust, |t| engine_in(&t))
 }
 
 /// Why an act did not run.
@@ -109,6 +107,35 @@ fn take_lease(dir: &Path) -> Result<bool, std::io::Error> {
     Ok(false)
 }
 
+/// Renews the lease of this process so a long batch is never stale by file time. Gives whether it was renewed:
+/// a lease that is gone or names another process is left as it is.
+pub fn touch_lease(dir: &Path) -> bool {
+    let file = dir.join(LEASE_FILE);
+    if !names_this_process(&file) {
+        return false;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(SystemTime::now()))
+        .is_ok()
+}
+
+fn names_this_process(file: &Path) -> bool {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        == Some(std::process::id())
+}
+
+/// Removes the lease only when it names this process.
+fn release_lease(dir: &Path) {
+    let file = dir.join(LEASE_FILE);
+    if names_this_process(&file) {
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
 /// Runs `f` under the lease when `settings.json` of `dir` names `engine` now (`None` asks for no such check).
 pub fn with_lease<T>(
     dir: &Path,
@@ -130,7 +157,7 @@ pub fn with_lease<T>(
         Some(e) if e != named => Err(Refused::OtherEngine(named)),
         _ => Ok(f()),
     };
-    let _ = std::fs::remove_file(dir.join(LEASE_FILE));
+    release_lease(dir);
     out
 }
 
@@ -166,13 +193,9 @@ pub fn set_engine(dir: &Path, to: Engine, wait: Duration) -> Result<bool, String
             Some(slot) => slot.1 = value,
             None => members.push(("engine".to_string(), value)),
         }
-        let tmp = dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
-        std::fs::write(&tmp, format!("{}\n", Json::Obj(members).render()))
-            .and_then(|()| std::fs::rename(&tmp, &file))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                e.to_string()
-            })?;
+        let text = format!("{}\n", Json::Obj(members).render());
+        crate::replace::replace(&file, |w| std::io::Write::write_all(w, text.as_bytes()))
+            .map_err(|e| e.to_string())?;
         Ok(before != to)
     })
     .map_err(|r| r.why())?
@@ -190,13 +213,16 @@ mod tests {
     }
 
     #[test]
-    fn no_file_a_bad_value_or_bad_json_all_mean_node() {
+    fn no_file_or_bad_json_mean_the_default_and_a_bad_value_means_node() {
         let d = scratch("read");
-        assert_eq!(read_engine(&d), Engine::Node);
+        assert_eq!(read_engine(&d), Engine::Rust);
         for (text, want) in [
             (r#"{"engine":"Rust"}"#, Engine::Node),
-            ("{", Engine::Node),
+            ("{", Engine::Rust),
+            ("{}", Engine::Rust),
             (r#"{"engine":3}"#, Engine::Node),
+            (r#"{"engine":null}"#, Engine::Rust),
+            (r#"{"engine":"node"}"#, Engine::Node),
             (r#"{"engine":"rust"}"#, Engine::Rust),
         ] {
             std::fs::write(d.join(SETTINGS_FILE), text).unwrap();
@@ -231,6 +257,45 @@ mod tests {
             with_lease(&d, None, Duration::from_millis(60), || 1),
             Err(Refused::LeaseHeld)
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn age(file: &Path) {
+        let old = SystemTime::now() - LEASE_STALE - Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_touched_lease_outlives_the_stale_time_and_a_second_take_fails() {
+        let d = scratch("touch");
+        assert!(take_lease(&d).unwrap());
+        age(&d.join(LEASE_FILE));
+        assert!(touch_lease(&d));
+        assert!(!take_lease(&d).unwrap());
+        assert!(d.join(LEASE_FILE).exists());
+        // Untouched, the same age is stale and dropped.
+        age(&d.join(LEASE_FILE));
+        assert!(!take_lease(&d).unwrap());
+        assert!(!d.join(LEASE_FILE).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn release_leaves_a_lease_that_names_another_process() {
+        let d = scratch("other");
+        let other = format!("{}\n", sys::parent_pid());
+        std::fs::write(d.join(LEASE_FILE), &other).unwrap();
+        assert!(!touch_lease(&d));
+        release_lease(&d);
+        assert_eq!(std::fs::read_to_string(d.join(LEASE_FILE)).unwrap(), other);
+        std::fs::write(d.join(LEASE_FILE), format!("{}\n", std::process::id())).unwrap();
+        release_lease(&d);
+        assert!(!d.join(LEASE_FILE).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

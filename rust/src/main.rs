@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--roots-from-cache yes` (with no `--walk-root`, walk the roots Node keeps in `cache.json`), `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs) and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--roots-from-cache yes` (with no `--walk-root`, walk the roots Node keeps in `cache.json`), `--own-cache yes` (lets this engine write `cache.json`, and only while `settings.json` names rust) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -99,12 +99,26 @@ fn main() {
         readings::command_lines_where(&mut list, &|p| p.uid == uid);
         list
     };
+    // Ends or holds the processes the judge picks, only while `settings.json` names rust (the act reads it again).
+    let cleaner = std::rc::Rc::new(std::cell::RefCell::new(
+        swarmjanitor::clean::Cleaner::new(&dir, swarmjanitor::log::now_ms())
+            // The free disk of the data volume corrects the bytes of a cloned or hard-linked folder (`freedBytes` of Node).
+            .with_free_disk(swarmjanitor::sys::free_bytes, 1000),
+    ));
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
         look: Some(run::LookJob {
-            source: swarmjanitor::lookloop::LookSource::new(facts, uid).with_home(home.clone()),
+            source: swarmjanitor::lookloop::LookSource::new(facts, uid)
+                .with_home(home.clone())
+                .with_settings(&dir, named.boards.clone()),
             all: &mut all,
+            owners: home.as_deref().map(|h| {
+                let mut paths = swarmjanitor::owners::set::OwnerPaths::for_home(h);
+                paths.named = named.clone();
+                paths
+            }),
+            cleaner: Some(cleaner.clone()),
         }),
     };
     let report = dir.join(REPORT_FILE);
@@ -117,7 +131,8 @@ fn main() {
             None,
             dir.join("services-acted.json").exists(),
             0,
-        ),
+        )
+        .with_state(dir.join("fseventsd.json")),
         settings: swarmjanitor::services::settings(
             std::fs::read_to_string(dir.join("services.json"))
                 .ok()
@@ -223,18 +238,21 @@ fn main() {
     if streaming {
         judging = judging.with_record_events(record_dirs.clone());
     }
+    // The walk removes the folders its judge lets go through the same cleaner as the process job, so `report.json` has one writer.
+    let mut walking = swarmjanitor::clean::CleaningJudge::shared(judging, cleaner.clone());
+    let job_roots = roots.clone();
     let job = run::WalkJob {
         roots,
         top_names: Some(&mut top),
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         owns_cache: own_cache,
-        look: own_cache.then(|| look_spec(&dir)),
+        look: own_cache.then(|| run::walk_look_spec(&dir)),
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        judge: Some(&mut judging),
+        judge: Some(&mut walking),
         transcripts,
         ask: Some(run::TranscriptAsk {
             every_turns: TRANSCRIPT_EVERY_S,
@@ -242,6 +260,7 @@ fn main() {
         }),
         look_rules: Some(&mut look_rules),
         scratch_root: Some(run::scratch_root()),
+        temp_roots: Some(temp_roots(uid, &job_roots)),
     };
     // The transcript owner pass takes the history stream each turn and refreshes the reader when it named something.
     let mut history_events = || swarmjanitor::take_history_dirty();
@@ -324,22 +343,32 @@ fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     std::process::exit(2);
 }
 
-/// The look of the loop's own judge as the cache records it: an owner list and a process list, the rules as
-/// `rules.json` left them at start, and the boot minute of the machine, so the print equals the one the Node loop
-/// makes on the same machine and each engine reuses the look keeps of the other.
-fn look_spec(dir: &std::path::Path) -> run::LookSpec {
-    let user = std::fs::read_to_string(dir.join("rules.json"))
-        .ok()
-        .and_then(|t| swarmjanitor::json::parse(&t));
-    let (entries, _) = swarmjanitor::rules::folder_entries(user.as_ref());
-    run::LookSpec {
-        print: swarmjanitor::lookprint::node_equal_print(
-            &entries,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64),
-            swarmjanitor::sys::boot_ms().map(|b| b / 1000),
-        ),
-        low: false,
+/// The places of the three folder rules the walk adds to the repository folders: the user temp folder, the shared temp
+/// folder, and the backstop roots (the temp folder, Claude's scratch folder and each walk root that is no checkout).
+fn temp_roots(uid: u32, roots: &[String]) -> swarmjanitor::foldwalk::TempRoots {
+    let real = |p: &str| {
+        std::fs::canonicalize(p)
+            .map_or_else(|_| p.to_string(), |c| c.to_string_lossy().into_owned())
+    };
+    let user_temp = std::env::temp_dir().to_string_lossy().into_owned();
+    let scratch = run::scratch_root();
+    let mut backstop = vec![real(&user_temp), real(&scratch)];
+    backstop.extend(
+        roots
+            .iter()
+            .filter(|r| std::fs::symlink_metadata(format!("{r}/.git")).is_err())
+            .map(|r| real(r)),
+    );
+    backstop.sort();
+    backstop.dedup();
+    swarmjanitor::foldwalk::TempRoots {
+        user_temp: Some(user_temp.clone()),
+        shared_temp: Some("/private/tmp".to_string()),
+        backstop,
+        uid,
+        skip: vec![scratch, user_temp],
+        user_temp_ok: swarmjanitor::temprules::is_user_temp_root,
+        shared_temp_ok: swarmjanitor::temprules::is_shared_temp_root,
+        next: 0,
     }
 }

@@ -1,5 +1,5 @@
 /**
- * src/engine-switch.mjs — the `engine` setting: which engine cleans, "node" or "rust" (default "node").
+ * src/engine-switch.mjs — the `engine` setting: which engine cleans, "node" or "rust" (default "rust").
  *
  * Every release ships both engines. Both read `engine` in `settings.json` again at the moment of each act, under one
  * lease (`act.lease` in the settings folder, made with an exclusive create and holding the process id of its holder),
@@ -9,12 +9,14 @@
  * The Rust engine (rust/src/engineswitch.rs) follows the same lease and the same file.
  */
 
-import { LEASE_FILE, LEASE_STALE_MS, readSetting, withEngineLease, writeSettings } from "./settings.mjs";
+import { LEASE_FILE, LEASE_STALE_MS, engineNamed, readSetting, touchLease, withEngineLease, writeSettings } from "./settings.mjs";
 
-export { LEASE_FILE, LEASE_STALE_MS, withEngineLease };
+export { LEASE_FILE, LEASE_STALE_MS, touchLease, withEngineLease };
 export const ENGINES = ["node", "rust"];
-/** The engine named in `settings.json` of `dir`: "rust" only when it says so exactly; a missing or unreadable file, or any other value, is "node". */
-export const readEngine = (dir) => (readSetting(dir, "engine") === "rust" ? "rust" : "node");
+/** Whether the Rust loop calls its acts: the folder removal, and the end and hold of a process (rust/src/clean.rs). */
+const RUST_ACTS_WIRED = true;
+/** The engine named in `settings.json` of `dir`: the default "rust" when the file or the key is missing; "node" for the value "node" or any other value. */
+export const readEngine = (dir) => engineNamed(readSetting(dir, "engine"));
 
 /**
  * Sets `engine` to `name` in `settings.json` of `dir`, keeping every other key, under the lease (so no act is in
@@ -23,9 +25,10 @@ export const readEngine = (dir) => (readSetting(dir, "engine") === "rust" ? "rus
  */
 export async function setEngine(dir, name, opts) {
 	if (!ENGINES.includes(name)) throw new Error(`engine takes ${ENGINES.join(" or ")}`);
+	if (name === "rust" && !(opts?.rustActsWired ?? RUST_ACTS_WIRED)) throw new Error("the Rust engine cannot clean yet (its loop calls no act), so the engine stays as it is");
 	let before;
 	await writeSettings(dir, (o) => {
-		before = o.engine === "rust" ? "rust" : "node";
+		before = engineNamed(o.engine);
 		o.engine = name;
 	}, opts);
 	return { engine: name, changed: before !== name };

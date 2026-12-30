@@ -3,9 +3,33 @@
 //! judge decides. An unreadable folder has no entries and is skipped, as in Node.
 
 use crate::packed::Packed;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+
+/// The folders known as a git checkout or as inside one, kept as 64-bit hashes of their paths: a home with thousands
+/// of worktrees held a path for each, and that list was the largest part of the finder's memory. Two paths with one
+/// hash (about 1 in 10^10 for this many) make a folder look like part of a checkout, which keeps it: the safe side.
+#[derive(Default)]
+pub struct Checkouts(HashSet<u64>);
+
+fn path_hash(p: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    p.hash(&mut h);
+    h.finish()
+}
+
+impl Checkouts {
+    fn insert(&mut self, p: &Path) {
+        self.0.insert(path_hash(p));
+    }
+
+    fn contains(&self, p: &Path) -> bool {
+        self.0.contains(&path_hash(p))
+    }
+}
 
 /// Where `find_code_repos` looked and what it found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -137,9 +161,9 @@ pub fn find_found(roots: &[String]) -> Found {
 fn for_each_root(
     roots: &[String],
     refused: &mut Vec<String>,
-    each: &mut dyn FnMut(&str, &mut HashSet<PathBuf>),
+    each: &mut dyn FnMut(&str, &mut Checkouts),
 ) {
-    let mut checkouts: HashSet<PathBuf> = HashSet::new();
+    let mut checkouts = Checkouts::default();
     for root in roots {
         match fs::symlink_metadata(root) {
             Err(_) => refused.push(format!("{root} (missing)")),
@@ -155,7 +179,7 @@ fn for_each_root(
 fn walk(
     dir: &Path,
     depth: u32,
-    checkouts: &mut HashSet<PathBuf>,
+    checkouts: &mut Checkouts,
     on_found: &mut dyn FnMut(&Path),
     plain: &mut Option<&mut dyn FnMut(&Path)>,
 ) {
@@ -180,10 +204,10 @@ fn walk(
             continue;
         }
         if dot_git.is_some() {
-            checkouts.insert(path.clone());
+            checkouts.insert(&path);
         }
         if path.parent().is_some_and(|p| checkouts.contains(p)) {
-            checkouts.insert(path.clone());
+            checkouts.insert(&path);
         } else if dot_git.is_none() {
             if let Some(p) = plain.as_mut() {
                 p(&path);
@@ -256,12 +280,18 @@ pub fn is_scratch_group(name: &str) -> bool {
 
 /// Every session scratch folder under `root`: the folders and links inside each group folder.
 pub fn scratch_candidates(root: &str) -> Vec<String> {
-    let Ok(real) = fs::canonicalize(root) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
+    scratch_each(root, &mut |p| out.push(p));
+    out
+}
+
+/// As `scratch_candidates`, naming each folder to `f` as it is read, so none is held.
+pub fn scratch_each(root: &str, f: &mut dyn FnMut(String)) {
+    let Ok(real) = fs::canonicalize(root) else {
+        return;
+    };
     let Ok(top) = fs::read_dir(&real) else {
-        return out;
+        return;
     };
     for t in top.flatten() {
         let Some(name) = t.file_name().to_str().map(String::from) else {
@@ -275,11 +305,10 @@ pub fn scratch_candidates(root: &str) -> Vec<String> {
         };
         for e in inner.flatten() {
             if e.file_type().is_ok_and(|ft| ft.is_dir() || ft.is_symlink()) {
-                out.push(e.path().to_string_lossy().into_owned());
+                f(e.path().to_string_lossy().into_owned());
             }
         }
     }
-    out
 }
 
 /// The top-level names of a known repository's remote default branch, or `None` when it has none or cannot be read.
@@ -401,6 +430,9 @@ struct Groups {
     copies: Vec<(String, Vec<u64>)>,
     held: usize,
     out: Vec<(String, String)>,
+    /// The names of each repository asked so far in this walk, as hashes (a repository with none is `None`): a walk
+    /// of many groups asks each repository once, not once for each group, so its files are read once.
+    tops: std::collections::HashMap<usize, Option<Vec<u64>>>,
 }
 
 impl Groups {
@@ -434,7 +466,13 @@ impl Groups {
     }
 
     fn flush(&mut self, known: &Found, top: &mut TopNames) {
-        copy_group(std::mem::take(&mut self.copies), known, top, &mut self.out);
+        copy_group(
+            std::mem::take(&mut self.copies),
+            known,
+            top,
+            &mut self.out,
+            &mut self.tops,
+        );
         self.held = 0;
     }
 
@@ -449,6 +487,7 @@ fn copy_group(
     known: &Found,
     top: &mut TopNames,
     out: &mut Vec<(String, String)>,
+    tops: &mut std::collections::HashMap<usize, Option<Vec<u64>>>,
 ) {
     let mut of: Vec<Option<String>> = vec![None; copies.len()];
     let mut left = copies.len();
@@ -457,16 +496,32 @@ fn copy_group(
             break;
         }
         let r = known.get(i);
-        let Some(t) = top(&r).filter(|t| !t.is_empty()) else {
+        let t = tops.entry(i).or_insert_with(|| {
+            top(&r)
+                .filter(|t| !t.is_empty())
+                .map(|t| t.iter().map(|n| name_hash(n)).collect())
+        });
+        let Some(t) = t.as_deref() else {
             continue;
         };
-        let t: Vec<u64> = t.iter().map(|n| name_hash(n)).collect();
         for (k, (_, names)) in copies.iter().enumerate() {
             if of[k].is_none() && t.iter().all(|h| names.binary_search(h).is_ok()) {
                 of[k] = Some(r.clone());
                 left -= 1;
             }
         }
+    }
+    if std::env::var_os("SJ_TRACE").is_some() {
+        let n: usize = tops
+            .values()
+            .map(|v| v.as_ref().map_or(0, |x| x.len()))
+            .sum();
+        eprintln!(
+            "TOPS repos={} entries={} names={}",
+            known.len(),
+            tops.len(),
+            n
+        );
     }
     out.extend(
         copies
@@ -570,6 +625,42 @@ mod tests {
             .collect();
         assert_eq!(ends, [("c1", "r1"), ("c2", "r2"), ("c3", "r1")]);
         assert_eq!(asked.get(), 2, "one question for each repository");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_repository_is_asked_once_in_a_walk_however_many_groups_the_copies_make() {
+        let root = tmp("askonce-groups");
+        for d in ["r1/.git", "r2/.git"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // More copies than one group holds, so the walk makes several groups.
+        let copies = GROUP_COPIES * 2 + 3;
+        for i in 0..copies {
+            let d = root.join(format!("c{i:05}"));
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("z.txt"), "").unwrap();
+        }
+        let r = root.to_string_lossy().into_owned();
+        let found = find_found(std::slice::from_ref(&r));
+        let asked = std::cell::Cell::new(0);
+        let mut top = |repo: &str| {
+            asked.set(asked.get() + 1);
+            Some(vec![if repo.ends_with("r1") {
+                "a.txt"
+            } else {
+                "b.txt"
+            }
+            .to_string()])
+        };
+        let got = plain_copies_walked(std::slice::from_ref(&r), &found, &mut top);
+        // No copy holds the names of a repository, so every group asks every repository.
+        assert!(got.is_empty());
+        assert_eq!(
+            asked.get(),
+            2,
+            "one question for each repository, not one for each group"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

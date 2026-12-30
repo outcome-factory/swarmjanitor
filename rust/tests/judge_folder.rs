@@ -109,6 +109,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: None,
@@ -157,6 +158,7 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: None,
@@ -308,10 +310,16 @@ fn own_cache_walk_with(
     spec: Option<swarmjanitor::run::LookSpec>,
     judge: &mut dyn Judge,
 ) -> String {
+    // The setting names the engine that writes the file; a test that wants Node names it first.
+    let settings = file.with_file_name("settings.json");
+    if owns && !settings.exists() {
+        fs::write(&settings, "{\"engine\":\"rust\"}").unwrap();
+    }
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: Some(file.to_path_buf()),
@@ -351,6 +359,20 @@ fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk
         again.contains("\"checked\":0") && again.contains("\"cached\":1"),
         "{again}"
     );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_loop_started_with_the_flag_writes_nothing_while_the_setting_names_node() {
+    let root = home("node-named-tree");
+    linked(&root, "g");
+    let state = home("node-named-state");
+    let file = state.join("cache.json");
+    fs::write(state.join("settings.json"), "{\"engine\":\"node\"}").unwrap();
+    let out = own_cache_walk(&root, &file, true);
+    assert!(out.contains("\"cacheWritten\":false"), "{out}");
+    assert!(!file.exists());
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
@@ -491,6 +513,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: Some(cache_file),
@@ -565,6 +588,7 @@ fn a_keep_is_reused_at_the_next_walk_and_takes_no_new_look() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 1,
         cache_file: None,
@@ -597,6 +621,7 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
+        temp_roots: None,
         top_names: None,
         every_turns: 100,
         cache_file: None,

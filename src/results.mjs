@@ -16,18 +16,17 @@
  * its owner. A folder that is there again and newer than its removal is always a fault (relief.mjs, startedByOwner).
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { jsonlLog } from "./jsonl-log.mjs";
+import { writeJson } from "./state-file.mjs";
 
 export const resultsFile = (dir) => join(dir, "results.jsonl");
 const KEEP_MS = 60 * 24 * 60 * 60_000;
+const log = (dir) => jsonlLog(resultsFile(dir), { keepMs: KEEP_MS });
 
 /** Appends one line (`at` added). A line that cannot be written is lost, never an error. */
 export function appendResult(dir, line, { now = Date.now } = {}) {
-	try {
-		mkdirSync(dir, { recursive: true });
-		appendFileSync(resultsFile(dir), `${JSON.stringify({ at: new Date(now()).toISOString(), ...line })}\n`);
-	} catch {}
+	log(dir).append({ at: new Date(now()).toISOString(), ...line });
 }
 
 export const RESULTS = "results.jsonl";
@@ -35,62 +34,40 @@ export const KEEP_DAYS = 60;
 
 /** Appends readings `{ check, ...fields }` (`at`: ms or text, else now); a reading with no `check` is refused. Returns how many were written. */
 export function appendResults(dir, readings, now = Date.now()) {
-	const lines = readings.filter((r) => r && typeof r.check === "string").map(({ at, ...rest }) => `${JSON.stringify({ at: new Date(at ?? now).toISOString(), ...rest })}\n`);
-	if (lines.length) appendFileSync(resultsFile(dir), lines.join(""));
-	return lines.length;
+	return log(dir).append(...readings.filter((r) => r && typeof r.check === "string").map(({ at, ...rest }) => ({ at: new Date(at ?? now).toISOString(), ...rest })));
 }
 
 /** The readings of the file, oldest first, from `sinceMs` on; a line that is not JSON is left out. */
-export function readResults(dir, sinceMs = 0) {
-	let text;
-	try {
-		text = readFileSync(resultsFile(dir), "utf8");
-	} catch {
-		return [];
-	}
-	const out = [];
-	for (const line of text.split("\n")) {
-		try {
-			const r = JSON.parse(line);
-			if (Date.parse(r.at) >= sinceMs) out.push(r);
-		} catch {}
-	}
-	return out;
-}
+export const readResults = (dir, sinceMs = 0) => log(dir).read().filter((r) => Date.parse(r?.at) >= sinceMs);
 
 /** Drops the lines older than 60 days (`arg`: a time in ms, or `{ now }` giving a clock). Returns the lines kept; nothing is rewritten when none is that old. */
 export function pruneResults(dir, arg = Date.now()) {
-	const at = typeof arg === "number" ? arg : (arg?.now ?? Date.now)();
-	const file = resultsFile(dir);
-	try {
-		const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
-		const keep = lines.filter((l) => {
-			try {
-				return Date.parse(JSON.parse(l).at) >= at - KEEP_MS;
-			} catch {
-				return false;
-			}
-		});
-		if (keep.length === lines.length) return keep.length;
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, keep.length ? `${keep.join("\n")}\n` : "");
-		renameSync(tmp, file);
-		return keep.length;
-	} catch {
-		return 0;
-	}
+	return log(dir).prune(typeof arg === "number" ? arg : (arg?.now ?? Date.now)());
 }
 
 /** The "removals" check: `checked(r)` for each result of relief's `onChecked`, `lost(names)` for the canary, `hour()` once an hour. */
 export function createRemovalsCheck({ dir, now = Date.now }) {
+	// The hour's counts are kept in the settings folder, so a restart does not drop them.
+	const file = join(dir, "removals-hour.json");
 	let n = 0;
 	let stops = 0;
+	try {
+		const kept = JSON.parse(readFileSync(file, "utf8"));
+		if (Number.isFinite(kept.n) && Number.isFinite(kept.stops)) ({ n, stops } = kept);
+	} catch {}
+	const keep = () => {
+		try {
+			mkdirSync(dir, { recursive: true });
+			writeJson(file, { n, stops });
+		} catch {}
+	};
 	const base = { check: "removals", engine: "node" };
 	return {
-		checked({ rule = null, stop = false, fault = false } = {}) {
+		checked({ rule = null, stop = false, fault = false, inputs = null, backSec = null } = {}) {
 			n += 1;
 			if (stop) stops += 1;
-			if (fault) appendResult(dir, { ...base, fault: true, rule, item: stop ? "program" : "folder" }, { now });
+			keep();
+			if (fault) appendResult(dir, { ...base, fault: true, rule, item: stop ? "program" : "folder", ...(inputs ? { inputs } : {}), ...(Number.isFinite(backSec) ? { backSec } : {}) }, { now });
 		},
 		lost(names = []) {
 			for (const rule of names) appendResult(dir, { ...base, fault: true, rule, item: "planted" }, { now });
@@ -100,8 +77,24 @@ export function createRemovalsCheck({ dir, now = Date.now }) {
 			appendResult(dir, { ...base, n, stops }, { now });
 			n = 0;
 			stops = 0;
+			keep();
 		},
 	};
+}
+
+/**
+ * The "planted-kept" check: each hourly canary run adds `{ at, check: "planted-kept", engine, planted, lost, update, hot }`
+ * (`lost` a number; `update` true when the engine was updated since the last check; `hot` true when the Mac was hot
+ * since the last check). A lost item adds `fault: true`. When the setting went back to `node` (the last line of this
+ * check was for `rust`), one more line `{ check: "planted-kept", engine: "rust", fault: true, back: "node" }` is written.
+ * Counts only, never a path. Returns the line written for the run.
+ */
+export function plantedKeptCheck({ dir, engine, planted, lost = 0, update = false, hot = false, now = Date.now }) {
+	const before = readResults(dir).filter((r) => r.check === "planted-kept" && r.back === undefined).at(-1);
+	if (engine === "node" && before?.engine === "rust") appendResult(dir, { check: "planted-kept", engine: "rust", fault: true, back: "node" }, { now });
+	const line = { check: "planted-kept", engine, planted, lost, update: Boolean(update), hot: Boolean(hot), ...(lost > 0 ? { fault: true } : {}) };
+	appendResult(dir, line, { now });
+	return line;
 }
 
 /**

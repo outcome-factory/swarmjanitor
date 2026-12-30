@@ -43,7 +43,7 @@ test("makers: the app and company come from the list, and an unknown stays unkno
 	const reader = makerOf({ rule: "worktrees", path: "/w/a", agent: "command 2" }, { source: noSource });
 	assert.equal(reader.agent, "command");
 	const none = makerOf({ rule: "temp-entries", path: "/tmp/a-folder" }, { source: noSource });
-	assert.deepEqual([none.app, none.company, none.agent, none.session, none.source], Array(5).fill(UNKNOWN));
+	assert.deepEqual([none.app, none.company, none.agent, none.session, none.source], [UNKNOWN, UNKNOWN, "other tool", "other tool", UNKNOWN]);
 	assert.equal(makerOf({ rule: "not-a-rule", path: "/tmp/b" }, { source: noSource }).type, UNKNOWN);
 	assert.equal(countable(none).known, false);
 	assert.equal(countable(known).known, true);
@@ -146,5 +146,24 @@ test("makers: an app from a rule never replaces the app a reader named", () => {
 	assert.equal(nm2("temp-entries", "/tmp/entry").app, UNKNOWN);
 	function nm2(rule, path) {
 		return makerOf({ rule, path }, { source: noSource });
+	}
+});
+
+test("makers: of-own, pack-filler and Adobe temp folders have a known app, other temp folders stay unknown", () => {
+	const PACK = ["shast", "ra-pack"].join("");
+	const at = (path) => makerOf({ rule: "no-rule-folder", path }, { source: noSource });
+	const own = at("/var/folders/ab/xyz/T/of-own-k3j9s2");
+	assert.deepEqual([own.app, own.company], ["Outcome Factory", "Outcome Factory"]);
+	const pack = at(`/var/folders/ab/xyz/T/${PACK}-q81f0`);
+	assert.deepEqual([pack.app, pack.company], ["Pack filler", "Outcome Factory"]);
+	const adobe = at("/var/folders/ab/xyz/T/Adobe Premiere Temp");
+	assert.deepEqual([adobe.app, adobe.company], ["Adobe", "Adobe"]);
+	for (const f of ["osstrich-study-test-a1", "osstrich-study-b2", "osstrich-stateless-tmp-c3", "osstrich-stateless-home-d4", "of-seen-e5", "of-agent-wt-f6", "of-faults-g7", "of-sess-h8", "of-pkg-i9", "of-cause-j0", "of-report-k1", "of-ovl-l2", "of-m3", "pics-n4", "heat-machine-o5"]) {
+		const r = at(`/var/folders/ab/xyz/T/${f}`);
+		assert.notEqual(r.app, UNKNOWN, f);
+		assert.notEqual(r.company, UNKNOWN, f);
+	}
+	for (const p of ["/var/folders/ab/xyz/T/tmp.Ab12Cd", "/var/folders/ab/xyz/T/other-own-1", `/var/folders/ab/xyz/T/my-${PACK}`]) {
+		assert.equal(at(p).app, UNKNOWN, p);
 	}
 });

@@ -70,6 +70,20 @@ test("gone-session-leftover: a tree a gone session started ends at its root; one
 	]);
 });
 
+test("gone-session-leftover: a respawning program stays while another process of its session is alive, and is a candidate once none is", async () => {
+	const dir = "/private/tmp/claude-501/-code-app/s1";
+	const loop = proc(100, 1, `sh dev-page.sh sync ${dir}/scratchpad`);
+	// A live process of the same session, started under a live parent.
+	const live = proc(901, 950, `claude --session-dir ${dir}`);
+	const parent = proc(950, 1, "claude");
+	const kept = await pass([loop, live, parent]);
+	assert.deepEqual(goes(kept, "gone-session-leftover"), []);
+	const other = await pass([loop, proc(902, 950, "claude --session-dir /private/tmp/claude-501/-code-app/s2"), parent]);
+	assert.deepEqual(goes(other, "gone-session-leftover"), [[100, "end"]]);
+	const alone = await pass([loop]);
+	assert.deepEqual(goes(alone, "gone-session-leftover"), [[100, "end"]]);
+});
+
 test("unconnected-tool-server: a tool server whose client is gone ends; one under a live client stays", async () => {
 	assert.ok(toolServerShaped("npx -y @acme/files-server /code"));
 	assert.ok(toolServerShaped("/Users/foo/.local/bin/uvx acme-fetch-server"));
@@ -250,7 +264,7 @@ test("unmatched: a process no rule matches is only named, largest first, and nev
 });
 
 test("tcpOf: a port it listens on and a live connection are told apart; no socket is none, a failed read is null", async () => {
-	const lsof = (err, out) => (_bin, _args, _opts, done) => done(err, out);
+	const lsof = (err, out) => async () => { if (err) throw Object.assign(err, { stdout: "" }); return { stdout: out }; };
 	assert.deepEqual(await tcpOf(7, { execImpl: lsof(null, "p7\nf5\nn*:3000\nf9\nn127.0.0.1:3000->127.0.0.1:50100\n") }), { listening: 1, connected: 1 });
 	assert.deepEqual(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("exit 1"), { code: 1 }), "") }), { listening: 0, connected: 0 });
 	assert.equal(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("no lsof"), { code: "ENOENT" }), "") }), null);
@@ -300,4 +314,39 @@ test("running-jobs-stay: a launchd job from a package runner folder is kept by e
 		const none = await pass(list(), { launchdJobs: ask });
 		for (const rule of Object.values(none.rules)) assert.deepEqual(rule.goes, []);
 	}
+});
+
+// A program its owner starts again at once: ending it only makes the owner start another, so it stays.
+const fresh = { started: T0 - MIN, startKey: "fresh" };
+
+test("orphan-headless-browser: an orphan browser whose runner started the same command a minute ago stays; without that one it ends", async () => {
+	const chrome = "/opt/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+	const cmd = `${chrome} --enable-automation --remote-debugging-pipe --user-data-dir=/tmp/pw-shared`;
+	const runner = proc(30, 1, "/usr/local/bin/node /code/app/node_modules/.bin/playwright test");
+	const relaunched = await pass([proc(10, 1, cmd), runner, proc(20, 30, cmd, fresh)]);
+	assert.deepEqual(goes(relaunched, "orphan-headless-browser"), []);
+	const finished = await pass([proc(10, 1, cmd), runner, proc(20, 30, cmd)]);
+	assert.deepEqual(goes(finished, "orphan-headless-browser"), [[10, "end"]]);
+});
+
+test("orphan-test-run: an orphan test run whose runner started the same test a minute ago stays; a finished one ends", async () => {
+	const cmd = "/usr/local/bin/node --test /code/app/test/a.test.mjs";
+	const runner = proc(30, 1, "/bin/zsh -l");
+	const relaunched = await pass([proc(10, 1, cmd), runner, proc(20, 30, cmd, fresh)]);
+	assert.deepEqual(goes(relaunched, "orphan-test-run"), []);
+	const finished = await pass([proc(10, 1, cmd), runner]);
+	assert.deepEqual(goes(finished, "orphan-test-run"), [[10, "end"]]);
+});
+
+test("grace: an orphan browser, test run or session leftover under 10 minutes old stays, since its owner may start it again; an older one ends", async () => {
+	const chrome = "/opt/Chromium.app/Contents/MacOS/Chromium --headless --user-data-dir=/tmp/pw-grace";
+	const test = "/usr/local/bin/node --test /code/app/test/b.test.mjs";
+	const shell = "/bin/zsh -c source /Users/foo/.claude/shell-snapshots/snapshot-zsh-1-ab7.sh && eval 'npm run watch'";
+	const at = (minutes) => ({ started: T0 - minutes * MIN, startKey: `grace-${minutes}` });
+	const young = await pass([proc(10, 1, chrome, at(5)), proc(11, 1, test, at(5)), proc(12, 1, shell, at(5))]);
+	for (const rule of ["orphan-headless-browser", "orphan-test-run", "gone-session-leftover"]) assert.deepEqual(goes(young, rule), [], rule);
+	const older = await pass([proc(10, 1, chrome, at(15)), proc(11, 1, test, at(15)), proc(12, 1, shell, at(15))]);
+	assert.deepEqual(goes(older, "orphan-headless-browser"), [[10, "end"]]);
+	assert.deepEqual(goes(older, "orphan-test-run"), [[11, "end"]]);
+	assert.deepEqual(goes(older, "gone-session-leftover"), [[12, "end"]]);
 });

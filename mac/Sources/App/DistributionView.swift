@@ -35,7 +35,7 @@ final class DistributionModel: ObservableObject {
 
     func format(_ v: Double) -> String {
         switch measure {
-        case .space: return ByteCountFormatter.string(fromByteCount: Int64(v), countStyle: .file)
+        case .space: return Distribution.fileSize(Int64(v))
         case .memory: return "\(Int(v.rounded())) MB"
         case .count: return "\(Int(v.rounded()))"
         }
@@ -103,7 +103,7 @@ struct DistributionView: View {
                         Text(part.key).frame(width: 150, alignment: .leading)
                         ProgressView(value: part.share).frame(maxWidth: 220)
                         Text(model.format(part.value)).monospacedDigit()
-                        Text("\(part.lines) items").foregroundStyle(.secondary)
+                        Text(Distribution.itemCount(part.lines)).foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(.plain)
@@ -137,7 +137,7 @@ struct DistributionView: View {
             ForEach(Array(Distribution.biggest(model.cleared, model.measure).enumerated()), id: \.offset) { _, b in
                 VStack(alignment: .leading) {
                     Text("\(b.line.what ?? Distribution.unknown): \(model.format(Distribution.value(b.line, model.measure)))")
-                    Text("\(b.when.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? Distribution.unknown) — \(b.line.reason ?? "no reason given")").font(.caption).foregroundStyle(.secondary)
+                    Text("\(b.when.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? Distribution.unknown) — \(b.line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
         }
@@ -146,7 +146,7 @@ struct DistributionView: View {
     private var reasons: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(model.left.prefix(20).enumerated()), id: \.offset) { _, line in
-                Text("\(line.what ?? Distribution.unknown) — \(line.reason ?? "no reason given")").font(.caption).foregroundStyle(.secondary)
+                Text("\(line.what ?? Distribution.unknown) — \(line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
             }
         }
     }

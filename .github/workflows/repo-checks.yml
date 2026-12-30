@@ -53,7 +53,7 @@ jobs:
 
       - name: spillproof
         if: ${{ !cancelled() }}
-        uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
+        uses: oficiallyAkshay/spillproof@4a27c14ec30dfd28627cdf5edf001f4788001eae # v0.3.14
 
       - name: Put the base lockfile beside the head one
         if: ${{ !cancelled() }}

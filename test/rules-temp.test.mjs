@@ -454,3 +454,12 @@ test("the shared /tmp is judged as the user temp folder is: an old one goes; you
 	const y = await shared(root, { now: Date.now() + 2 * DAY, ctx: { bootMs: Date.now() - HOUR } });
 	assert.deepEqual([y.goes, y.kept], [[], { "changed too recently": 2, "an app's own name": 1 }]);
 });
+
+test("no-rule-folder: a folder of a session that is over stays while something in it changed in the last 10 minutes", async () => {
+	const root = newRoot();
+	mkdirSync(join(root, "copy"));
+	writeFileSync(join(root, "copy", "f"), "x");
+	const ask = (now) => user(root, { now, ctx: { bootMs: Date.now() - HOUR }, look: { owners: [() => "yes"] } });
+	assert.deepEqual((await ask(Date.now() + 2 * 60_000)).kept, { "changed too recently": 1 });
+	assert.deepEqual((await ask(Date.now() + 20 * 60_000)).goes, ["copy"]);
+});

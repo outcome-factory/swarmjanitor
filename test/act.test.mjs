@@ -470,3 +470,107 @@ test("act: a hold says gone for a gone process and nothing of the sort for an un
 	assert.equal(unread.held, false);
 	assert.equal(unread.gone, undefined);
 });
+
+test("act-prune: git no longer lists a linked worktree the engine removed, and a batch prunes each repository once", async () => {
+	const root = scratch("prune");
+	const repo = join(root, "repo");
+	mkdirSync(repo);
+	git(repo, "init", "-q", "-b", "main");
+	git(repo, "commit", "-q", "--allow-empty", "-m", "first");
+	const trees = ["one", "two", "three"].map((n) => join(root, n));
+	trees.forEach((t, i) => git(repo, "worktree", "add", "-q", "-b", `b${i}`, t));
+	const rm = async (p) => rmSync(p, { recursive: true });
+	const item = (p) => ({ path: p, check: async () => null });
+
+	assert.deepEqual(await removeFolder(item(trees[0]), folderPrint(trees[0]), { remove: rm }), { removed: true });
+	assert.equal(git(repo, "worktree", "list").includes(trees[0]), false);
+	// The branch of the removed worktree can be switched to again.
+	git(repo, "switch", "-q", "b0");
+
+	const pruned = [];
+	const prune = async (r) => pruned.push(r);
+	const act = realAct({ report: { act() {}, acts() {} }, removeMany: async (paths) => (paths.forEach((p) => rmSync(p, { recursive: true })), []), remove: rm, size: async () => 1, prune });
+	await act.many(trees.slice(1).map((p) => ({ path: p, rule: "old", verdict: { remove: "old" }, item: item(p), judged: folderPrint(p) })));
+	assert.equal(pruned.length, 1);
+	assert.equal(existsSync(join(pruned[0], "worktrees")), true);
+});
+
+test("act-batch-removal: a folder that holds a checkout is deleted right after its own check, never with the batch", async () => {
+	const root = scratch("batch-checkout");
+	const repo = join(root, "repo");
+	const plain = join(root, "plain");
+	mkdirSync(join(repo, ".git"), { recursive: true });
+	mkdirSync(join(repo, "src", "deep"), { recursive: true });
+	mkdirSync(plain);
+	const events = [];
+	const batches = [];
+	// A later check can take long enough for a file to be written deep in the checkout, which the top folder's times do not show.
+	const removeMany = async (paths) => {
+		batches.push(paths.map((p) => p.slice(root.length + 1)));
+		for (const p of paths) rmSync(p, { recursive: true });
+		return [];
+	};
+	const remove = async (p) => {
+		events.push(`remove ${p.slice(root.length + 1)}`);
+		rmSync(p, { recursive: true });
+	};
+	const act = realAct({ report: { act: () => {}, acts: () => {} }, removeMany, remove, size: async () => 1 });
+	const item = (f, check) => ({ path: f, rule: "old", verdict: { remove: "old" }, item: { path: f, check }, judged: folderPrint(f) });
+	const results = await act.many([
+		item(repo, async () => (events.push("check repo"), {})),
+		item(plain, async () => (events.push(`check plain, checkout ${existsSync(repo) ? "still there" : "already gone"}`), {})),
+	]);
+	// Without the change the checkout waits for the batch and is still there when the second check runs.
+	assert.deepEqual(events, ["check repo", "remove repo", "check plain, checkout already gone"]);
+	assert.deepEqual(batches, [["plain"]]);
+	assert.deepEqual(results.map((r) => r.removed), [true, true]);
+
+	// A deep file already there when the checkout is checked keeps the folder.
+	const repo2 = join(root, "repo2");
+	mkdirSync(join(repo2, ".git"), { recursive: true });
+	mkdirSync(join(repo2, "a"));
+	writeFileSync(join(repo2, "a", "new.txt"), "work");
+	const kept = await act.many([item(repo2, async () => (existsSync(join(repo2, "a", "new.txt")) ? "work not saved" : {}))]);
+	assert.deepEqual(kept, [{}]);
+	assert.ok(existsSync(join(repo2, "a", "new.txt")));
+});
+
+test("act-many-shared: a folder of hard-linked files removed through many gives the measured rise, not the listed size", async () => {
+	const { mkdtempSync, linkSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const root = mkdtempSync(join(tmpdir(), "many-shared-"));
+	const dir = join(root, "linked");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(root, "orig"), "x");
+	linkSync(join(root, "orig"), join(dir, "copy"));
+	const acts = [];
+	const free = [100, 100 + 3];
+	const act = realAct({ report: { acts: (r) => acts.push(...r), act: (r) => acts.push(r) }, removeMany: async (paths) => (paths.forEach((p) => rmSync(p, { recursive: true })), []), remove: async (p) => rmSync(p, { recursive: true }), size: async () => 50, freeBytes: () => free.shift(), settleMs: 0 });
+	const out = await act.many([{ path: dir, rule: "r", verdict: { remove: "w" }, item: { path: dir, check: async () => ({}) }, judged: folderPrint(dir) }]);
+	assert.equal(acts[0].freedBytes, 3);
+	assert.equal(acts[0].listedBytes, 50);
+	assert.equal(out[0].bytes, 3);
+	rmSync(root, { recursive: true, force: true });
+});
+
+test("act: the act record of a removed folder names its git source, in the single and the batch path", async () => {
+	const root = scratch("source");
+	const make = (name) => {
+		const dir = join(root, name);
+		mkdirSync(join(dir, ".git"), { recursive: true });
+		writeFileSync(join(dir, ".git", "config"), '[remote "origin"]\n\turl = https://git.example.invalid/team/app.git\n');
+		return dir;
+	};
+	const [one, two] = [make("one"), make("two")];
+	const rm = async (p) => rmSync(p, { recursive: true });
+	const item = (p) => ({ path: p, check: async () => null });
+	const lines = [];
+	const rec = await logAct({ act: "remove", item: item(one), judged: folderPrint(one), rule: "old", why: "w" }, { report: { act: (r) => lines.push(r) }, remove: rm, size: async () => 1, settleMs: 0 });
+	assert.equal(existsSync(one), false);
+	assert.equal(rec.maker.source, "git.example.invalid/team/app");
+	const batch = [];
+	const act = realAct({ report: { act() {}, acts: (rs) => batch.push(...rs) }, removeMany: async (paths) => (paths.forEach((p) => rmSync(p, { recursive: true })), []), remove: rm, size: async () => 1 });
+	await act.many([{ path: two, rule: "old", verdict: { remove: "old" }, item: item(two), judged: folderPrint(two) }]);
+	assert.equal(existsSync(two), false);
+	assert.equal(batch[0].maker.source, "git.example.invalid/team/app");
+});

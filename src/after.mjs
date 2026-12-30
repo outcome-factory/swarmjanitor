@@ -19,8 +19,16 @@ const MB = 1048576;
 // Relief names a process as respawning when it is seen again this soon after its end (RELIEF.respawnMs).
 const BACK_MS = 10 * 60_000;
 
-/** The engine's log lines, oldest first. */
-export const readEngineLog = (dir) => readLog(join(dir, "engine.log"));
+/**
+ * The engine's log lines, oldest first: the Node log, and the act lines of the Rust log (`rust.log`), which is where the
+ * Rust engine writes the acts it does. Its other lines stay out: the Node engine writes its own spells, hours and readings.
+ */
+export const readEngineLog = (dir) => {
+	const node = readLog(join(dir, "engine.log"));
+	const acts = readLog(join(dir, "rust.log")).filter((l) => l.act);
+	if (!acts.length) return node;
+	return [...node, ...acts].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
+};
 
 const timeOf = (l) => Date.parse(l.at);
 
@@ -68,6 +76,22 @@ function cameBack(lines) {
 }
 
 /**
+ * The act lines of `inside` (lines of the log in a window) that won something: done, not a thing that came back within
+ * a day, and not an ended process that respawned within BACK_MS (it freed nothing). `lines` is the whole log.
+ */
+export function wonLines(lines, inside) {
+	const back = cameBack(lines);
+	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
+	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
+	const respawned = (l) => {
+		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
+		const t = timeOf(l);
+		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
+	};
+	return inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l)));
+}
+
+/**
  * The after numbers for the window [from, to) in ms. Every number is null when the log does not reach into the
  * window; the lowest free disk is null also when no disk line is in it (an engine from before disk lines).
  * `partial` is the log's first time when it starts after the window does.
@@ -77,7 +101,7 @@ export function afterNumbers(lines, { from, to }) {
 	const first = logSpan ? logSpan.first : Infinity;
 	const spans = spansOf(lines, { from, to });
 	const covered = covers(lines, { from, to }, timeOf, spans);
-	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, right: null, wrong: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covered) return none;
 	const partial = startsLate(first, from) ? first : null;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
@@ -93,22 +117,20 @@ export function afterNumbers(lines, { from, to }) {
 	});
 
 	const free = inside.map((l) => l.disk?.lowestBytes).filter(Number.isFinite);
-	const back = cameBack(lines);
 	const acts = inside.map((l) => l.act).filter((a) => a?.done);
-	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
-	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
-	const respawned = (l) => {
-		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
-		const t = timeOf(l);
-		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
-	};
-	const won = inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l))).map((l) => l.act);
+	const won = wonLines(lines, inside).map((l) => l.act);
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
-	// A process the log says it ended more than once (same target) is one process.
-	const once = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
-	const endedOnce = once(acts);
+	// A process the log says it ended more than once (same target) is one process, judged by its LAST end in the window
+	// (docs/api/scorecard.md): it stayed gone only when that end did not come back.
+	const lastEnds = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
+	const endedOnce = lastEnds(acts);
+	const wonSet = new Set(won);
+	const endedWon = endedOnce.filter((a) => wonSet.has(a));
+	// Right: a thing cleared (a folder removed, a process ended once) that stayed gone. Wrong: one that came back within a day.
+	const wonOnce = endedWon.length + won.filter((a) => a.act === "remove").length;
+	const clearedAll = endedOnce.length + removes.length;
 
 	const stays = inside.filter((l) => l.alert).length;
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
@@ -126,13 +148,15 @@ export function afterNumbers(lines, { from, to }) {
 		covered: true,
 		coveredDays,
 		coveredHours,
+		right: wonOnce,
+		wrong: clearedAll - wonOnce,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? least(free) : null,
 		freedBytes: won.filter((a) => a.act === "remove").reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
-		// The CPU the ended processes were using, in percent of one core, summed: null until some end line carries it.
-		freedCpuPct: lines.some((l) => l.act?.act === "end" && Number.isFinite(l.act.freedCpuPct)) ? Math.round(once(won).reduce((n, a) => n + (Number.isFinite(a.freedCpuPct) ? a.freedCpuPct : 0), 0) * 10) / 10 : null,
-		freedMb: once(won).reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
+		// The CPU the ended processes that stayed gone were using, in percent of one core, summed: 0 when none was recovered.
+		freedCpuPct: Math.round(endedWon.reduce((n, a) => n + (Number.isFinite(a.freedCpuPct) ? a.freedCpuPct : 0), 0) * 10) / 10,
+		freedMb: endedWon.reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
 		ended: endedOnce.length,
 		paused: acts.filter((a) => a.act === "pause").length,
 		removed: { total: removes.length, byKind },
@@ -175,7 +199,7 @@ export function formatAfter(n, { mac = null } = {}) {
 }
 
 /** The whole report: this Mac's after numbers, then the old tools' before numbers. */
-export const formatReport = ({ mac, after, before }) => `${formatAfter(after, { mac })}\n${formatBefore(before)}`;
+export const formatReport = ({ mac, after, before }) => (after.covered ? `${formatAfter(after, { mac })}\n${formatBefore(before)}` : formatAfter(after, { mac }));
 
 /**
  * The windows from `--since` (the swap, the proof window's start) and `--to` (default now), any date Date.parse

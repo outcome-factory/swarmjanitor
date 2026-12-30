@@ -107,6 +107,17 @@ test("rm-stops-at-mounts: both rm argument lists carry -x, so a volume mounted i
 	assert.deepEqual(seen.map((a) => a.slice(a.indexOf("--"))), [["--", "/x"], ["--", "/a", "/b"]]);
 });
 
+test("rm-unmapped-failure: an rm that ends with a number and words no system error matches is classed relief:Exited, not relief:Error", async () => {
+	const { errorClass } = await import("../src/metrics.mjs");
+	const failing = (e) => async () => {
+		throw Object.assign(new Error("failed"), e);
+	};
+	for (const e of [{ code: 1, stderr: "rm: /x: some words no system error has\n" }, { code: 1, stderr: "" }]) {
+		await assert.rejects(rmTree("/x", { execImpl: failing(e) }), (err) => errorClass("relief", err) === "relief:Exited");
+	}
+	await assert.rejects(rmTree("/x", { execImpl: failing({ code: 1, stderr: "rm: /x: Permission denied\n" }) }), (err) => errorClass("relief", err) === "relief:EACCES");
+});
+
 test("remove-trees: many folders go with one rm for each 200, and what rm could not delete is named", async () => {
 	const { base, root } = readOnlyTree();
 	const folders = Array.from({ length: 250 }, (_, i) => join(base, `f${i}`));
@@ -234,4 +245,14 @@ test("remove-notempty: a folder that fills while rm runs (ENOTEMPTY) is removed 
 		throw Object.assign(new Error("Directory not empty"), { code: "ENOTEMPTY" });
 	};
 	await assert.rejects(removeTree("/x", { remove: never }), (e) => e.code === "ENOTEMPTY");
+});
+
+test("kickstart: one launchctl call on the user's GUI job, with -k only to restart; a refusal carries launchctl's own text", async () => {
+	const { kickstart, defaultLaunchctl } = await import("../src/platform/darwin.mjs");
+	const calls = [];
+	kickstart("com.example.job", { uid: 501, launchctl: (a) => calls.push(a.join(" ")) });
+	kickstart("com.example.job", { uid: 501, launchctl: (a) => calls.push(a.join(" ")), restart: true });
+	assert.deepEqual(calls, ["kickstart gui/501/com.example.job", "kickstart -k gui/501/com.example.job"]);
+	const boom = Object.assign(new Error("exit 113"), { stderr: "Could not find service\n" });
+	assert.throws(() => defaultLaunchctl(["kickstart", "x"], () => { throw boom; }), /launchctl kickstart: Could not find service/);
 });

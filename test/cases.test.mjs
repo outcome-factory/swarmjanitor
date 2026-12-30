@@ -49,7 +49,7 @@ test("facts: src/facts.json holds each rule file's data and the protected list, 
 	assert.deepEqual(refused, []);
 	assert.deepEqual(Object.keys(FACTS.rules).sort(), rules.map((r) => r.name).sort());
 	for (const r of rules) {
-		const { name, find, idle, checks, ...data } = r;
+		const { name, find, idle, checks, kind, ...data } = r;
 		assert.deepEqual(JSON.parse(JSON.stringify(data)), FACTS.rules[name], name);
 	}
 	assert.ok(Array.isArray(FACTS.protected) && FACTS.protected.length > 0);

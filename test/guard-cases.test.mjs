@@ -93,12 +93,15 @@ function fakeMac(running, cpu = {}, disableFails = [], app = true) {
 	const run = async (argv) => {
 		calls.push(argv.join(" "));
 		if (argv[0] === "/bin/ps") return { code: 0, out: argv[4].split(",").map((p) => `  ${p}  ${cpu[labelOf(p)] ?? 50.0}`).join("\n") };
-		if (argv[1] === "list") return { code: 0, out: `PID\tStatus\tLabel\n${Object.entries(running).map(([l, p]) => `${p}\t0\t${l}`).join("\n")}\n` };
-		if (argv[1] === "disable" && disableFails.some((l) => argv[2].endsWith(`/${l}`))) return { code: 1, out: "" };
 		return { code: 0, out: "" };
 	};
+	const list = async () => `PID\tStatus\tLabel\n${Object.entries(running).map(([l, p]) => `${p}\t0\t${l}`).join("\n")}\n`;
+	const launchctl = (args) => {
+		calls.push(`/bin/launchctl ${args.join(" ")}`);
+		if (args[0] === "disable" && disableFails.some((l) => args[1].endsWith(`/${l}`))) throw new Error("launchctl disable: refused");
+	};
 	const kill = (pid, sig) => (calls.push(`kill ${sig} ${pid}`), true);
-	return { calls, deps: { uid: 501, run, kill, app: app ? APP : null } };
+	return { calls, deps: { uid: 501, run, list, launchctl, kill, app: app ? APP : null } };
 }
 
 /** The acts of the recorded calls, in the case's vocabulary. */
@@ -122,6 +125,7 @@ function actsOf(calls, running) {
 const settingsOf = (c) => {
 	const dir = scratch();
 	writeFileSync(join(dir, "services.json"), JSON.stringify(c.settings ?? {}));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	return { dir, settings: serviceSettings(dir, {}) };
 };
 const judgeDeny = (c) => async (item) => ((c.deny ?? []).includes(item.label) ? { keep: "a rule keeps it" } : { remove: true });

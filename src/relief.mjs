@@ -13,8 +13,9 @@
  * EPERM) is only named for a day after, kept in `denied.json`, so a restart does not try either again.
  */
 
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { readJson, writeJson } from "./state-file.mjs";
 import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 
@@ -85,20 +86,32 @@ const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : realMb(i
 const isWaste = (item) => (isFolder(item) ? item.verdict?.waste : item.waste) !== false;
 const actOf = (item) => (isFolder(item) ? (item.verdict?.act ?? "remove") : item.act);
 const bySize = (a, b) => sizeOf(b) - sizeOf(a);
+/** The generic folder kinds a fault line may name; any other folder is just "folder", so no name of the owner's leaks. */
+const FOLDER_KINDS = new Set(["node_modules", ".build", "cachedir", "swift"]);
+
+/**
+ * What the rule saw when it let an item go, as a few generic fields for a fault line: the kind (a tool server, a program,
+ * or a folder kind from a short list), and the reading it judged by: a program's age in seconds, a folder's idle flag.
+ * Never a path, a command or a name.
+ */
+function inputsOf(item, at) {
+	if (isFolder(item)) {
+		const name = item.deep?.kind ?? String(item.name ?? "");
+		return { kind: FOLDER_KINDS.has(name) ? name : "folder", idle: item.verdict?.idle === true || item.found?.idle === true };
+	}
+	const age = Number.isFinite(item.started) && item.started > 0 ? Math.max(0, Math.round((at - item.started) / 1000)) : null;
+	return { kind: Number.isFinite(item.copyPid) ? "tool-server" : "program", ...(age === null ? {} : { ageSec: age }) };
+}
+
+const readInputs = (v) => (v && typeof v === "object" && !Array.isArray(v) && typeof v.kind === "string" ? v : null);
 
 function readList(file) {
-	try {
-		const list = JSON.parse(readFileSync(file, "utf8"));
-		return Array.isArray(list) ? list : [];
-	} catch {
-		return [];
-	}
+	const list = readJson(file);
+	return Array.isArray(list) ? list : [];
 }
 
 function writeList(file, list) {
-	const tmp = `${file}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify(list));
-	renameSync(tmp, file);
+	writeJson(file, list);
 }
 
 /**
@@ -108,7 +121,7 @@ function writeList(file, list) {
  * order, or `{ error }` where its delete failed. `dir` keeps the paused list and the respawning names.
  */
 export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {}, onBack = () => {}, onChecked = () => {} }) {
-	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json") };
+	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json"), ended: join(dir, "ended.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
 	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
@@ -151,10 +164,18 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		return false;
 	};
 	/** key -> { at, folder, bytes } of what was ended or removed in the last `respawnMs`. */
-	const ended = new Map();
+	const ended = new Map((files ? readList(files.ended) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])).map((e) => [e[0], { at: e[1], folder: e[2] === 1, bytes: Number(e[3]) || 0, rule: typeof e[4] === "string" ? e[4] : null, inputs: readInputs(e[5]) }]));
+	/** Keeps the open checks across a restart, as `[key, at, folder (1 or 0), bytes, rule, inputs]`: a restart must not drop a removal whose ten minutes are still open. */
+	const saveEnded = () => {
+		if (files) writeList(files.ended, [...ended].map(([k, e]) => [k, e.at, e.folder ? 1 : 0, e.bytes, e.rule, e.inputs]));
+	};
 
 	const save = () => {
 		if (!files) return;
+		// An entry leaves once its window is over, not only when its own key is looked up again; a kept folder stays.
+		for (const [k, at] of respawning) if (!keptFolders.has(k) && now() - at >= marks.respawnHoldMs) respawning.delete(k);
+		for (const [k, at] of endedDay) if (now() - at >= marks.respawnHoldMs) endedDay.delete(k);
+		for (const [k, at] of denied) if (now() - at >= marks.deniedMs) denied.delete(k);
 		writeList(files.paused, paused);
 		writeList(files.respawning, [...respawning].map(([k, at]) => (keptFolders.has(k) ? [k, at, 1] : [k, at])));
 		writeList(files.denied, [...denied]);
@@ -165,6 +186,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		ended.delete(key);
 		respawning.set(key, now());
 		if (folder) keptFolders.add(key);
+		saveEnded();
 		log({ relief: "respawning", name: key });
 		onBack({ name: key, folder });
 		save();
@@ -188,11 +210,14 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		} catch (e) {
 			return items.map((item) => failed(item, "remove", e));
 		}
-		return items.map((item, i) => (results[i]?.error ? failed(item, "remove", results[i].error) : took(item, results[i] ?? {})));
+		const done = items.map((item, i) => (results[i]?.error ? failed(item, "remove", results[i].error) : took(item, results[i] ?? {})));
+		saveEnded();
+		return done;
 	};
 	const failed = (item, what, e) => {
 		const refused = DENIED.has(e?.code);
-		log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e), ...(refused ? { next: new Date(now() + marks.deniedMs).toISOString() } : {}) });
+		// A refused act (EACCES, EPERM) is handled: named for a day and not tried again. It is no error class, so it is not sent as one.
+		log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), ...(refused ? { next: new Date(now() + marks.deniedMs).toISOString() } : { class: errorClass("relief", e) }) });
 		if (refused) {
 			denied.set(keyOf(item), now());
 			save();
@@ -218,8 +243,13 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			endedDay.set(keyOf(item), now());
 			save();
 		}
-		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item), rule: item.rule ?? null });
+		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item), rule: item.rule ?? null, inputs: inputsOf(item, now()) });
 		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered || r.resumed);
+	};
+	const oneKept = async (item) => {
+		const done = await one(item);
+		saveEnded();
+		return done;
 	};
 
 	/** Drops a hold's record only once the resume signal went out: with no process list it stays, and a later resume sends it. */
@@ -232,6 +262,8 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		save();
 	};
 
+	let resuming = null;
+
 	return {
 		/**
 		 * Marks as respawning what came back within `respawnMs` of its end: `processes` the fresh process list. Each removal
@@ -243,6 +275,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		observe({ processes = [] } = {}) {
 			const t = now();
 			const list = processes ?? [];
+			const before = ended.size;
 			for (const [key, e] of ended) {
 				const stop = !e.folder;
 				const again = stop ? list.find((p) => p.command === key && (p.started ?? 0) >= e.at) : null;
@@ -250,12 +283,13 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 				if (back) {
 					const fault = e.folder || startedByOwner(again, list);
 					cameBack(key);
-					onChecked({ rule: e.rule, stop, back: true, fault });
+					onChecked({ rule: e.rule, stop, back: true, fault, inputs: e.inputs, backSec: Math.max(0, Math.round((t - e.at) / 1000)) });
 				} else if (t - e.at > marks.respawnMs) {
 					ended.delete(key);
 					onChecked({ rule: e.rule, stop, back: false, fault: false });
 				}
 			}
+			if (ended.size !== before) saveEnded();
 		},
 
 		/**
@@ -295,22 +329,28 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 				}
 				await flush();
 				if (spent()) waiting++;
-				else if (await one(item)) acted++;
+				else if (await oneKept(item)) acted++;
 			}
 			await flush();
 			const left = [];
 			for (const item of rebuildable.sort(bySize)) {
 				if (left.length || spent() || !pressed()) left.push(keyOf(item));
-				else if (await one(item)) acted++;
+				else if (await oneKept(item)) acted++;
 			}
 			return { acted, named, left, ...(waiting ? { waiting } : {}) };
 		},
 
-		/** Resumes every paused or slowed process once `pressed()` is false. */
-		async resume(pressed = () => false, { cpuHot = false } = {}) {
-			// A hold made for CPU heat ends with the CPU spell, whatever memory does.
-			const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
-			for (const p of [...list]) await unhold(p);
+		/** Resumes every paused or slowed process once `pressed()` is false. One runs at a time: a call while one runs gets that one. */
+		resume(pressed = () => false, { cpuHot = false } = {}) {
+			if (resuming) return resuming;
+			resuming = (async () => {
+				// A hold made for CPU heat ends with the CPU spell, whatever memory does.
+				const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
+				for (const p of [...list]) await unhold(p);
+			})().finally(() => {
+				resuming = null;
+			});
+			return resuming;
 		},
 
 		/** Undoes each hold `protects(held)` covers: a hold an earlier run left on a process this run now protects. */

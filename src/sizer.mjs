@@ -6,21 +6,27 @@
  * on a busy Mac a walk is cut by a restart or held by hot memory for hours, and the sizing would wait as long.
  */
 
-import { closeSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { platform } from "./platform/index.mjs";
+import { writeAtomic } from "./state-file.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 
 /**
  * The wall time one sizing pass spends, the quiet time after one before the next begins, and the wait after the engine starts.
- * A niced du uses about half a second of CPU for each second it runs: a 20 s pass cost 10 s of CPU, 17 to 21 percent of one
- * core in its minute. 8 s is about 4 s of CPU, 7 percent of a core in the minute, and the 2 minute gap keeps the same sizing time an hour.
+ * A niced du on a Mac with idle cores uses a whole second of CPU for each second it runs: a live 8 s pass cost 6.4 to 9 s of CPU
+ * and the sizing alone took 6.1 percent of one core over a day. 2 s is about 2 s of CPU in two minutes, 1.6 percent of a core;
+ * a pass keeps its finished batches, so the sizing still reaches every folder, only over more passes.
  */
-const SIZER_MARKS = { budgetMs: 8_000, gapMs: 120_000, startMs: 60_000 };
+const SIZER_MARKS = { budgetMs: 2_000, gapMs: 120_000, startMs: 60_000 };
 
 /** A parent with at least this many unsized children has them measured in batches of one du each, not one du for each child. */
 const BULK_MIN = 8;
 const BULK_BATCH = 25;
+
+/** A kept size older than this is measured again (a folder that changes would otherwise keep its first size for ever), at most REFRESH_MAX folders each pass. */
+const REFRESH_AGE_MS = 6 * 3_600_000;
+const REFRESH_MAX = 25;
 
 export const sizesFile = (dir) => join(dir, "sizes.json");
 
@@ -36,9 +42,7 @@ export function loadSizes(dir) {
 
 function saveSizes(dir, sizes) {
 	const file = sizesFile(dir);
-	const tmp = `${file}.${process.pid}.tmp`;
-	const fd = openSync(tmp, "w");
-	try {
+	writeAtomic(file, (fd) => {
 		// Written a part at a time: one object and one string of every size cost several MB for 40,000 folders.
 		let batch = "{";
 		let first = true;
@@ -51,10 +55,7 @@ function saveSizes(dir, sizes) {
 			}
 		}
 		writeSync(fd, `${batch}}\n`);
-	} finally {
-		closeSync(fd);
-	}
-	renameSync(tmp, file);
+	});
 }
 
 /**
@@ -123,6 +124,10 @@ export async function sizePass({ dir, sizes, unsized, keep, hot = () => false, n
 export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => false, now = Date.now, marks = SIZER_MARKS, pass = sizePass, write = writeStatus, onEnd = () => {} }) {
 	let running = null;
 	let nextAt = now() + marks.startMs;
+	// When each kept size was measured, in memory: a size loaded at start counts from the start, so a restart causes no burst.
+	const born = now();
+	const sizedAt = new Map();
+	const ageOf = (p) => sizedAt.get(p) ?? born;
 	return {
 		sizes,
 		tick() {
@@ -130,9 +135,13 @@ export function createSizer({ dir, store, sizes = loadSizes(dir), hot = () => fa
 			nextAt = now() + marks.gapMs;
 			const status = statusRows({ store, sizes });
 			const unsized = status.unsized();
-			if (unsized.length === 0) return null;
-			running = pass({ dir, sizes, unsized, keep: status.isLeft, hot, now, marks })
+			// The oldest kept sizes past their age join the folders with no size, so a size never stays as an old walk left it.
+			const stale = [...sizes.keys()].filter((p) => status.isLeft(p) && now() - ageOf(p) >= REFRESH_AGE_MS).sort((a, b) => ageOf(a) - ageOf(b)).slice(0, REFRESH_MAX);
+			if (unsized.length === 0 && stale.length === 0) return null;
+			const list = [...unsized, ...stale];
+			running = pass({ dir, sizes, unsized: list, keep: status.isLeft, hot, now, marks })
 				.then((measured) => {
+					if (measured) for (const p of list) if (sizes.has(p)) sizedAt.set(p, now());
 					if (measured) write(dir, status.rows());
 					return measured;
 				})

@@ -9,16 +9,15 @@
  *   - a job that was loaded once and is not loaded now is loaded again, and logged as `error-tickets:NotLoaded`;
  *   - a pass that failed (its JSON line in error-tickets.log has `error` or `failed`) is logged as
  *     `error-tickets:PassFailed`, once for each failed pass;
- *   - no pass for 2 hours is started at once; still none an hour later is logged as `error-tickets:Stale`.
+ *   - no pass for 2 hours is started at once (a pass that hangs is ended first, `kickstart -k`); still none an hour later is logged as `error-tickets:Stale`.
  * Each of those is an error class: with metrics on it goes to PostHog, where the loop files its fix ticket on its next
  * pass, and a class with no ticket after an hour turns the outcome's proof check red. Neither a key nor a path is logged.
  */
 
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { jobLoaded, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
+import { jobLoaded, kickstart, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
 import { readSetting } from "./settings.mjs";
 
 export const ERROR_TICKETS_LABEL = "dev.swarmjanitor.error-tickets";
@@ -90,7 +89,6 @@ export function createErrorTicketsWatch({ dir, root, log, launchctl, uid, now = 
 	let reported = 0;
 	let since = now();
 	let kicked = false;
-	const run = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 	return {
 		async check() {
 			const config = errorTicketsConfig(dir);
@@ -114,7 +112,7 @@ export function createErrorTicketsWatch({ dir, root, log, launchctl, uid, now = 
 			if (kicked) return log({ errorTickets: "stale", error: "no error-ticket pass for over 2 hours", class: "error-tickets:Stale" });
 			kicked = true;
 			try {
-				run(["kickstart", `gui/${uid ?? process.getuid()}/${ERROR_TICKETS_LABEL}`]);
+				kickstart(ERROR_TICKETS_LABEL, { launchctl, uid, restart: true });
 			} catch {
 				// the next check names it
 			}
