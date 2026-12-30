@@ -38,8 +38,13 @@ export const LABEL = "dev.swarmjanitor.error-tickets";
 const HOUR_MS = 60 * 60_000;
 /** The most tickets one pass files: the write key is public, so anyone can post made-up classes. The rest wait for the next pass. */
 export const MAX_FILED_PER_PASS = 5;
-/** A class is real only when an E-code kind is an errno name of this platform (ENOENT yes, EFORGED no). */
-const realClass = (c) => isClass(c) && (!/^E[A-Z0-9]+$/.test(c.split(":")[1]) || Object.hasOwn(constants.errno, c.split(":")[1]));
+/** The Node ERR_ codes the engine can emit; any other ERR_ name is made up. */
+const NODE_CODES = ["ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE", "ERR_OUT_OF_RANGE", "ERR_UNHANDLED_ERROR", "ERR_STREAM_PREMATURE_CLOSE", "ERR_FS_EISDIR", "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", "ERR_SOCKET_CLOSED"];
+/** A class is real only when an E-code kind is an errno name of this platform (ENOENT yes, EFORGED no) and an ERR_ kind is a listed Node code. */
+const realClass = (c) => {
+	const kind = isClass(c) && c.split(":")[1];
+	return !!kind && (kind.startsWith("ERR_") ? NODE_CODES.includes(kind) : !/^E[A-Z0-9]+$/.test(kind) || Object.hasOwn(constants.errno, kind));
+};
 
 export const marker = (cls) => `[sj-error ${cls}]`;
 const MARKER = /\[sj-error ([^\]\s]+)\]/;
@@ -138,6 +143,7 @@ async function ticketedClasses(linear) {
 			found.set(m[1], Math.max(found.get(m[1]) ?? -Infinity, until));
 		}
 		if (!data.issues.pageInfo.hasNextPage) break;
+		if (page === 19) throw new Error("The ticket read is cut: page 20 has a next page");
 		after = data.issues.pageInfo.endCursor;
 	}
 	return found;

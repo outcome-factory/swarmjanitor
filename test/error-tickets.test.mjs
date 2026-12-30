@@ -187,3 +187,20 @@ test("a call that keeps failing still fails the pass after 3 tries", async () =>
 	await assert.rejects(pass({ posthogKey: "k", linearKey: "l", parent: "P-1", fetchImpl, sleep: async () => {} }), /fetch failed/);
 	assert.equal(n, 3);
 });
+
+test("a made-up ERR_ class files no ticket, a listed one does", async () => {
+	const f = fakes({ rows: [["probe:ERR_JUNK_1", ago(200)], ["probe:ERR_INVALID_ARG_TYPE", ago(200)]] });
+	const r = await run(f);
+	assert.deepEqual(r.filed, ["T-1"]);
+	assert.equal(f.created[0].title, `Fix the Swarm Janitor error ${marker("probe:ERR_INVALID_ARG_TYPE")}`);
+});
+
+test("a ticket read that ends on page 20 with a next page throws", async () => {
+	const inner = fakes({ rows: [["probe:ENOENT", ago(200)]] });
+	const fetchImpl = async (url, init) => {
+		const q = JSON.parse(init.body).query;
+		if (url === LINEAR_URL && q.includes("includeArchived")) return { ok: true, status: 200, json: async () => ({ data: { issues: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "c" } } } }) };
+		return inner.fetchImpl(url, init);
+	};
+	await assert.rejects(run({ fetchImpl }), /cut/);
+});
