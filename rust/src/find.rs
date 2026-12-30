@@ -3,9 +3,33 @@
 //! judge decides. An unreadable folder has no entries and is skipped, as in Node.
 
 use crate::packed::Packed;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+
+/// The folders known as a git checkout or as inside one, kept as 64-bit hashes of their paths: a home with thousands
+/// of worktrees held a path for each, and that list was the largest part of the finder's memory. Two paths with one
+/// hash (about 1 in 10^10 for this many) make a folder look like part of a checkout, which keeps it: the safe side.
+#[derive(Default)]
+pub struct Checkouts(HashSet<u64>);
+
+fn path_hash(p: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    p.hash(&mut h);
+    h.finish()
+}
+
+impl Checkouts {
+    fn insert(&mut self, p: &Path) {
+        self.0.insert(path_hash(p));
+    }
+
+    fn contains(&self, p: &Path) -> bool {
+        self.0.contains(&path_hash(p))
+    }
+}
 
 /// Where `find_code_repos` looked and what it found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -137,9 +161,9 @@ pub fn find_found(roots: &[String]) -> Found {
 fn for_each_root(
     roots: &[String],
     refused: &mut Vec<String>,
-    each: &mut dyn FnMut(&str, &mut HashSet<PathBuf>),
+    each: &mut dyn FnMut(&str, &mut Checkouts),
 ) {
-    let mut checkouts: HashSet<PathBuf> = HashSet::new();
+    let mut checkouts = Checkouts::default();
     for root in roots {
         match fs::symlink_metadata(root) {
             Err(_) => refused.push(format!("{root} (missing)")),
@@ -155,7 +179,7 @@ fn for_each_root(
 fn walk(
     dir: &Path,
     depth: u32,
-    checkouts: &mut HashSet<PathBuf>,
+    checkouts: &mut Checkouts,
     on_found: &mut dyn FnMut(&Path),
     plain: &mut Option<&mut dyn FnMut(&Path)>,
 ) {
@@ -180,10 +204,10 @@ fn walk(
             continue;
         }
         if dot_git.is_some() {
-            checkouts.insert(path.clone());
+            checkouts.insert(&path);
         }
         if path.parent().is_some_and(|p| checkouts.contains(p)) {
-            checkouts.insert(path.clone());
+            checkouts.insert(&path);
         } else if dot_git.is_none() {
             if let Some(p) = plain.as_mut() {
                 p(&path);
@@ -487,7 +511,18 @@ fn copy_group(
             }
         }
     }
-    if std::env::var_os("SJ_TRACE").is_some() { let n: usize = tops.values().map(|v| v.as_ref().map_or(0, |x| x.len())).sum(); eprintln!("TOPS repos={} entries={} names={}", known.len(), tops.len(), n); }
+    if std::env::var_os("SJ_TRACE").is_some() {
+        let n: usize = tops
+            .values()
+            .map(|v| v.as_ref().map_or(0, |x| x.len()))
+            .sum();
+        eprintln!(
+            "TOPS repos={} entries={} names={}",
+            known.len(),
+            tops.len(),
+            n
+        );
+    }
     out.extend(
         copies
             .into_iter()

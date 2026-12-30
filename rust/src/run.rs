@@ -440,8 +440,22 @@ const KEEP_REUSE_MS: i64 = 60 * 60 * 1000;
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
 static TP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub fn trace_peak(l:&str){ if std::env::var_os("SJ_TRACE").is_some(){ let r=crate::report::Reading::take(); let o=TP.swap(r.peak, std::sync::atomic::Ordering::Relaxed); if r.peak>o { eprintln!("PEAKUP {l} {} -> {} now={}", o, r.peak, r.footprint);} } }
-pub fn trace(l:&str){ trace_peak(l);  if std::env::var_os("SJ_TRACE").is_some(){ let r=crate::report::Reading::take(); eprintln!("TRACE {l} now={} peak={}", r.footprint, r.peak);} }
+pub fn trace_peak(l: &str) {
+    if std::env::var_os("SJ_TRACE").is_some() {
+        let r = crate::report::Reading::take();
+        let o = TP.swap(r.peak, std::sync::atomic::Ordering::Relaxed);
+        if r.peak > o {
+            eprintln!("PEAKUP {l} {} -> {} now={}", o, r.peak, r.footprint);
+        }
+    }
+}
+pub fn trace(l: &str) {
+    trace_peak(l);
+    if std::env::var_os("SJ_TRACE").is_some() {
+        let r = crate::report::Reading::take();
+        eprintln!("TRACE {l} now={} peak={}", r.footprint, r.peak);
+    }
+}
 
 fn walk_once<W: Write>(
     log: &mut Log<W>,
