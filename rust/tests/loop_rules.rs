@@ -330,3 +330,118 @@ fn a_rules_file_that_cannot_be_read_or_switches_a_rule_off_stops_the_rule() {
     assert!(run_once(&off, &[leftover]).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── The rules that read open files and memory: idle-tool-servers and runaway-agent-command ─────────────────────────
+
+fn sized(pid: i32, ppid: i32, mb: u64, command: &str) -> Process {
+    Process {
+        ppid,
+        started_ms: 1_000 + pid as i64,
+        footprint_kb: mb * 1024,
+        ..orphan(pid, command)
+    }
+}
+
+fn tool_files(
+    _: &[Process],
+) -> std::collections::HashMap<i32, Vec<swarmjanitor::shapes::OpenFile>> {
+    let used = swarmjanitor::shapes::OpenFile {
+        kind: "IPv4".into(),
+        dev: "0x1".into(),
+        name: "127.0.0.1:1->127.0.0.1:2".into(),
+    };
+    [(11, vec![used]), (12, Vec::new())].into()
+}
+
+#[test]
+fn an_idle_tool_server_copy_is_ended_while_the_mac_is_hot_and_the_one_that_connected_stays() {
+    let dir = dir_for("toolserver");
+    let cmd = "node /opt/tools/files-server";
+    let list = [
+        sized(5, 1, 10, "/opt/tools/codex"),
+        sized(11, 5, 10, cmd),
+        sized(12, 5, 10, cmd),
+    ];
+    let readers = Readers {
+        open_files: tool_files,
+        ..Readers::default()
+    };
+    let mut src = source_in(&dir, "/Users/test")
+        .with_never_touch_set(false)
+        .with_readers(readers);
+    assert!(run_once(&src, &list).is_empty(), "heat unread");
+    src.set_heat(false, false);
+    assert!(run_once(&src, &list).is_empty(), "the Mac is cool");
+    src.set_heat(true, false);
+    assert_eq!(
+        run_once(&src, &list),
+        vec![(12, "idle-tool-servers".to_string())]
+    );
+    // A copy no one else shares a command line with is never judged idle, and a user never-touch list keeps all.
+    let lone = [list[0].clone(), list[1].clone()];
+    assert!(run_once(&src, &lone).is_empty());
+    let listed = source_in(&dir, "/Users/test")
+        .with_readers(readers)
+        .with_never_touch_set(true);
+    let mut listed = listed;
+    listed.set_heat(true, false);
+    assert!(run_once(&listed, &list).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn unsaved_checkout() -> std::path::PathBuf {
+    std::env::temp_dir().join("sj-loop-runaway-unsaved")
+}
+
+#[test]
+fn a_runaway_agent_command_is_ended_only_after_memory_stayed_critical_and_only_with_no_unsaved_work(
+) {
+    let dir = dir_for("runaway");
+    let unsaved = unsaved_checkout();
+    std::fs::create_dir_all(unsaved.join(".git")).unwrap();
+    let list = [
+        sized(100, 1, 50, "/opt/tools/codex"),
+        sized(110, 100, 1, "/bin/zsh -c run"),
+        sized(111, 110, 550, "node /srv/leak.mjs"),
+        sized(120, 100, 1, "/bin/zsh -c other"),
+        sized(121, 120, 500, "node /srv/work.mjs"),
+        sized(130, 100, 1, "/bin/zsh -c small"),
+        sized(131, 130, 100, "node /srv/small.mjs"),
+    ];
+    fn here(pid: i32) -> Option<String> {
+        match pid {
+            121 => Some(unsaved_checkout().to_string_lossy().into_owned()),
+            _ => Some("/sj-no-checkout".into()),
+        }
+    }
+    let readers = Readers {
+        total_mb: || Some(1000.0),
+        cwd: here,
+        git: |p| {
+            if p.ends_with("sj-loop-runaway-unsaved") {
+                swarmjanitor::types::GitAnswer::Dirty
+            } else {
+                swarmjanitor::types::GitAnswer::Clean
+            }
+        },
+        launchd: no_jobs,
+        ..Readers::default()
+    };
+    let mut src = source_in(&dir, "/Users/test")
+        .with_never_touch_set(false)
+        .with_readers(readers);
+    assert!(run_once(&src, &list).is_empty(), "memory is not critical");
+    src.set_critical_since(Some(NOW - 5_000));
+    assert!(
+        run_once(&src, &list).is_empty(),
+        "critical for 5 seconds only"
+    );
+    src.set_critical_since(Some(NOW - 30_000));
+    assert_eq!(
+        run_once(&src, &list),
+        vec![(111, "runaway-agent-command".to_string())],
+        "the command with unsaved work and the small one stay"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&unsaved);
+}

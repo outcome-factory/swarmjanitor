@@ -41,6 +41,18 @@ pub struct Readers {
     pub marks: fn(&[Process]) -> HashMap<i32, crate::owners::SessionMarks>,
     /// The pids of the processes launchd runs as jobs, among those given.
     pub launchd: fn(&[Process]) -> std::collections::HashSet<i32>,
+    /// The open sockets and pipes of each process given; a process the kernel refuses is not in the answer.
+    pub open_files: fn(&[Process]) -> HashMap<i32, Vec<crate::shapes::OpenFile>>,
+    /// The Mac's memory in MB; `None` when it cannot be read.
+    pub total_mb: fn() -> Option<f64>,
+    /// The working folder of a process; `None` when it cannot be read.
+    pub cwd: fn(i32) -> Option<String>,
+    /// What git says of the checkout at a path (unsaved work).
+    pub git: fn(&str) -> crate::types::GitAnswer,
+}
+
+fn checkout_git(path: &str) -> crate::types::GitAnswer {
+    crate::gitcli::GitCli::new(path).checkout_answer()
 }
 
 impl Default for Readers {
@@ -49,6 +61,10 @@ impl Default for Readers {
             tcp: crate::listeners::tcp_states,
             marks: crate::owners::session_marks,
             launchd: |p| crate::owners::launchd_jobs(p).into_keys().collect(),
+            open_files: crate::openfiles::open_files,
+            total_mb: || crate::sys::total_memory_bytes().map(|b| b as f64 / 1_048_576.0),
+            cwd: |pid| read_proc_files(pid).cwd,
+            git: checkout_git,
         }
     }
 }
@@ -74,6 +90,8 @@ pub struct LookSource {
     boards: Vec<crate::settings::BoardSetting>,
     /// (memory hot, CPU hot), given by the loop each turn; `None` until it is.
     heat: Option<(bool, bool)>,
+    /// When memory pressure became critical, in ms, while it is; given by the loop each turn.
+    critical_since: Option<i64>,
     quiet: std::cell::RefCell<crate::ruleread::Quiet>,
     seen: HashMap<(i32, i64), (i64, ProcFiles)>,
     /// Processes whose files were read, in all.
@@ -132,6 +150,7 @@ impl LookSource {
             rules_unreadable: false,
             boards: Vec::new(),
             heat: None,
+            critical_since: None,
             quiet: Default::default(),
             seen: HashMap::new(),
             files_read: 0,
@@ -183,6 +202,11 @@ impl LookSource {
     /// The heat the watch found this turn: (memory hot, CPU hot).
     pub fn set_heat(&mut self, mem_hot: bool, cpu_hot: bool) {
         self.heat = Some((mem_hot, cpu_hot));
+    }
+
+    /// When memory pressure became critical (`None` when it is not): `runaway-agent-command` waits on it.
+    pub fn set_critical_since(&mut self, since: Option<i64>) {
+        self.critical_since = since;
     }
 
     /// Says whether the user's never-touch list holds a pattern this part cannot match.
@@ -255,7 +279,7 @@ impl LookSource {
             let (ctx, mut rule_look) = self.rule_inputs(&all, protected.clone());
             let hits = self.rule_hits(&all, &ctx);
             // What the hits need beyond the list: each one's ports (a dev server), quiet time and headless jobs.
-            self.fill_for_hits(&mut rule_look, &hits);
+            self.fill_for_hits(&mut rule_look, &hits, &all);
             for (rule, p) in &hits {
                 if judged_pids.contains(&p.pid) {
                     continue;
@@ -374,7 +398,20 @@ impl LookSource {
             .paths()
             .and_then(|p| crate::owners::headless::jobs(&p.headless_dir));
         let boards = self.read_boards(all);
+        let hot = mem_hot || cpu_hot;
+        let open_files = if hot && !self.conf.off.contains("idle-tool-servers") {
+            self.tool_server_files(all)
+        } else {
+            None
+        };
+        let total_mb = self
+            .critical_since
+            .and_then(|_| (self.readers.total_mb)())
+            .filter(|t| *t > 0.0);
         let ctx = crate::shapes::FindCtx {
+            open_files,
+            critical_since_ms: self.critical_since,
+            total_mb,
             now_ms: now,
             temp_roots: self.temp_roots.clone(),
             never_touch_set: self.never_touch_set,
@@ -401,13 +438,96 @@ impl LookSource {
             marks,
             launchd_pids,
             heat: self.heat,
+            critical_since_ms: self.critical_since,
+            total_mb,
             ..crate::rulejudge::Look::default()
         };
         (ctx, look)
     }
 
+    /// What `runaway-agent-command` reads of each command found: the launchd jobs, its working folder and what git says of
+    /// the checkout that folder is in. A part that cannot be read stays unread, and the rule then keeps the command.
+    fn fill_for_runaway(
+        &self,
+        look: &mut crate::rulejudge::Look,
+        hits: &[(&'static str, Process)],
+        all: &[Process],
+    ) {
+        let found: Vec<&Process> = hits
+            .iter()
+            .filter(|(r, _)| *r == "runaway-agent-command")
+            .map(|(_, p)| p)
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        if look.launchd_pids.is_none() {
+            let mine: Vec<Process> = all.iter().filter(|p| p.uid == self.uid).cloned().collect();
+            look.launchd_pids = Some((self.readers.launchd)(&mine));
+        }
+        for p in found {
+            let Some(cwd) = (self.readers.cwd)(p.pid) else {
+                continue;
+            };
+            let mut at = std::path::PathBuf::from(&cwd);
+            let checkout = loop {
+                if at.join(".git").exists() {
+                    break Some(at.to_string_lossy().to_string());
+                }
+                if !at.pop() {
+                    break None;
+                }
+            };
+            if let Some(c) = checkout {
+                if !look.checkout_git.contains_key(&c) {
+                    look.checkout_git.insert(c.clone(), (self.readers.git)(&c));
+                }
+            }
+            look.cwds.insert(p.pid, cwd);
+        }
+    }
+
+    /// The sockets and pipes of the tool servers' processes, read only while the Mac is hot and two tool servers share
+    /// a command line (the one case `idle-tool-servers` can end a copy). `None` when not asked, which finds nothing.
+    fn tool_server_files(
+        &self,
+        all: &[Process],
+    ) -> Option<HashMap<i32, Vec<crate::shapes::OpenFile>>> {
+        let servers = crate::shapes::tool_servers(all);
+        let twins = servers.iter().any(|(p, _)| {
+            servers
+                .iter()
+                .filter(|(q, _)| q.command == p.command)
+                .count()
+                > 1
+        });
+        if !twins {
+            return None;
+        }
+        let mut pids = std::collections::HashSet::new();
+        for (p, chain) in &servers {
+            for q in crate::shapes::subtree(p, all).iter().chain(chain.iter()) {
+                if q.uid == self.uid {
+                    pids.insert(q.pid);
+                }
+            }
+        }
+        let list: Vec<Process> = all
+            .iter()
+            .filter(|q| pids.contains(&q.pid))
+            .cloned()
+            .collect();
+        Some((self.readers.open_files)(&list))
+    }
+
     /// The ports of each dev server found, and the headless jobs with how long each has been quiet.
-    fn fill_for_hits(&self, look: &mut crate::rulejudge::Look, hits: &[(&'static str, Process)]) {
+    fn fill_for_hits(
+        &self,
+        look: &mut crate::rulejudge::Look,
+        hits: &[(&'static str, Process)],
+        all: &[Process],
+    ) {
+        self.fill_for_runaway(look, hits, all);
         let servers: Vec<Process> = hits
             .iter()
             .filter(|(r, p)| *r == "idle-dev-server" && p.uid == self.uid)

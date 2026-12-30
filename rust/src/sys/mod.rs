@@ -396,8 +396,8 @@ pub fn set_priority(pid: i32, how: Priority) -> Sent {
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level,
-    proc_table,
+    boot_ms, cpu_ticks, for_each_fd, for_each_socket, pid_args, pid_cpu_footprint, pid_path,
+    pressure_level, proc_table, total_memory_bytes, FdKind,
 };
 
 /// When the machine started, in ms since the epoch, or `None`.
@@ -439,6 +439,26 @@ pub fn pid_path(_pid: i32) -> Option<String> {
 /// Calls `each` with the raw socket record of every socket one process holds open; none off the Mac.
 #[cfg(not(target_os = "macos"))]
 pub fn for_each_socket(_pid: i32, _each: &mut dyn FnMut(&[u8])) {}
+
+/// What one open descriptor is: a socket or a pipe.
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FdKind {
+    Socket,
+    Pipe,
+}
+
+/// Calls `each` with the raw record of every socket and pipe of one process; false off the Mac (unreadable).
+#[cfg(not(target_os = "macos"))]
+pub fn for_each_fd(_pid: i32, _each: &mut dyn FnMut(FdKind, &[u8])) -> bool {
+    false
+}
+
+/// The Mac's memory in bytes; `None` off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn total_memory_bytes() -> Option<u64> {
+    None
+}
 
 /// The raw arguments and environment of one process; none off the Mac.
 #[cfg(not(target_os = "macos"))]

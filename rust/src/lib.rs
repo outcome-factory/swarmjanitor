@@ -56,6 +56,7 @@ pub mod lookread;
 pub mod makers;
 pub mod minire;
 pub mod names;
+pub mod openfiles;
 pub mod owners;
 pub mod ownlook;
 pub mod packed;
