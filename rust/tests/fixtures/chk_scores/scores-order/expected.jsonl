@@ -1,0 +1,11 @@
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"right","ok":false,"reason":"differ app=0 script=1"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"wrong","ok":false,"reason":"differ app=1 script=0"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"missed","ok":false,"reason":"both empty"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"left-alone","ok":false,"reason":"both empty"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"disk-freed","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"memory-used","ok":false,"reason":"both empty"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"processor-used","ok":false,"reason":"app empty"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"memory-cleared","ok":false,"reason":"differ app=0 script=200"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"programs-stopped","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"processor-recovered","ok":false,"reason":"differ app=0 script=4"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"hot-times","ok":true,"reason":"same"}

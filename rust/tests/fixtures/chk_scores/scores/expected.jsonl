@@ -1,0 +1,11 @@
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"right","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"wrong","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"missed","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"left-alone","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"disk-freed","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"memory-used","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"processor-used","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"memory-cleared","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"programs-stopped","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"processor-recovered","ok":true,"reason":"same"}
+{"at":"2026-12-24T12:00:30.500Z","check":"score","case":"hot-times","ok":true,"reason":"same"}

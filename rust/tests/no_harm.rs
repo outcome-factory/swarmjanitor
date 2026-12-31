@@ -105,6 +105,8 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     files.retain(|f| !f.ends_with("owners/command.rs"));
     // The plain-copy judge's git reader starts git; its own check below limits it to reads.
     files.retain(|f| !f.ends_with("gitcli.rs"));
+    // The hourly checks (`chk_*.rs`) run in the `checks` program, a process of its own that is not the engine: they only measure, and the outside check removes nothing but its own lock file.
+    files.retain(|f| !is_check(f));
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
     // The acts and the engine switch have their own, narrower checks below; the system calls live in `sys`.
@@ -126,12 +128,19 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
 
 /// The Rust engine reads processes through the kernel and starts no `ps`, so the peak footprint of `ps` (which
 /// needs a run as root on a Mac) is not a cost of this engine and nobody runs a command as root to measure it.
+/// A source file of the hourly checks program (`checks`), which is not the engine.
+fn is_check(f: &Path) -> bool {
+    f.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("chk_"))
+}
+
 #[test]
 fn the_engine_starts_no_ps() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
-    for f in files {
+    for f in files.into_iter().filter(|f| !is_check(f)) {
         let text = fs::read_to_string(&f).unwrap();
         let shipped = text.split("#[cfg(test)]").next().unwrap();
         for w in [
@@ -155,6 +164,7 @@ fn only_the_owner_command_reader_starts_a_program() {
     let mut files = Vec::new();
     sources(&src, &mut files);
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
+    files.retain(|f| !is_check(f));
     let starters: Vec<_> = files
         .iter()
         .filter(|f| {

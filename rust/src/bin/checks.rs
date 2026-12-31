@@ -121,7 +121,10 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("run") => {
             let Some(which) = args.get(1).filter(|a| !a.starts_with("--")) else {
-                eprintln!("usage: checks run <{}|all> [--dir <folder>]", NAMES.join("|"));
+                eprintln!(
+                    "usage: checks run <{}|all> [--dir <folder>]",
+                    NAMES.join("|")
+                );
                 return ExitCode::from(2);
             };
             let rest: Vec<String> = args[2..].to_vec();

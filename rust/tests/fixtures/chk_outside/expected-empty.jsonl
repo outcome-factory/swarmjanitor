@@ -1,0 +1,11 @@
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"right","ok":false,"reason":"rust empty","node":null,"rust":null,"outside":0}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"wrong","ok":false,"reason":"rust empty","node":null,"rust":null,"outside":0}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"missed","ok":false,"reason":"both empty","node":null,"rust":null,"outside":null}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"left-alone","ok":false,"reason":"both empty","node":null,"rust":null,"outside":null}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"disk-freed","ok":false,"reason":"rust empty","node":null,"rust":null,"outside":0}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"memory-used","ok":false,"reason":"both empty","node":null,"rust":null,"outside":null}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"processor-used","ok":false,"reason":"both empty","node":null,"rust":null,"outside":null}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"memory-cleared","ok":false,"reason":"rust empty","node":null,"rust":null,"outside":0}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"programs-stopped","ok":false,"reason":"rust empty","node":null,"rust":null,"outside":0}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"processor-recovered","ok":false,"reason":"rust empty","node":null,"rust":null,"outside":0}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"hot-times","ok":false,"reason":"rust empty","node":null,"rust":null,"outside":0}

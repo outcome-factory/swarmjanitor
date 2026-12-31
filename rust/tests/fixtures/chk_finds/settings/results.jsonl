@@ -1,0 +1,3 @@
+{"at":"2026-12-24T11:30:00.000Z","check":"help","case":"space","ok":true}
+{"at":"2026-12-24T12:29:00.000Z","check":"planted-kept","engine":"rust","planted":3,"lost":0,"update":false,"hot":false}
+{broken
