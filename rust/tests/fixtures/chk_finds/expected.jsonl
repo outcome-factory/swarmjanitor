@@ -1,11 +1,11 @@
-{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"space","ok":true}
-{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"disk-full-date","ok":true}
-{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"memory","ok":true}
-{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"hot-time","ok":true}
-{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"maker-share","ok":true}
-{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"space","ok":true}
-{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"disk-full-date","ok":true}
-{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"memory","ok":true}
-{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"hot-time","ok":true}
-{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"maker-share","ok":true}
+{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"space","ok":true,"plain":6500000000,"panel":6500000000}
+{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"disk-full-date","ok":true,"plain":"2026-12-24T22:09:05.454Z","panel":"2026-12-24T22:09:05.454Z"}
+{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"memory","ok":true,"plain":975,"panel":975}
+{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"hot-time","ok":true,"plain":900,"panel":900}
+{"at":"2026-12-24T12:30:00.000Z","check":"help","case":"maker-share","ok":true,"plain":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
+{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"space","ok":true,"plain":6500000000,"panel":6500000000}
+{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"disk-full-date","ok":true,"plain":"2026-12-27T00:02:49.811Z","panel":"2026-12-27T00:02:49.811Z"}
+{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"memory","ok":true,"plain":975,"panel":975}
+{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"hot-time","ok":true,"plain":900,"panel":900}
+{"at":"2026-12-24T13:30:00.000Z","check":"help","case":"maker-share","ok":true,"plain":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
 {"at":"2026-12-24T14:30:00.000Z","check":"finds-finished","engine":"node","cleared":50,"missed":50,"fault":true}

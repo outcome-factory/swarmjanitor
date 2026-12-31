@@ -814,6 +814,8 @@ pub struct Compared {
     pub ok: bool,
     pub plain: Option<Val>,
     pub panel: Option<Val>,
+    /// "none in window" when both sides are empty and the logs hold acts.
+    pub reason: Option<&'static str>,
 }
 
 /// Compares the plain sums with the panel's numbers over `window` ending at the minute of `now` (`compareHelp`).
@@ -822,30 +824,65 @@ pub fn compare_help(dir: &Path, now: i64, window: &str) -> Option<Vec<Compared>>
     let ms = window_ms(window)?;
     let to = now.div_euclid(MINUTE) * MINUTE;
     let (from, to) = ((to - ms) as f64, to as f64);
-    let plain = plain_values(&plain_log(dir), from, to);
+    let log = plain_log(dir);
+    let has_acts = log
+        .iter()
+        .any(|l| matches!(l.get("act"), Some(Json::Obj(_))));
+    let plain = plain_values(&log, from, to);
     let panel = panel_values(&panel_log(dir), from, to);
     Some(
         HELP_CASES
             .iter()
             .zip(plain)
             .zip(panel)
-            .map(|((case, plain), panel)| Compared {
-                case,
-                ok: plain.is_some() && panel.is_some() && plain == panel,
-                plain,
-                panel,
+            .map(|((case, plain), panel)| {
+                let none = has_acts && plain.is_none() && panel.is_none();
+                Compared {
+                    case,
+                    ok: none || (plain.is_some() && panel.is_some() && plain == panel),
+                    plain,
+                    panel,
+                    reason: none.then_some("none in window"),
+                }
             })
             .collect(),
     )
 }
 
 /// The help line of one case, with its newline.
-pub fn render_help(at_ms: i64, case: &str, ok: bool) -> String {
+pub fn render_help(at_ms: i64, r: &Compared) -> String {
+    render_help_of(at_ms, r.case, r.ok, &r.plain, &r.panel, r.reason)
+}
+
+fn val_json(v: &Option<Val>, out: &mut String) {
+    match v {
+        None => out.push_str("null"),
+        Some(Val::Num(n)) => out.push_str(&js_num(*n)),
+        Some(Val::Text(t)) => json_string(t, out),
+    }
+}
+
+fn render_help_of(
+    at_ms: i64,
+    case: &str,
+    ok: bool,
+    plain: &Option<Val>,
+    panel: &Option<Val>,
+    reason: Option<&str>,
+) -> String {
     let mut out = String::from("{\"at\":");
     json_string(&iso(at_ms), &mut out);
     out.push_str(",\"check\":\"help\",\"case\":");
     json_string(case, &mut out);
-    out.push_str(&format!(",\"ok\":{ok}}}\n"));
+    out.push_str(&format!(",\"ok\":{ok},\"plain\":"));
+    val_json(plain, &mut out);
+    out.push_str(",\"panel\":");
+    val_json(panel, &mut out);
+    if let Some(r) = reason {
+        out.push_str(",\"reason\":");
+        json_string(r, &mut out);
+    }
+    out.push_str("}\n");
     out
 }
 
@@ -868,7 +905,7 @@ pub fn check_help(dir: &Path, now: i64, window: &str) -> Vec<String> {
     results
         .iter()
         .map(|r| {
-            let line = render_help(now, r.case, r.ok);
+            let line = render_help(now, r);
             append_line(dir, &line);
             line
         })
@@ -1170,8 +1207,8 @@ mod tests {
     #[test]
     fn lines_hold_the_node_keys_in_order() {
         assert_eq!(
-            render_help(0, "space", true),
-            "{\"at\":\"1970-01-01T00:00:00.000Z\",\"check\":\"help\",\"case\":\"space\",\"ok\":true}\n"
+            render_help_of(0, "space", true, &None, &None, Some("none in window")),
+            "{\"at\":\"1970-01-01T00:00:00.000Z\",\"check\":\"help\",\"case\":\"space\",\"ok\":true,\"plain\":null,\"panel\":null,\"reason\":\"none in window\"}\n"
         );
         assert_eq!(
             render_finds(0, "node", 99, 1, true),
@@ -1183,6 +1220,41 @@ mod tests {
     fn spans_join_where_they_overlap() {
         assert_eq!(joined_ms(&[(0.0, 10.0), (5.0, 12.0), (20.0, 23.0)]), 15.0);
         assert_eq!(joined_ms(&[]), 0.0);
+    }
+
+    /// The same planted data as `test/help-empty-window.test.mjs`: no clear in the 6 hours, a clear 30 hours back, and
+    /// two hot spells that join to 5 hours (18000 seconds, the number Node gives).
+    #[test]
+    fn empty_window_agrees() {
+        let now: i64 = 1_798_113_600_000; // 2026-12-24T12:00:00Z
+        let h = HOUR;
+        let at = |ms: i64| iso(ms);
+        let lines = [
+            format!("{{\"at\":\"{}\",\"act\":{{\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"test-folders\",\"target\":\"/w/a\",\"done\":true,\"freedBytes\":2000000000,\"maker\":{{\"company\":\"Co\",\"source\":\"s/a\"}}}}}}", at(now - 30 * h)),
+            format!("{{\"at\":\"{}\",\"self\":{{\"rssMb\":40}}}}", at(now - 5 * h)),
+            format!("{{\"at\":\"{}\",\"memorySpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}", at(now - 2 * h), at(now - 7 * h), at(now - 2 * h)),
+            format!("{{\"at\":\"{}\",\"cpuSpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}", at(now - h), at(now - 7 * h / 2), at(now - h)),
+        ];
+        let dir = std::env::temp_dir().join(format!("help-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("engine.log"), lines.join("\n") + "\n").unwrap();
+        let got = compare_help(&dir, now, "6h").unwrap();
+        assert!(got.iter().all(|r| r.ok), "{got:?}");
+        let hot = got.iter().find(|r| r.case == "hot-time").unwrap();
+        assert_eq!(hot.plain, Some(Val::Num(18000.0)));
+        assert_eq!(hot.panel, Some(Val::Num(18000.0)));
+        assert_eq!(
+            got.iter()
+                .filter(|r| r.reason == Some("none in window"))
+                .count(),
+            4
+        );
+        // one side empty stays false; a log with no act proves nothing
+        std::fs::write(dir.join("engine.log"), lines[1..].join("\n") + "\n").unwrap();
+        let bare = compare_help(&dir, now, "6h").unwrap();
+        assert!(bare.iter().filter(|r| r.case != "hot-time").all(|r| !r.ok));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
