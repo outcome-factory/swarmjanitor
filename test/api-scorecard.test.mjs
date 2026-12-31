@@ -61,7 +61,7 @@ test("scorecard: a number that was not measured is null, never zero", () => {
 	assert.equal(six.right, 2);
 	assert.equal(six.wrong, 0);
 	// Missed and left alone come from the last walk, and there is none here.
-	for (const name of ["missed", "unclassifiedGb"]) {
+	for (const name of ["missed", "unclassifiedGb", "unclassifiedRule"]) {
 		assert.ok(name in six, name);
 		assert.equal(six[name], null, name);
 	}

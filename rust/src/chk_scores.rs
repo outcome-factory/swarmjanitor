@@ -586,7 +586,15 @@ fn walk_numbers(status: Option<&Json>) -> Result<(f64, Option<f64>), Refused> {
             found += fin(member(row, "counts", st)).unwrap_or(0.0);
         }
     }
-    let gb = (sized != 0.0 && sized >= found).then(|| round_to(bytes / 1e9, 2));
+    // Measured when every folder is sized, else the mean of the sized times the folders found (src/left-alone.mjs).
+    let gb = (sized > 0.0 && found > 0.0).then(|| {
+        let total = if sized >= found {
+            bytes
+        } else {
+            bytes / sized * found
+        };
+        round_to(total / 1e9, 2)
+    });
     Ok((missed, gb))
 }
 

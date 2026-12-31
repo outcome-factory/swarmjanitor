@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApi } from "./api.mjs";
 import { appendResult } from "./results.mjs";
+import { leftAlone } from "./left-alone.mjs";
 import { platform } from "./platform/index.mjs";
 import { FIELD } from "./score-check.mjs";
 
@@ -145,7 +146,8 @@ const DU_BUDGET_MS = 90_000;
 /**
  * The size in gigabytes of every folder the last walk left alone, measured with `du` from outside. A run sizes at most
  * `BATCH` folders at a time and stops after `budgetMs`; sizes are kept in `outside-du.json` so the next run goes on.
- * Gives null until every folder has a size. A folder inside another listed folder is counted in the outer one only.
+ * With every folder sized it is the sum (measured); with some sized it is the mean of the sized times the folders found
+ * (estimated), the rule of src/left-alone.mjs; with none sized it is null. A folder inside another listed folder is counted in the outer one only.
  */
 export function leftAloneGb({ dir, rows, probes, budgetMs = DU_BUDGET_MS, now = Date.now }) {
 	const all = [...new Set(rows.flatMap((r) => ["kept", "never", "backstop"].flatMap((s) => (Array.isArray(r[s]) ? r[s] : []))))].sort();
@@ -170,8 +172,9 @@ export function leftAloneGb({ dir, rows, probes, budgetMs = DU_BUDGET_MS, now = 
 	} catch {
 		/* the sizes are measured again next run */
 	}
-	if (!paths.every((p) => p in kept)) return null;
-	return Math.round((paths.reduce((n, p) => n + kept[p], 0) * 1024) / 1e7) / 100;
+	const sizedPaths = paths.filter((p) => p in kept);
+	const found = rows.reduce((n, r) => n + ["kept", "never", "backstop"].reduce((m, st) => m + (Array.isArray(r[st]) ? r[st].length : Number.isFinite(r.counts?.[st]) ? r.counts[st] : 0), 0), 0);
+	return leftAlone({ bytes: sizedPaths.reduce((n, p) => n + kept[p] * 1024, 0), sized: sizedPaths.length, found: Math.max(found - (all.length - paths.length), paths.length) }).gb;
 }
 
 /** The spells (memory or CPU) in the raw log that overlap [from, to); two of one kind with start and end within 2 seconds are one. */

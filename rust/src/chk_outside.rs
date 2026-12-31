@@ -841,7 +841,15 @@ fn walk_numbers(status: Option<&Json>) -> Result<(f64, Option<f64>), String> {
             };
         }
     }
-    let gb = (sized != 0.0 && sized >= found).then(|| js_round(bytes / 1e9 * 100.0) / 100.0);
+    // Measured when every folder is sized, else the mean of the sized times the folders found (src/left-alone.mjs).
+    let gb = (sized > 0.0 && found > 0.0).then(|| {
+        let total = if sized >= found {
+            bytes
+        } else {
+            bytes / sized * found
+        };
+        js_round(total / 1e9 * 100.0) / 100.0
+    });
     Ok((missed, gb))
 }
 
@@ -2081,11 +2089,11 @@ mod tests {
         assert_eq!(by(&r, "left-alone").rust, Some(3.07));
         assert_eq!(by(&r, "left-alone").outside, Some(3.07));
         assert!(by(&r, "left-alone").ok);
-        // One listed folder with no size keeps the app's reading empty, as before.
+        // One of the 2 listed folders sized: the app's reading is an estimate, the mean of the sized times the 2 found.
         let text = status_text(10, "[]", 0, "[\"/k/1\",\"/k/2\"]", 50_000, 1, 2_048_000_000);
         std::fs::write(dir.join("status.json"), text).unwrap();
         let r = check(&dir, &machine());
-        assert_eq!(by(&r, "left-alone").rust, None);
+        assert_eq!(by(&r, "left-alone").rust, Some(4.1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
