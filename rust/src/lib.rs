@@ -30,6 +30,7 @@ pub mod deadruns;
 pub mod deepfolders;
 pub mod dockerimages;
 pub mod engineswitch;
+pub mod errtickets;
 pub mod events;
 pub mod find;
 pub mod foldrules;
