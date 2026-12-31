@@ -31,9 +31,8 @@ function numbersFromLog(lines, status, from, to) {
 	const inside = lines.filter((l) => at(l) >= from && at(l) < to);
 	const doneActs = (list) => list.filter((l) => l.act?.done);
 	const cleared = (l) => l.act.act === "remove" || l.act.act === "end";
-	const procName = (a) => `${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}`;
-	const key = (a) => (a.subject === "process" ? `p:${procName(a)}` : `f:${a.target}`);
-	// A thing came back when the same folder or the same rule and program is cleared again within a day.
+	const key = (a) => (a.subject === "process" ? `p:${a.rule}:${a.target}` : `f:${a.target}`);
+	// A thing came back when the same folder, or the same program (rule, id and name), is cleared again within a day.
 	const all = doneActs(lines).filter(cleared).sort((a, b) => at(a) - at(b));
 	// The cleared lines of each folder or program, oldest first, so a line looks only at the later ones of its own key (the whole list for each line cost 17 s of CPU in an hour line).
 	const byKey = new Map();

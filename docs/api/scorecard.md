@@ -5,7 +5,7 @@
 | Number (API field) | Rule |
 |---|---|
 | Right (`right`) | Folders removed and programs ended in the window that stayed gone. A program ended more than once is one program, judged by its last end in the window. |
-| Wrong (`wrong`) | The same acts when the thing came back: a folder removed again at the same path within a day, a program of the same rule and name ended again within a day, or a program seen running again within 10 minutes of its end. |
+| Wrong (`wrong`) | The same acts when the thing came back: a folder removed again at the same path within a day, a program of the same rule, id and name ended again within a day (a new program of that name has a new id and is not a return), or a program seen running again within 10 minutes of its end. |
 | Missed (`missed`) | Things the judge lets go now that are still there, from the last walk (`status.json`). `null` when no walk fell inside the window. |
 | Left alone, in gigabytes (`unclassifiedGb`) | The measured size of everything the last walk left alone (kept, never, backstop), each folder counted once, in GB to two places. `null` when the walk fell outside the window or any left-alone folder has no size yet: a sum over the sized folders alone is a floor, not the number. |
 | Disk freed (`diskFreedBytes`) | Bytes of the folders removed that stayed gone. |

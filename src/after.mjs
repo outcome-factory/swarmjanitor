@@ -67,11 +67,11 @@ const median = (xs) => {
 
 /**
  * The act lines (`{ at, act }`, done ones, the whole log) whose thing came back within a day: a folder made again at
- * the same path and removed again, or a process of the same rule and name ended again. Such an act won nothing, so its
+ * the same path and removed again, or a process of the same rule, id and name ended again (a new program of the same name is a new program). Such an act won nothing, so its
  * amount is taken out of the total; only the last act of a chain counts, and only if nothing comes back after it.
  */
 function cameBack(lines) {
-	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}` : `folder:${a.target}`);
+	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${a.target}` : `folder:${a.target}`);
 	const acts = lines.filter((l) => l.act?.done && (l.act.act === "remove" || l.act.act === "end") && Number.isFinite(timeOf(l))).map((l) => ({ line: l, t: timeOf(l), key: keyOf(l.act) }));
 	acts.sort((a, b) => a.t - b.t);
 	const next = new Map();

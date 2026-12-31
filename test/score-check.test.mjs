@@ -192,3 +192,20 @@ test("score check: hot spells of the Rust log count, and a spell both logs hold 
 	assert.equal(r.app.hotTimes, 3);
 	assert.equal(r.lines.find((l) => l.case === "hot-times").ok, true);
 });
+
+test("score check: a new program of the same rule and name, with another id, is not a return of the first", () => {
+	const dir = scratchDir("score-check-newid");
+	const lines = [
+		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
+		act(3, { act: "end", rule: "idle-tool-servers", subject: "process", target: "21 (server-e)", freedMb: 100 }),
+		act(2, { act: "end", rule: "idle-tool-servers", subject: "process", target: "22 (server-e)", freedMb: 100 }),
+		act(1, { act: "end", rule: "idle-tool-servers", subject: "process", target: "22 (server-e)", freedMb: 100 }),
+	];
+	writeFileSync(join(dir, "engine.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const r = scoreCheck({ dir, now: NOW });
+	// Two programs (ids 21 and 22) ended once each in effect: the id 22 ended twice is one program, judged by its last end.
+	assert.equal(r.script.right, 2);
+	assert.equal(r.script.wrong, 0);
+	assert.equal(r.app.right, 2);
+	assert.equal(r.app.wrong, 0);
+});
