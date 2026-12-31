@@ -6,7 +6,7 @@
 
 import { execFileSync } from "node:child_process";
 
-export const BOX_OWNER = "UserNotificationCenter";
+const BOX_OWNER = "UserNotificationCenter";
 const OURS = /swarm\s?janitor/i;
 
 const SCRIPT = `ObjC.import("CoreGraphics");
