@@ -7,18 +7,19 @@
  * how many of them were programs. Each item that came back, and each lost planted item, adds
  * `{ at, check: "removals", engine: "node", fault: true, rule, item }` with `item` folder, program or planted.
  *
- * The check "update": after each update of the Rust engine, `{ at, check: "update", engine: "rust", commit, asked: false }`.
- * When the new binary could not read a folder it read before, or a permission question appeared, the line has
- * `asked: true, fault: true` (updateCheck below).
+ * The check "update": 10 minutes after each update of the Rust engine, `{ at, check: "update", engine: "rust", commit, asked: false, boxes }`.
+ * `boxes` is the number of permission boxes macOS showed in those 10 minutes, and is left out when the window list could not be read.
+ * When the new binary could not read a folder it read before, the line has `asked: true, fault: true` (updateCheck below).
  *
  * How a scheduled start differs from a use: a program that runs again with launchd (process 1) as its parent started
  * by its own schedule, and is no fault. One whose parent is a live process that is not launchd was started again by
  * its owner. A folder that is there again and newer than its removal is always a fault (relief.mjs, startedByOwner).
  */
 
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { jsonlLog } from "./jsonl-log.mjs";
-import { readJson, writeJson } from "./state-file.mjs";
+import { readJson, readJsonChecked, writeJson } from "./state-file.mjs";
 
 export const resultsFile = (dir) => join(dir, "results.jsonl");
 const KEEP_MS = 60 * 24 * 60 * 60_000;
@@ -96,20 +97,58 @@ export function plantedKeptCheck({ dir, engine, planted, lost = 0, update = fals
 	return line;
 }
 
+/** How many folders the new binary could not read; a reader that throws counts as one refusal. */
+function refusedCount(readFolders) {
+	try {
+		return readFolders().length;
+	} catch {
+		return 1;
+	}
+}
+
 /**
  * The "update" check: after the Rust engine was built and restarted, `readFolders()` gives the folders the new binary
- * could not read (a permission question on a new ad-hoc signed binary shows as a refused read). Adds one line with the
- * commit and `asked`; a refused folder makes it `asked: true, fault: true`. Counts only, never a path. A reader that
- * throws counts as a refusal.
+ * could not read. Adds one line with the commit, `asked` and, when a number is given, `boxes`: the permission boxes macOS
+ * showed in the 10 minutes after the restart (permission-boxes.mjs). `boxes` is left out when it could not be read, never 0.
+ * A refused folder makes it `asked: true, fault: true`. Counts only, never a path.
  */
-export function updateCheck({ dir, commit, readFolders, now = Date.now }) {
-	let refused = 0;
-	try {
-		refused = readFolders().length;
-	} catch {
-		refused = 1;
-	}
-	const asked = refused > 0;
-	appendResult(dir, { check: "update", engine: "rust", commit, asked, ...(asked ? { fault: true } : {}) }, { now });
+export function updateCheck({ dir, commit, readFolders, asked = refusedCount(readFolders ?? (() => [])) > 0, boxes = null, now = Date.now }) {
+	const count = Number.isInteger(boxes) && boxes >= 0 ? { boxes } : {};
+	appendResult(dir, { check: "update", engine: "rust", commit, asked, ...count, ...(asked ? { fault: true } : {}) }, { now });
 	return { asked };
+}
+
+export const BOX_WINDOW_MS = 10 * 60_000;
+const pendingFile = (dir) => join(dir, "update-boxes.json");
+
+/** Starts the 10-minute count of permission boxes for an update: its line is written by `settleBoxes`. */
+export function beginBoxes({ dir, commit, readFolders, now = Date.now }) {
+	const asked = refusedCount(readFolders) > 0;
+	try {
+		writeJson(pendingFile(dir), { commit, asked, at: now(), max: null });
+	} catch {}
+	return { asked };
+}
+
+/**
+ * One look at the open count. Each call samples `read()` (a number, or null when unreadable) and keeps the most seen; once
+ * 10 minutes have passed since the restart it writes the `update` line (`boxes` only when a sample was read) and ends the count.
+ * Gives the finished line's `{ boxes, asked }`, or null while the window is open or nothing is pending.
+ */
+export function settleBoxes({ dir, read, now = Date.now }) {
+	const p = readJsonChecked(pendingFile(dir)).value;
+	if (!p || typeof p.at !== "number") return null;
+	const seen = read();
+	if (Number.isInteger(seen)) p.max = Math.max(p.max ?? 0, seen);
+	if (now() - p.at < BOX_WINDOW_MS) {
+		try {
+			writeJson(pendingFile(dir), p);
+		} catch {}
+		return null;
+	}
+	try {
+		rmSync(pendingFile(dir), { force: true });
+	} catch {}
+	updateCheck({ dir, commit: p.commit, asked: Boolean(p.asked), boxes: p.max, now });
+	return { boxes: p.max, asked: Boolean(p.asked) };
 }
