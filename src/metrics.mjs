@@ -89,7 +89,9 @@ const COUNTS = [
 	"hot_spells_ended",
 	"agents_run",
 	"fleet_size_max",
+	"gb_freed",
 ];
+const GIB = 1024 ** 3;
 
 /** Every event, each field, and the check its value must pass. */
 export const EVENTS = {
@@ -159,6 +161,7 @@ const zero = () => Object.fromEntries(COUNTS.map((c) => [c, 0]));
  */
 export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.now, marks = METRIC_MARKS, endpoint = ENDPOINT, fetchImpl = (url, { body }) => platform.postJson(url, body, { timeoutMs: marks.sendTimeoutMs }) }) {
 	let counts = zero();
+	let freedBytes = 0;
 	let since = now();
 	let lastSendAt = now();
 	const queue = [];
@@ -185,6 +188,8 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 	};
 	const queueUsage = () => {
 		counts.minutes = Math.round((now() - since) / 60_000);
+		counts.gb_freed = Math.floor(freedBytes / GIB);
+		freedBytes = 0;
 		queueEvent("usage_hourly", { ...counts, new_install: isNewInstall(), diag_schema: DIAG_SCHEMA });
 		counts = zero();
 		since = now();
@@ -259,6 +264,8 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 			// Only whether the app of an act is known is counted: never its app, source, session or path.
 			if (line.act && typeof line.act === "object" && line.act.done === true && line.act.maker) add(countable(line.act.maker).known ? "acts_known" : "acts_unknown");
 			if (line.act && typeof line.act === "object" && line.act.done === true) add("agents_run");
+			// Only the sum of the bytes of done removals is kept, and only as whole gigabytes (rounded down) when it goes out.
+			if (line.act && typeof line.act === "object" && line.act.done === true && line.act.act === "remove" && Number.isFinite(line.act.freedBytes) && line.act.freedBytes > 0) freedBytes += line.act.freedBytes;
 			if (line.self) max("rss_mb_peak", line.self.peakMb);
 		},
 		tick() {

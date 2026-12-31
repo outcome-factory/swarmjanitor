@@ -140,6 +140,7 @@ test("allowlist: every event sent holds only listed fields, whatever the log lin
 			hot_spells_ended: 1,
 			agents_run: 0,
 			fleet_size_max: 12,
+			gb_freed: 0,
 			new_install: true,
 			diag_schema: 1,
 		},
@@ -327,4 +328,18 @@ test("docs: the telemetry page lists the fault event and diag_schema", () => {
 	assert.match(usage, /^\| `diag_schema` \| `1`/m);
 	assert.equal(EVENTS.usage_hourly.diag_schema(1), true);
 	assert.equal(EVENTS.usage_hourly.diag_schema(2), false);
+});
+
+test("gb_freed: the bytes of done removals go out as whole gigabytes, rounded down, and 0 with none", async () => {
+	const GIB = 1024 ** 3;
+	const { m, events } = rig();
+	m.see({ act: { act: "remove", done: true, maker: "x", freedBytes: 2.6 * GIB, target: PRIVATE } });
+	m.see({ act: { act: "remove", done: true, maker: "x", freedBytes: 1.6 * GIB } });
+	m.see({ act: { act: "remove", done: false, refused: "x", freedBytes: 50 * GIB } });
+	m.see({ act: { act: "end", done: true, freedMb: 9000 } });
+	await m.flush();
+	assert.equal(events().at(-1).properties.gb_freed, 4);
+	assert.ok(!JSON.stringify(events()).includes(PRIVATE));
+	await m.flush();
+	assert.equal(events().at(-1).properties.gb_freed, 0);
 });
