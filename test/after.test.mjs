@@ -60,7 +60,7 @@ test("after-numbers: every number for the proof window, from the engine log", ()
 	assert.equal(n.paused, 1);
 	assert.deepEqual(n.removed, { total: 3, byKind: { caches: 2, worktrees: 1 } });
 	assert.deepEqual(n.alerts, { total: 2, stays: 1, canary: 1 });
-	assert.deepEqual(n.self, { peakMb: 110, medianMb: 66, meanCpuPct: 0.3, peakCpuPct: 0.6 });
+	assert.deepEqual(n.self, { peakMb: 110, medianMb: 66, medianCpuPct: 0.2, meanCpuPct: 0.3, peakCpuPct: 0.6 });
 	assert.deepEqual(n.canaries, { runs: 2, planted: 8, lost: 1 });
 	assert.equal(n.partial, null);
 	assert.equal(

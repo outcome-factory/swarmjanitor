@@ -57,7 +57,8 @@ function walkNumbers(status) {
 		for (const st of LEFT) {
 			bytes += num(row.bytes?.[st]) ?? 0;
 			sized += num(row.sized?.[st]) ?? 0;
-			found += num(row.counts?.[st]) ?? 0;
+			// The walk lists only some of its folders and sizes only the listed ones: the sum is whole when every listed one has a size.
+			found += Array.isArray(row[st]) ? row[st].length : num(row.counts?.[st]) ?? 0;
 		}
 	}
 	// A sum over only the sized folders is a floor, not the number: one unsized left-alone folder makes it not measured.
@@ -278,7 +279,7 @@ export function createApi({ dir, state, run = null, now = Date.now, kindOf = () 
 				const n = afterNumbers(lines, range);
 				const hot = n.covered ? [...spellPoints(lines, "memory", range), ...spellPoints(lines, "cpu", range)].sort((a, b) => a.at - b.at).map(({ at, ...p }) => p) : null;
 				const numbers = { ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
-				if (n.covered) Object.assign(numbers, { right: n.right, wrong: n.wrong, diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, cpuFreed: n.freedCpuPct, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
+				if (n.covered) Object.assign(numbers, { right: n.right, wrong: n.wrong, diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, cpuFreed: n.freedCpuPct, ownMemoryMb: n.self?.medianMb ?? null, ownCpuPct: n.self?.medianCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
 				if (n.covered && walkedAt >= range.from && walkedAt <= to) Object.assign(numbers, walkNumbers(status));
 				return { window, from: new Date(range.from).toISOString(), to: new Date(to).toISOString(), numbers, hot };
 			});

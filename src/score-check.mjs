@@ -78,11 +78,16 @@ function numbersFromLog(lines, status, from, to) {
 	});
 	const selfLines = inside.filter((l) => l.self);
 	const self = (selfLines.some((l) => l.engine === "rust") ? selfLines.filter((l) => l.engine === "rust") : selfLines).map((l) => l.self);
-	const peaks = self.map((s) => s.peakMb ?? s.rssMb).filter(Number.isFinite);
-	const cpus = self.map((s) => s.cpuPct).filter(Number.isFinite);
+	// The same window and statistic as the outside check: the median of the self lines in the window.
+	const mids = (xs) => {
+		const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+		return v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
+	};
+	const memMid = mids(self.map((s) => s.rssMb));
+	const cpuMid = mids(self.map((s) => s.cpuPct));
 	const rows = status?.rows ?? [];
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
-	const left = rows.flatMap((r) => ["kept", "never", "backstop"].map((s) => [r.bytes?.[s], r.sized?.[s], r.counts?.[s]]));
+	const left = rows.flatMap((r) => ["kept", "never", "backstop"].map((s) => [r.bytes?.[s], r.sized?.[s], Array.isArray(r[s]) ? r[s].length : r.counts?.[s]]));
 	// Only a walk that sized every left-alone folder gives the number; a sum over the sized ones is a floor.
 	const allSized = sum(left.map((x) => x[1])) >= sum(left.map((x) => x[2]));
 	return {
@@ -91,8 +96,8 @@ function numbersFromLog(lines, status, from, to) {
 		missed: walked ? sum(rows.map((r) => r.counts?.clearable)) : null,
 		"left-alone": walked && allSized && sum(left.map((x) => x[1])) ? round(sum(left.map((x) => x[0])) / 1e9, 2) : null,
 		"disk-freed": sum(right.filter((l) => l.act.act === "remove").map((l) => l.act.freedBytes)),
-		"memory-used": peaks.length ? peaks.reduce((m, x) => Math.max(m, x), -Infinity) : null,
-		"processor-used": cpus.length ? round(sum(cpus) / cpus.length, 2) : null,
+		"memory-used": memMid,
+		"processor-used": cpuMid === null ? null : round(cpuMid, 2),
 		"memory-cleared": sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedMb)),
 		"programs-stopped": ends.size,
 		"processor-recovered": round(sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedCpuPct)), 1),
