@@ -757,6 +757,7 @@ fn walk_once<W: Write>(
     finds: Option<&mut crate::finds::FindCache>,
 ) {
     let cpu0 = crate::cpu_ms();
+    let wall0 = std::time::Instant::now();
     // The walk's rest also runs the choice pass when its clock says so, so a long first walk never holds the facts.
     let mut rest_c = |wait: Duration| {
         (job.rest)(wait);
@@ -1290,6 +1291,7 @@ fn walk_once<W: Write>(
         ("recorded", Value::Int(recorded_own)),
         ("cacheWritten", Value::Bool(written)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+        ("wallMs", Value::Int(wall0.elapsed().as_millis() as i64)),
     ]);
     log.write(&line);
 }
