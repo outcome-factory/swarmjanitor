@@ -63,6 +63,7 @@ pub mod ownlook;
 pub mod packed;
 pub mod plaincopy;
 pub mod plantedkept;
+pub mod selfline;
 pub mod proc;
 pub mod procread;
 pub mod protect;

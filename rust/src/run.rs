@@ -1168,6 +1168,7 @@ fn run_inner<W: Write>(
     };
     // Whether the Mac was hot since the last `planted-kept` line.
     let mut hot_since = false;
+    let mut self_clock = crate::selfline::SelfClock::default();
     while turns.is_none_or(|n| done < n) {
         // The saved choice facts are judged on their own clock, before the walk, so a long first walk does not hold them.
         choice_turn(log, &mut choice);
@@ -1192,6 +1193,12 @@ fn run_inner<W: Write>(
                 log.write_object(&fast_pass(&mut *w.source, reason));
             }
             if let Some(line) = cpu_spells.tick(t, watch.cpu_hot(), watch.cpu_over_since()) {
+                log.write_object(&line);
+            }
+        }
+        if self_clock.wants(now_ms()) {
+            let r = crate::report::Reading::take();
+            if let Some(line) = self_clock.due(now_ms(), r.footprint, r.peak, r.cpu_ms) {
                 log.write_object(&line);
             }
         }
