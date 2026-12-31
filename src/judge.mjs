@@ -71,7 +71,7 @@ async function decide(kind, it) {
 		const checks = Object.hasOwn(KINDS, kind) ? KINDS[kind] : ruleChecks(kind);
 		if (!checks) return { keep: "no rule judges this kind" };
 		if (ruleView()?.rules.get(kind)?.idleSet) it.idleSet = true;
-		if (typeof it.path === "string" && typeof it.pid !== "number") placeMarks(kind, it);
+		if (typeof it.path === "string" && typeof it.pid !== "number") placeMarks(kind, it, realOr(it.path));
 		// The one gate every folder passes, whatever judges it: a folder the user protects is never removed.
 		if (typeof it.path === "string" && typeof it.pid !== "number") {
 			const held = protectedFolder(it.path, it.look?.protected ?? ruleView()?.protected);
@@ -234,9 +234,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export const LOW_SPACE_IDLE_DAYS = 1;
 
+// The system's own call: the one of Node reads each folder on the way, which left megabytes of waste in a large walk.
 const realOr = (p) => {
 	try {
-		return realpathSync(p);
+		return realpathSync.native(p);
 	} catch {
 		return null;
 	}
@@ -289,10 +290,9 @@ function holdsOwn(it) {
  * Inside a temp folder the idle days of that folder's own temp rule hold too: a folder no rule matches waits them, and
  * days the user set there are never shortened by low space, whatever rule judges the item.
  */
-function placeMarks(kind, it) {
+function placeMarks(kind, it, path) {
 	const rules = ruleView()?.rules;
-	const path = rules && realOr(it.path);
-	if (!path) return;
+	if (!rules || !path) return;
 	const places = [
 		[scratchOf(it), "session-scratch"],
 		[rootOr(userTemp() ?? tmpdir()), "temp-entries"],
