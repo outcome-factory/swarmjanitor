@@ -6,7 +6,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { scratchDir } from "./_lib/scratch-dir.mjs";
-import { leftAloneGb, outsideCheck, outsideReason, seconds } from "../src/outside-check.mjs";
+import { leftAloneGb, outsideCheck, BAND, outsideReason, seconds } from "../src/outside-check.mjs";
 import { readResults } from "../src/results.mjs";
 
 const NOW = Date.UTC(2026, 11, 24, 12, 0, 0);
@@ -33,7 +33,7 @@ function setup() {
 const probes = {
 	pathExists: (p) => p === "/t/again",
 	programs: () => new Map([[13, "beta"], [99, "other"]]),
-	usage: () => ({ rssMb: 42, cpuSec: 360, upSec: 3600 }),
+	usage: () => ({ rssMb: 90, footprintMb: 42, cpuSec: 3000, upSec: 3600, windowCpuSec: 6, windowSec: 60 }),
 	enginePid: () => 7,
 };
 
@@ -121,7 +121,7 @@ function fullSetup() {
 const machine = {
 	pathExists: (p) => p !== "/t/gone",
 	programs: () => new Map(),
-	usage: () => ({ rssMb: 42, cpuSec: 360, upSec: 3600 }),
+	usage: () => ({ rssMb: 90, footprintMb: 42, cpuSec: 3000, upSec: 3600, windowCpuSec: 6, windowSec: 60 }),
 	enginePid: () => 7,
 	sizeKb: (paths) => new Map(paths.map((p) => [p, p === "/k/1" ? 2_000_000 : 1_000_000])),
 };
@@ -173,4 +173,33 @@ test("outside check: left-alone is sized in batches over several runs and is emp
 	assert.equal(leftAloneGb({ dir, rows, probes }), 30.72);
 	assert.equal(asked.length, 2, "the next run sizes only the 5 left");
 	assert.equal(asked[1].length, 5);
+});
+
+test("outside check: memory-used is the footprint and processor-used the window share, not the resident size or lifetime mean", async () => {
+	const dir = setup();
+	const odd = { ...probes, usage: () => ({ rssMb: 300, footprintMb: 55, cpuSec: 3600, upSec: 3600, windowCpuSec: 3, windowSec: 60 }) };
+	const r = await outsideCheck({ dir, now: NOW, probes: odd, write: false });
+	assert.equal(r.outside["memory-used"], 55);
+	assert.equal(r.outside["processor-used"], 5);
+});
+
+test("outside check: memory and processor are ok inside BAND and not ok past it", async () => {
+	const dir = setup();
+	const self = (cpu, mb) => JSON.stringify({ at: iso(NOW - 20 * 60_000), engine: "rust", self: { rssMb: mb, peakMb: mb, cpuPct: cpu } });
+	const run = async (cpu, mb) => {
+		writeFileSync(join(dir, "rust.log"), `${self(cpu, mb)}\n`, { flag: "a" });
+		const r = await outsideCheck({ dir, now: NOW, probes, write: false });
+		return Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	};
+	const near = await run(10.2, 43);
+	assert.equal(near["memory-used"].ok, true);
+	assert.equal(near["processor-used"].ok, true);
+	const far = await run(30, 90);
+	assert.equal(far["memory-used"].ok, false);
+	assert.equal(far["processor-used"].ok, false);
+});
+
+test("outside check: the bands of memory-used and processor-used are not loosened", () => {
+	assert.deepEqual(BAND["memory-used"], { abs: 2, rel: 0.25 });
+	assert.deepEqual(BAND["processor-used"], { abs: 0.5, rel: 0.5 });
 });
