@@ -35,7 +35,7 @@
 
 import { lstatSync, opendirSync, readFileSync, readdirSync } from "node:fs";
 import { watchJsonChecked } from "./state-file.mjs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
 import { KINDS, OTHER_KIND } from "./kinds.mjs";
@@ -263,9 +263,16 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 	const roots = only ? [] : (ctx.backstopRoots ?? []);
 	const scratch = ctx.scratchRoot ?? platform.scratchRoot?.();
 	const boardDirs = (ctx.boards ?? []).flatMap((b) => [b.worktrees, b.work]).filter(Boolean);
-	// The folders found that have an owner of their own: a folder that holds one is never taken whole.
-	const owned = new Set();
-	const holds = (path, inner) => [...inner].some((p) => p !== path && p.startsWith(`${path}/`));
+	// Every folder above a root, a board folder or a found item that has an owner of its own: one that holds such a
+	// place is never taken whole. Kept as the folders above, so one look answers for each of 50,000 candidates.
+	const above = new Set();
+	const holdsPlace = (path) => {
+		for (let up = dirname(path); !above.has(up); up = dirname(up)) {
+			above.add(up);
+			if (up === dirname(up)) break;
+		}
+	};
+	for (const dir of boardDirs) holdsPlace(dir);
 	// The temp rules go last, so they see what every other rule found.
 	const temps = new Set(["temp-entries", "private-tmp-folders"]);
 	const on = onRules(view, "folder").filter(({ rule }) => !only || only(rule));
@@ -279,10 +286,10 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 			return [];
 		}
 		items = Array.isArray(items) ? items : [];
-		if (temps.has(rule.name)) items = items.filter((c) => !holds(c.path, owned) && !holds(c.path, boardDirs));
+		if (temps.has(rule.name)) items = items.filter((c) => !above.has(c.path));
 		for (const c of items) {
 			found.add(c.path);
-			if (!rule.rebuildable) owned.add(c.path);
+			if (!rule.rebuildable) holdsPlace(c.path);
 		}
 		// One item at a time, as the walk reads them: the walk never holds a made item for every candidate at once.
 		return (function* () {
@@ -291,9 +298,9 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 	}));
 	// A scratch group folder holds sessions' folders, and a folder that holds a root or an owned item has its own rules.
 	function* unruled() {
-		const inner = [...roots, ...boardDirs, ...owned];
+		for (const root of roots) holdsPlace(root);
 		for (const path of foldersIn(roots.filter((r) => r !== scratch))) {
-			if (found.has(path) || roots.includes(path) || holds(path, inner)) continue;
+			if (found.has(path) || roots.includes(path) || above.has(path)) continue;
 			yield folderItem({ path, ...(scratch && { scratchRoot: scratch }) }, "no-rule-folder", look, recheck);
 		}
 	}

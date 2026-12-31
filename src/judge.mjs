@@ -242,18 +242,38 @@ const realOr = (p) => {
 	}
 };
 
+// How long a resolved temp or scratch root is reused: a walk of 50,000 folders resolves it once a second, not once a folder.
+const ROOT_REUSE_MS = 1000;
+const rootReal = new Map();
+const rootOr = (p) => {
+	const now = Date.now();
+	const had = rootReal.get(p);
+	if (had && now - had.at < ROOT_REUSE_MS && now >= had.at) return had.real;
+	const real = realOr(p);
+	if (rootReal.size > 20) rootReal.clear();
+	if (real !== null) rootReal.set(p, { at: now, real });
+	return real;
+};
+// The user's temp folder, asked once a second at most: where the system names none, each ask runs a program.
+let tempAsked = null;
+const userTemp = () => {
+	const now = Date.now();
+	if (!tempAsked || now - tempAsked.at >= ROOT_REUSE_MS || now < tempAsked.at) tempAsked = { at: now, dir: platform.userTempDir?.() ?? null };
+	return tempAsked.dir;
+};
+
 /**
  * The temp folders: the user's, `/private/tmp` and Claude's scratch root (`temp_places` of the Rust engine). Low space
  * shortens the idle time only inside them.
  */
-const lowTempRoots = () => [platform.userTempDir?.() ?? (process.platform === "darwin" ? null : tmpdir()), "/tmp", platform.scratchRoot?.()].map((p) => p && realOr(p)).filter(Boolean);
+const lowTempRoots = () => [userTemp() ?? (process.platform === "darwin" ? null : tmpdir()), "/tmp", platform.scratchRoot?.()].map((p) => p && rootOr(p)).filter(Boolean);
 
 /** The rules that take a folder whole for its age alone. */
 const WHOLE_BY_AGE = new Set(["no-rule-folder", "temp-entries", "private-tmp-folders"]);
 
 const scratchOf = (it) => {
 	const root = it.scratchRoot ?? platform.scratchRoot?.();
-	return root ? realOr(root) : null;
+	return root ? rootOr(root) : null;
 };
 
 /** True when the folder holds a temp place or the scratch root, or is one of the scratch root's group folders. */
@@ -275,8 +295,8 @@ function placeMarks(kind, it) {
 	if (!path) return;
 	const places = [
 		[scratchOf(it), "session-scratch"],
-		[realOr(platform.userTempDir?.() ?? tmpdir()), "temp-entries"],
-		[realOr("/tmp"), "private-tmp-folders"],
+		[rootOr(userTemp() ?? tmpdir()), "temp-entries"],
+		[rootOr("/tmp"), "private-tmp-folders"],
 	];
 	const place = places.find(([root]) => root && path !== root && within(path, root))?.[1];
 	const entry = rules.get(place);
