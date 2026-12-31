@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApi } from "./api.mjs";
+import { leftAloneOfRows } from "./left-alone.mjs";
 import { jsonlLog } from "./jsonl-log.mjs";
 import { label } from "./names.mjs";
 import { readJson } from "./state-file.mjs";
@@ -87,14 +88,12 @@ function numbersFromLog(lines, status, from, to) {
 	const cpuMid = mids(self.map((s) => s.cpuPct));
 	const rows = status?.rows ?? [];
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
-	const left = rows.flatMap((r) => ["kept", "never", "backstop"].map((s) => [r.bytes?.[s], r.sized?.[s], Array.isArray(r[s]) ? r[s].length : r.counts?.[s]]));
-	// Only a walk that sized every left-alone folder gives the number; a sum over the sized ones is a floor.
-	const allSized = sum(left.map((x) => x[1])) >= sum(left.map((x) => x[2]));
+	const left = leftAloneOfRows(rows);
 	return {
 		right: right.length,
 		wrong: removes.length + ends.size - right.length,
 		missed: walked ? sum(rows.map((r) => r.counts?.clearable)) : null,
-		"left-alone": walked && allSized && sum(left.map((x) => x[1])) ? round(sum(left.map((x) => x[0])) / 1e9, 2) : null,
+		"left-alone": walked ? left.gb : null,
 		"disk-freed": sum(right.filter((l) => l.act.act === "remove").map((l) => l.act.freedBytes)),
 		"memory-used": memMid,
 		"processor-used": cpuMid === null ? null : round(cpuMid, 2),

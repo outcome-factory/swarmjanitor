@@ -470,8 +470,12 @@ pub fn script_numbers(
             .flat_map(|r| ["kept", "never", "backstop"].map(|s| fin(member(r, g, s)))))
     };
     let (bytes, sized, counts) = (left("bytes"), left("sized"), left("counts"));
-    // Only a walk that sized every left-alone folder gives the number; a sum over the sized ones is a floor.
-    let all_sized = sized >= counts;
+    // Measured when every folder is sized, else the mean of the sized times the folders found (src/left-alone.mjs).
+    let left_alone_gb = if sized >= counts {
+        bytes
+    } else {
+        bytes / sized * counts
+    };
     let right_sum = |what: &str, field: &str| {
         sum(right
             .iter()
@@ -482,7 +486,7 @@ pub fn script_numbers(
         Some(right.len() as f64),
         Some((removes.len() + ends.len()) as f64 - right.len() as f64),
         walked.then(|| sum(rows.iter().map(|r| fin(member(r, "counts", "clearable"))))),
-        (walked && all_sized && sized != 0.0).then(|| round_to(bytes / 1e9, 2)),
+        (walked && sized > 0.0 && counts > 0.0).then(|| round_to(left_alone_gb / 1e9, 2)),
         Some(right_sum("remove", "freedBytes")),
         (!peaks.is_empty()).then(|| peaks.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
         (!cpus.is_empty()).then(|| round_to(cpus.iter().sum::<f64>() / cpus.len() as f64, 2)),
@@ -586,7 +590,15 @@ fn walk_numbers(status: Option<&Json>) -> Result<(f64, Option<f64>), Refused> {
             found += fin(member(row, "counts", st)).unwrap_or(0.0);
         }
     }
-    let gb = (sized != 0.0 && sized >= found).then(|| round_to(bytes / 1e9, 2));
+    // Measured when every folder is sized, else the mean of the sized times the folders found (src/left-alone.mjs).
+    let gb = (sized > 0.0 && found > 0.0).then(|| {
+        let total = if sized >= found {
+            bytes
+        } else {
+            bytes / sized * found
+        };
+        round_to(total / 1e9, 2)
+    });
     Ok((missed, gb))
 }
 
