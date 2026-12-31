@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use swarmjanitor::chk_scores::{
-    app_log, du_bytes, run, score_check, script_log, space_readings, Numbers, Reading, CASES,
+    app_log, du_bytes, run, score_check, script_log, space_check, space_readings, Numbers, Reading,
+    CASES,
 };
 use swarmjanitor::json::{parse, Json};
 
@@ -233,7 +234,7 @@ fn row(agent: Option<&str>, session: Option<&str>, path: &str, bytes: u64) -> St
 
 fn readings(rows: &[String], measure: &dyn Fn(&str) -> Option<f64>) -> Vec<Reading> {
     let status = parse(&format!("{{\"rows\":[{}]}}", rows.join(","))).unwrap();
-    space_readings(Some(&status), &mut |p| measure(p)).unwrap()
+    space_readings(Some(&status), &mut |p| measure(p), &mut |_, _| false, NOW).unwrap()
 }
 
 fn sizes(p: &str) -> Option<f64> {
@@ -298,6 +299,52 @@ fn a_folder_gone_at_measure_time_leaves_both_sums() {
     });
     assert!(r[2].ok);
     assert_eq!((r[0].view_bytes, r[0].measured_bytes), (400.0, 400.0));
+}
+
+fn grown_status() -> Json {
+    parse(&format!(
+        "{{\"at\":\"2026-12-31T05:00:00Z\",\"rows\":[{},{}]}}",
+        row(Some("desktop"), Some("s1"), "/a/one", 600),
+        row(Some("board"), Some("s2"), "/a/two", 400)
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_folder_that_grows_between_the_walk_and_the_measure_leaves_the_comparison() {
+    let status = grown_status();
+    let grown = |p: &str| Some(if p == "/a/one" { 5000.0 } else { 400.0 });
+    let r = space_readings(
+        Some(&status),
+        &mut |p| grown(p),
+        &mut |p, _| p == "/a/one",
+        NOW,
+    )
+    .unwrap();
+    assert!(r.iter().all(|r| r.ok));
+    // The same growth with no change seen is a wrong size and fails.
+    let r = space_readings(Some(&status), &mut |p| grown(p), &mut |_, _| false, NOW).unwrap();
+    assert!(r.iter().all(|r| !r.ok));
+}
+
+#[test]
+fn a_failed_check_logs_the_view_both_sizes_and_both_times_and_no_path() {
+    let dir = copy("space-empty");
+    let status = format!(
+        "{{\"at\":\"2026-12-31T05:00:00Z\",\"rows\":[{}]}}",
+        row(Some("desktop"), Some("s1"), "/a/one", 600)
+    );
+    std::fs::write(dir.join("status.json"), status).unwrap();
+    let at = 1_798_693_800_000; // 2026-12-31T05:10:00Z
+    space_check(&dir, at, &mut |_| Some(5000.0), &mut |_, _| false).unwrap();
+    let log = std::fs::read_to_string(dir.join("space-check.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        lines[0],
+        "{\"view\":\"agent\",\"viewBytes\":600,\"measuredBytes\":5000,\"viewAt\":\"2026-12-31T05:00:00.000Z\",\"measuredAt\":\"2026-12-31T05:10:00.000Z\",\"unknownPct\":0}"
+    );
+    assert!(!log.contains("/a/"));
 }
 
 #[test]
