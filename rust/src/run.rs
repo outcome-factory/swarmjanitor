@@ -417,8 +417,9 @@ fn keep_group(why: &str) -> String {
     why[..end].trim().chars().take(60).collect()
 }
 
-fn note_keep(reasons: &mut BTreeMap<String, i64>, why: &str) {
-    let group = keep_group(why);
+/// The reason of a keep, with the rule that asked it in brackets, so a keep can be traced to its rule.
+fn note_keep(reasons: &mut BTreeMap<String, i64>, why: &str, rule: Option<&str>) {
+    let group = format!("{} [{}]", keep_group(why), rule.unwrap_or("no rule"));
     // A judge with more than 24 distinct reasons counts the rest together, so the map stays small.
     let key = if reasons.len() >= 24 && !reasons.contains_key(&group) {
         "other".to_string()
@@ -465,7 +466,11 @@ impl Tally {
                 self.judged += 1;
                 self.reused += 1;
                 self.kept += 1;
-                note_keep(&mut self.reasons, "kept by an earlier walk");
+                note_keep(
+                    &mut self.reasons,
+                    "kept by an earlier walk",
+                    rule_of(path).as_deref(),
+                );
                 continue;
             }
             if !self.begun {
@@ -475,7 +480,8 @@ impl Tally {
             let mut pacer = Pacer::new(&mut *hot, &mut *rest);
             pacer.before_folder();
             self.judged += 1;
-            let answer = j.ask_rule(path, rule_of(path).as_deref()).0;
+            let rule = rule_of(path);
+            let answer = j.ask_rule(path, rule.as_deref()).0;
             if let Some(node) = part.node_keeps.get(path) {
                 report.compare(path, node, &answer, folder_print(path).as_deref());
             }
@@ -486,7 +492,7 @@ impl Tally {
                 Verdict::Remove(_) => self.would_remove += 1,
                 Verdict::Keep(why) | Verdict::Pause(why) => {
                     self.kept += 1;
-                    note_keep(&mut self.reasons, &why);
+                    note_keep(&mut self.reasons, &why, rule.as_deref());
                     self.kept_at.insert(crate::owners::fnv1a(path), now);
                 }
             }
@@ -827,7 +833,8 @@ fn walk_once<W: Write>(
                 pacer.before_folder();
                 judged += 1;
                 let before = owns.then(|| folder_print(path)).flatten();
-                let answer = j.ask_rule(path, rule_of(path).as_deref());
+                let rule = rule_of(path);
+                let answer = j.ask_rule(path, rule.as_deref());
                 if let Some(node) = slow.node_keeps.get(path) {
                     report.compare(path, node, &answer.0, folder_print(path).as_deref());
                 }
@@ -839,7 +846,7 @@ fn walk_once<W: Write>(
                     Verdict::Remove(_) => would_remove += 1,
                     Verdict::Keep(why) | Verdict::Pause(why) => {
                         kept_by_judge += 1;
-                        note_keep(&mut reasons, why);
+                        note_keep(&mut reasons, why, rule.as_deref());
                     }
                 }
                 if owns {

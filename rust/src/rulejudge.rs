@@ -22,6 +22,10 @@ pub fn gate_folder(rule_name: &str, verdict: Verdict) -> Verdict {
     if !matches!(verdict, Verdict::Remove(_)) {
         return verdict;
     }
+    // The no-rule folder is no entry of the facts: the folder judge's own questions are its whole rule.
+    if rule_name == "no-rule-folder" {
+        return verdict;
+    }
     let ported = crate::foldrules::folder_ported().contains(&rule_name);
     match rule(rule_name) {
         Some(r) if r.folder && !ported => Verdict::Keep(format!(
