@@ -2,11 +2,11 @@
 // and an invented machine (the probes are given, so no program or folder of the test machine is read).
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { scratchDir } from "./_lib/scratch-dir.mjs";
-import { outsideCheck, outsideReason, seconds } from "../src/outside-check.mjs";
+import { leftAloneGb, outsideCheck, outsideReason, seconds } from "../src/outside-check.mjs";
 import { readResults } from "../src/results.mjs";
 
 const NOW = Date.UTC(2026, 11, 24, 12, 0, 0);
@@ -41,7 +41,7 @@ test("outside check: each number has a node, rust and outside value, and a reaso
 	const dir = setup();
 	const r = await outsideCheck({ dir, now: NOW, probes, write: false });
 	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
-	assert.equal(r.lines.length, 9);
+	assert.equal(r.lines.length, 11);
 	assert.equal(by["programs-stopped"].outside, 2);
 	assert.equal(by["programs-stopped"].rust, 3);
 	assert.equal(by["programs-stopped"].ok, false);
@@ -69,7 +69,7 @@ test("outside check: the lines go to results.jsonl as check outside, engine rust
 	const dir = setup();
 	await outsideCheck({ dir, now: NOW, probes });
 	const lines = readResults(dir).filter((l) => l.check === "outside");
-	assert.equal(lines.length, 9);
+	assert.equal(lines.length, 11);
 	assert.ok(lines.every((l) => l.engine === "rust" && typeof l.ok === "boolean" && typeof l.reason === "string"));
 });
 
@@ -96,4 +96,81 @@ test("outside check: memory and processor agree within a band of a moving readin
 	assert.equal(by["memory-used"].ok, true);
 	assert.equal(by["processor-used"].ok, true);
 	assert.equal(by["programs-stopped"].ok, false);
+});
+
+const ALL = ["right", "wrong", "missed", "left-alone", "disk-freed", "memory-used", "processor-used", "memory-cleared", "programs-stopped", "processor-recovered", "hot-times"];
+
+/** A log, a walk and an invented machine that give a value on both sides of every one of the 11 numbers. */
+function fullSetup() {
+	const dir = scratchDir("outside-check-all");
+	const lines = [
+		{ at: iso(NOW - 40 * 24 * HOUR), engine: "rust", event: "events" },
+		act(2, { act: "end", subject: "process", rule: "orphan", target: "11 (alpha)", freedMb: 100, freedCpuPct: 12.5 }),
+		act(1, { act: "remove", subject: "folder", rule: "temp", target: "/t/gone", freedBytes: 1000 }),
+		{ at: iso(NOW - 3 * HOUR), memorySpell: { start: iso(NOW - 3 * HOUR), end: iso(NOW - 3 * HOUR + 60_000) } },
+		{ at: iso(NOW - 3 * HOUR), memorySpell: { start: iso(NOW - 3 * HOUR + 1000), end: iso(NOW - 3 * HOUR + 60_500) } },
+		{ at: iso(NOW - 2 * HOUR), cpuSpell: { start: iso(NOW - 2 * HOUR), end: iso(NOW - 2 * HOUR + 60_000) } },
+		{ at: iso(NOW - 30 * 60_000), engine: "rust", self: { rssMb: 41, peakMb: 42, cpuPct: 10 } },
+	];
+	writeFileSync(join(dir, "rust.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	writeFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: iso(NOW - 40 * 24 * HOUR), start: true })}\n`);
+	const row = { agent: "a", session: "s", kind: "k", counts: { clearable: 100, kept: 2, never: 0, backstop: 0 }, bytes: { kept: 3e9 }, sized: { kept: 2 }, clearable: ["/c/1", "/c/2", "/c/3", "/c/4"], kept: ["/k/1", "/k/2"] };
+	writeFileSync(join(dir, "status.json"), JSON.stringify({ at: iso(NOW - 10 * 60_000), rows: [row] }));
+	return dir;
+}
+const machine = {
+	pathExists: (p) => p !== "/t/gone",
+	programs: () => new Map(),
+	usage: () => ({ rssMb: 42, cpuSec: 360, upSec: 3600 }),
+	enginePid: () => 7,
+	sizeKb: (paths) => new Map(paths.map((p) => [p, p === "/k/1" ? 2_000_000 : 1_000_000])),
+};
+
+test("outside check: all 11 numbers have a value on both sides and agree", async () => {
+	const dir = fullSetup();
+	const r = await outsideCheck({ dir, now: NOW, probes: machine, write: false });
+	assert.deepEqual(r.lines.map((l) => l.case), ALL);
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	for (const c of ALL) assert.ok(by[c].rust !== null && by[c].outside !== null, `${c}: ${JSON.stringify(by[c])}`);
+	// The 4 listed folders are all there, so the walk's whole count of 100 stands.
+	assert.equal(by.missed.outside, 100);
+	assert.equal(by.missed.rust, 100);
+	assert.equal(by["left-alone"].outside, 3.07);
+	assert.equal(by["processor-recovered"].outside, 12.5);
+	assert.equal(by["hot-times"].outside, 2);
+	assert.equal(by["hot-times"].rust, 2);
+	assert.equal(by["memory-used"].ok, true);
+	assert.equal(by["processor-recovered"].ok, true);
+	assert.equal(by["hot-times"].ok, true);
+});
+
+test("outside check: missed scales the listed folders still on disk to the walk's count", async () => {
+	const dir = fullSetup();
+	const r = await outsideCheck({ dir, now: NOW, probes: { ...machine, pathExists: (p) => !["/t/gone", "/c/1", "/c/2"].includes(p) }, write: false });
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	assert.equal(by.missed.outside, 50);
+	assert.equal(by.missed.ok, false);
+});
+
+test("outside check: left-alone is sized in batches over several runs and is empty until every folder has a size", () => {
+	const dir = scratchDir("outside-du");
+	const many = Array.from({ length: 29 }, (_, i) => `/k/${String(i).padStart(2, "0")}`);
+	const rows = [{ kept: many, never: ["/k/00/in", "/n/1"] }];
+	const asked = [];
+	const probes = { pathExists: () => true, sizeKb: (paths) => (asked.push(paths), new Map(paths.map((p) => [p, 1_000_000]))) };
+	// A budget of 0 sizes nothing; a clock that runs past the budget after one batch of 25 stops there.
+	assert.equal(leftAloneGb({ dir, rows, probes, budgetMs: 0 }), null);
+	assert.equal(asked.length, 0);
+	// The clock reads 0 at the start and at the first batch, then 20 (over the budget of 10).
+	const clock = [0, 0, 20];
+	const first = leftAloneGb({ dir, rows, probes, budgetMs: 10, now: () => clock.shift() ?? 20 });
+	assert.equal(first, null);
+	assert.equal(asked.length, 1);
+	// The nested /k/00/in is inside /k/00 and left out; the first batch holds 25 of the 30 folders.
+	assert.equal(asked[0].length, 25);
+	assert.ok(!asked[0].includes("/k/00/in"));
+	assert.equal(existsSync(join(dir, "outside-du.json")), true);
+	assert.equal(leftAloneGb({ dir, rows, probes }), 30.72);
+	assert.equal(asked.length, 2, "the next run sizes only the 5 left");
+	assert.equal(asked[1].length, 5);
 });

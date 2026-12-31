@@ -29,6 +29,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MARKS } from "./engine.mjs";
 import { FINDS_FINISHED_LABEL, ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
+import { OUTSIDE_CHECK_LABEL, ensureOutsideCheckJob, outsideCheckConfig } from "./outside-check-job.mjs";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
@@ -380,6 +381,13 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		const r = await ensureFindsFinishedJob({ home, root: dirname(dirname(scriptPath)), config: finds, nodePath, ...opts });
 		if (r.error) problems.push(r.error);
 		else if (r.changed || r.reloaded) changes.push(`loaded the job ${FINDS_FINISHED_LABEL}`);
+	}
+
+	const outside = outsideCheckConfig(dir, dirname(dirname(scriptPath)));
+	if (outside) {
+		const r = await ensureOutsideCheckJob({ home, root: dirname(dirname(scriptPath)), config: outside, nodePath, ...opts });
+		if (r.error) problems.push(r.error);
+		else if (r.changed || r.reloaded) changes.push(`loaded the job ${OUTSIDE_CHECK_LABEL}`);
 	}
 
 	const command = hookCommand(nodePath, scriptPath);

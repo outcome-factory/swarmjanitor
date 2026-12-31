@@ -1,4 +1,4 @@
-// `node ops/outside-check.mjs [--dir <settings folder>] [--hours 6|24|168|720]`: measures the scorecard numbers for the Rust engine
+// `node ops/outside-check.mjs [--dir <settings folder>] [--hours 6|24|168|720]`: measures the 11 scorecard numbers for the Rust engine
 // from outside Swarm Janitor and writes one line for each to results.jsonl:
 // `{"at","check":"outside","engine":"rust","case":"<number>","ok":<true when the Rust value agrees with the outside value>,"reason","node","rust","outside"}`.
 //
@@ -11,6 +11,7 @@
 // A number that is empty is false, with the side that is empty named in `reason`.
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { writeJson } from "./state-file.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApi } from "./api.mjs";
@@ -20,7 +21,7 @@ import { FIELD } from "./score-check.mjs";
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
-const OUTSIDE_CASES = ["right", "wrong", "missed", "left-alone", "disk-freed", "memory-used", "processor-used", "memory-cleared", "programs-stopped"];
+const OUTSIDE_CASES = ["right", "wrong", "missed", "left-alone", "disk-freed", "memory-used", "processor-used", "memory-cleared", "programs-stopped", "processor-recovered", "hot-times"];
 const WINDOW = { 6: "6h", 24: "1d", 168: "1w", 720: "1mo" };
 
 /** The lines of one log file, rolled file first; a line that is not JSON is left out. */
@@ -80,6 +81,21 @@ function systemProbes() {
 				return null;
 			}
 		},
+		/** The size in kilobytes of each folder (`du -sk`), by path; a folder `du` cannot read is left out. */
+		sizeKb: (paths) => {
+			const sizes = new Map();
+			let out = "";
+			try {
+				out = execFileSync("du", ["-sk", ...paths], { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"], timeout: 60_000 });
+			} catch (e) {
+				out = String(e?.stdout ?? "");
+			}
+			for (const l of out.split("\n")) {
+				const m = /^(\d+)\t(.*)$/.exec(l);
+				if (m) sizes.set(m[2], Number(m[1]));
+			}
+			return sizes;
+		},
 		/** The id of the Rust engine: the program that holds its lock file open, else null. */
 		enginePid: async (dir) => {
 			const out = await platform.lsof(["-t", join(dir, "rust.lock")]);
@@ -107,9 +123,58 @@ function scorecardOf(dir, files, now, window) {
 	}
 }
 
+const BATCH = 25;
+const DU_BUDGET_MS = 90_000;
+
+/**
+ * The size in gigabytes of every folder the last walk left alone, measured with `du` from outside. A run sizes at most
+ * `BATCH` folders at a time and stops after `budgetMs`; sizes are kept in `outside-du.json` so the next run goes on.
+ * Gives null until every folder has a size. A folder inside another listed folder is counted in the outer one only.
+ */
+export function leftAloneGb({ dir, rows, probes, budgetMs = DU_BUDGET_MS, now = Date.now }) {
+	const all = [...new Set(rows.flatMap((r) => ["kept", "never", "backstop"].flatMap((s) => (Array.isArray(r[s]) ? r[s] : []))))].sort();
+	const paths = [];
+	for (const p of all) if (!paths.length || !p.startsWith(`${paths[paths.length - 1]}/`)) paths.push(p);
+	if (!paths.length) return null;
+	const file = join(dir, "outside-du.json");
+	const old = readJsonFile(file) ?? {};
+	const kept = {};
+	for (const p of paths) if (Number.isFinite(old[p]) && probes.pathExists(p)) kept[p] = old[p];
+	const todo = paths.filter((p) => !(p in kept));
+	const started = now();
+	for (let i = 0; i < todo.length && now() - started < budgetMs; i += BATCH) {
+		const batch = todo.slice(i, i + BATCH);
+		const got = probes.sizeKb(batch);
+		// A folder that is gone is 0; one `du` could not read stays unsized.
+		for (const p of batch) if (got.has(p)) kept[p] = got.get(p);
+		else if (!probes.pathExists(p)) kept[p] = 0;
+	}
+	try {
+		writeJson(file, kept);
+	} catch {
+		/* the sizes are measured again next run */
+	}
+	if (!paths.every((p) => p in kept)) return null;
+	return Math.round((paths.reduce((n, p) => n + kept[p], 0) * 1024) / 1e7) / 100;
+}
+
+/** The spells (memory or CPU) in the raw log that overlap [from, to); two of one kind with start and end within 2 seconds are one. */
+function spellCount(raw, from, to) {
+	const kept = [];
+	for (const k of ["memorySpell", "cpuSpell"]) {
+		const found = raw.map((l) => l[k]).filter(Boolean).filter((s) => Date.parse(s.start) < to && Date.parse(s.end) >= from);
+		found.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+		const mine = [];
+		for (const s of found) if (!mine.some((o) => Math.abs(Date.parse(o.start) - Date.parse(s.start)) <= 2000 && Math.abs(Date.parse(o.end) - Date.parse(s.end)) <= 2000)) mine.push(s);
+		kept.push(...mine);
+	}
+	return kept.length;
+}
+
 /** The outside reading of each number, from the raw Rust log and the machine. */
 async function outsideNumbers({ dir, from, to, probes }) {
 	const raw = rawLines(dir, "rust.log").filter((l) => l.act && typeof l.act === "object" && l.act.done && (l.act.act === "remove" || l.act.act === "end"));
+	const spells = spellCount(rawLines(dir, "rust.log"), from, to);
 	const inWindow = raw.filter((l) => Date.parse(l.at) >= from && Date.parse(l.at) < to);
 	const acts = inWindow.map((l) => ({ ...l.act, t: Date.parse(l.at), n: raw.indexOf(l) }));
 	const removes = acts.filter((a) => a.act === "remove");
@@ -135,22 +200,26 @@ async function outsideNumbers({ dir, from, to, probes }) {
 	const right = goneFolders.length + goneEnds.length;
 	const sum = (xs) => xs.reduce((n, x) => n + (Number.isFinite(x) ? x : 0), 0);
 	const status = readJsonFile(join(dir, "status.json"));
-	const listed = (status?.rows ?? []).flatMap((r) => r.clearable ?? []);
+	const rows = status?.rows ?? [];
+	const listed = rows.flatMap((r) => r.clearable ?? []);
+	// The walk lists only a part of its clearable folders but counts all of them: the listed ones still on disk, as a share of the listed, apply to the count.
+	const counted = rows.reduce((n, r) => n + (Number.isFinite(r.counts?.clearable) ? r.counts.clearable : 0), 0);
+	const stillThere = listed.filter((p) => probes.pathExists(p)).length;
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
 	const pid = await probes.enginePid(dir);
 	const use = pid ? probes.usage(pid) : null;
 	return {
 		right,
 		wrong: total - right,
-		// The walk lists at most a part of its clearable folders: the ones still on disk are a floor, not the number.
-		missed: walked && listed.length ? listed.filter((p) => probes.pathExists(p)).length : null,
-		// Sizing every left-alone folder from outside takes `du` over tens of thousands of folders: not run here.
-		"left-alone": null,
+		missed: walked && listed.length ? Math.round((stillThere / listed.length) * Math.max(counted, listed.length)) : null,
+		"left-alone": walked ? leftAloneGb({ dir, rows, probes }) : null,
 		"disk-freed": sum(goneFolders.map((a) => a.freedBytes)),
 		"memory-used": use ? Math.round(use.rssMb) : null,
 		"processor-used": use?.upSec ? Math.round((use.cpuSec / use.upSec) * 10_000) / 100 : null,
 		"memory-cleared": sum(goneEnds.map((a) => a.freedMb)),
 		"programs-stopped": stopped.length,
+		"processor-recovered": Math.round(sum(goneEnds.map((a) => a.freedCpuPct)) * 10) / 10,
+		"hot-times": spells,
 	};
 }
 
@@ -165,7 +234,7 @@ const readJsonFile = (f) => {
 const empty = (x) => x === null || x === undefined;
 // A count or a sum must match exactly. Memory and processor are readings of a moving program: the app's number is the
 // highest line or the mean of lines over the window, the outside one a single `ps` reading, so they agree within a band.
-const BAND = { "memory-used": { abs: 2, rel: 0.25 }, "processor-used": { abs: 0.5, rel: 0.5 } };
+const BAND = { "memory-used": { abs: 2, rel: 0.25 }, "processor-used": { abs: 0.5, rel: 0.5 }, missed: { abs: 5, rel: 0.05 }, "left-alone": { abs: 0.05, rel: 0.1 } };
 const same = (a, b, c) => {
 	if (empty(a) || empty(b)) return false;
 	const band = BAND[c];
@@ -182,7 +251,7 @@ export function outsideReason(rust, outside, node, ok) {
 }
 
 /**
- * Measures the nine numbers for the last `hours` and adds one `outside` line for each. Gives `{ lines, node, rust, outside }`.
+ * Measures the 11 numbers for the last `hours` and adds one `outside` line for each. Gives `{ lines, node, rust, outside }`.
  * `write: false` measures without adding lines.
  */
 export async function outsideCheck({ dir, hours = 24, now = Date.now(), probes = systemProbes(), write = true }) {
