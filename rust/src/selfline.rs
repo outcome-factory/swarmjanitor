@@ -60,7 +60,10 @@ mod tests {
         assert_eq!(c.due(0, 1 << 20, 1 << 20, 0.0), None);
         assert_eq!(c.due(59_000, 1 << 20, 1 << 20, 10.0), None);
         let l = c.due(60_000, 3 << 20, 4 << 20, 600.0).unwrap();
-        assert_eq!(l, r#"{"engine":"rust","self":{"rssMb":3,"peakMb":4,"cpuPct":1}}"#);
+        assert_eq!(
+            l,
+            r#"{"engine":"rust","self":{"rssMb":3,"peakMb":4,"cpuPct":1}}"#
+        );
     }
 
     #[test]
