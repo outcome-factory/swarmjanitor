@@ -930,12 +930,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
-	outsideJob({ home: dirname(dir), dir, commit })
-		.then((r) => r.error && log({ outsideJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
-		.catch((e) => log({ outsideJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
-	findsJob({ home: dirname(dir), dir })
-		.then((r) => r.error && log({ findsJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
-		.catch((e) => log({ findsJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
+	// While the setting names the Rust engine, its `checks` and `errtickets` programs hold these jobs (rust/src/bin/checks.rs): the engine loads no Node job.
+	if (!rustCleans()) {
+		outsideJob({ home: dirname(dir), dir, commit })
+			.then((r) => r.error && log({ outsideJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
+			.catch((e) => log({ outsideJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
+		findsJob({ home: dirname(dir), dir })
+			.then((r) => r.error && log({ findsJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
+			.catch((e) => log({ findsJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
+		checkTickets();
+	}
 	const alarmFinds = () => {
 		try {
 			const text = findsAlarm({ home: dirname(dir), dir });
@@ -954,7 +958,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	alarmFinds();
 	alarmOutside();
-	checkTickets();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
 	const held = { load: () => readJson(peakFile), save: (o) => writeJson(peakFile, o) };
@@ -1022,7 +1025,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				}
 			};
 			// The score check goes first: a throw or a stall in a step below must not leave the 11 numbers unwritten for hours.
-			await attempt("scoreHour", () => scoreHour({ dir }));
+			if (!rustCleans()) await attempt("scoreHour", () => scoreHour({ dir }));
 			cache.data.hourAt = Date.now();
 			const line = await hour();
 			if (line && !stopped) log({ selfHour: line });
@@ -1052,10 +1055,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (claimed && !stopped) log({ claimHour: claimed });
 			rotateEngineLogs(dir);
 			removals.hour();
-			await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
-			await attempt("spaceHour", () => spaceHour({ dir }));
-			await attempt("helpHour", () => checkHelp(dir));
-			if (!stopped) await checkTickets();
+			// While the setting names the Rust engine, the `checks` program (rust/src/bin/checks.rs) runs these five checks and the error-ticket program runs the tickets, each in its own process.
+			if (!rustCleans()) {
+				await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
+				await attempt("spaceHour", () => spaceHour({ dir }));
+				await attempt("helpHour", () => checkHelp(dir));
+				if (!stopped) await checkTickets();
+			}
 		});
 	const hourNext = () => {
 		if (stopped) return;

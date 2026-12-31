@@ -28,6 +28,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MARKS } from "./engine.mjs";
+import { readEngine } from "./engine-switch.mjs";
 import { FINDS_FINISHED_LABEL, ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { OUTSIDE_CHECK_LABEL, ensureOutsideCheckJob, outsideCheckConfig } from "./outside-check-job.mjs";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
@@ -234,10 +235,14 @@ function buildProbe(root, swift) {
 
 /** The Rust engine the Rust job starts. */
 export const rustBinary = (root) => join(root, "rust", "target", "release", "swarmjanitor-rs");
+/** The hourly checks program (rust/src/bin/checks.rs): it runs every check that writes results.jsonl, with no Node, and `install` loads its hourly agent. */
+export const checksBinary = (root) => join(root, "rust", "target", "release", "checks");
+export const errticketsBinary = (root) => join(root, "rust", "target", "release", "errtickets");
+export const CHECKS_LABEL = "dev.swarmjanitor.checks";
 /** Where a Mac keeps cargo; launchd's PATH holds none of them. */
 const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
 /** The build command: at the lowest priority (nice 19), from the locked dependencies only. */
-export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked", "--bin", "swarmjanitor-rs"] });
+export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked", "--bin", "swarmjanitor-rs", "--bin", "checks", "--bin", "errtickets"] });
 /** The real build; throws "cargo not found" (code ENOCARGO) when no cargo is installed. */
 function defaultCargo({ cwd, home = homedir() }) {
 	const cargo = cargoPaths(home).find((p) => existsSync(p));
@@ -307,7 +312,26 @@ export async function ensureRustJob({ home, dir = settingsDir(home), root, auto 
 	const binary = rustBinary(root);
 	if (!existsSync(binary)) return { changes: [], problems: [] };
 	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir, facts: join(root, "src", "facts.json") }), { launchctl, uid, wait });
-	return { changes: r.changed ? [`loaded the job ${RUST_LABEL}`] : [], problems: r.error ? [r.error] : [] };
+	const changes = r.changed ? [`loaded the job ${RUST_LABEL}`] : [];
+	const problems = r.error ? [r.error] : [];
+	// The hourly checks agent: loaded by the program itself (it also takes down the Node agents it replaces) when its agent file does not name this binary yet.
+	const checks = checksBinary(root);
+	if (home === homedir() && readEngine(dir) === "rust" && existsSync(checks)) {
+		const plist = join(home, "Library", "LaunchAgents", `${CHECKS_LABEL}.plist`);
+		let named = false;
+		try {
+			named = readFileSync(plist, "utf8").includes(`<string>${checks}</string>`);
+		} catch {}
+		if (!named) {
+			try {
+				execFileSync(checks, ["install"], { stdio: "ignore", timeout: 30_000 });
+				changes.push(`loaded the job ${CHECKS_LABEL}`);
+			} catch (e) {
+				problems.push(`${CHECKS_LABEL}: ${String(e?.message ?? e).split("\n")[0]}`);
+			}
+		}
+	}
+	return { changes, problems };
 }
 
 /** The Mac app's bundle, or null when it is not installed. */
@@ -367,24 +391,32 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		else if (r.changed) changes.push(`loaded the job ${label}`);
 	}
 	const rustJob = await ensureRustJob({ home, dir, root, ...opts });
+	// On the real home, with the Rust engine named and its programs built, the checks and the error-ticket pass run as Rust programs: no Node job is loaded for them.
+	const rustChecks = home === homedir() && readEngine(dir) === "rust" && existsSync(checksBinary(root));
 	changes.push(...rustJob.changes);
 	problems.push(...rustJob.problems);
 	const tickets = errorTicketsConfig(dir);
-	if (tickets) {
+	if (tickets && rustChecks && !tickets.error && existsSync(errticketsBinary(root))) {
+		try {
+			execFileSync(errticketsBinary(root), ["install", "--parent", tickets.parent, "--posthog-key-ref", tickets.posthogKeyRef, "--linear-key-file", tickets.linearKeyFile, ...(tickets.env ? ["--env", tickets.env] : [])], { stdio: "ignore", timeout: 30_000 });
+		} catch (e) {
+			problems.push(`${ERROR_TICKETS_LABEL}: ${String(e?.message ?? e).split("\n")[0]}`);
+		}
+	} else if (tickets) {
 		const r = await ensureErrorTicketsJob({ home, root: dirname(dirname(scriptPath)), config: tickets, nodePath, ...opts });
 		if (r.error) problems.push(r.error);
 		else if (r.changed || r.reloaded) changes.push(`loaded the job ${ERROR_TICKETS_LABEL}`);
 	}
 
 	const finds = findsFinishedConfig(dir, dirname(dirname(scriptPath)));
-	if (finds) {
+	if (finds && !rustChecks) {
 		const r = await ensureFindsFinishedJob({ home, root: dirname(dirname(scriptPath)), config: finds, nodePath, ...opts });
 		if (r.error) problems.push(r.error);
 		else if (r.changed || r.reloaded) changes.push(`loaded the job ${FINDS_FINISHED_LABEL}`);
 	}
 
 	const outside = outsideCheckConfig(dir, dirname(dirname(scriptPath)));
-	if (outside) {
+	if (outside && !rustChecks) {
 		const r = await ensureOutsideCheckJob({ home, root: dirname(dirname(scriptPath)), config: outside, nodePath, ...opts });
 		if (r.error) problems.push(r.error);
 		else if (r.changed || r.reloaded) changes.push(`loaded the job ${OUTSIDE_CHECK_LABEL}`);

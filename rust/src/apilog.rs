@@ -74,8 +74,60 @@ pub struct Ev {
 /// The `self` lines of one window, kept as sums: those of the Rust engine stand for the app when it wrote any.
 #[derive(Clone, Default)]
 pub struct SelfSum {
-    /// Index 0: the lines of the Node engine, 1: those of the Rust engine. (peak memory, memory count, cpu sum, cpu count)
-    pub part: [(f64, usize, f64, usize); 2],
+    /// Index 0: the lines of the Node engine, 1: those of the Rust engine.
+    pub part: [SelfPart; 2],
+}
+
+/// A tally of numbers by value: the median of many readings with few distinct values, in memory of their count.
+#[derive(Clone, Default)]
+pub struct Tally(std::collections::HashMap<u64, usize>);
+
+impl Tally {
+    fn add(&mut self, x: f64) {
+        *self.0.entry(x.to_bits()).or_insert(0) += 1;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The median as `median` of src/after.mjs: the middle one, or the mean of the two middle ones to one decimal.
+    fn median(&self) -> Option<f64> {
+        let mut v: Vec<(f64, usize)> = self
+            .0
+            .iter()
+            .map(|(b, n)| (f64::from_bits(*b), *n))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: usize = v.iter().map(|x| x.1).sum();
+        if total == 0 {
+            return None;
+        }
+        let at = |k: usize| {
+            let mut seen = 0;
+            for (x, n) in &v {
+                seen += n;
+                if k < seen {
+                    return *x;
+                }
+            }
+            v[v.len() - 1].0
+        };
+        Some(if total % 2 == 1 {
+            at((total - 1) / 2)
+        } else {
+            js_round((at(total / 2 - 1) + at(total / 2)) / 2.0 * 10.0) / 10.0
+        })
+    }
+}
+
+/// The numbers of the `self` lines of one engine in one window.
+#[derive(Clone, Default)]
+pub struct SelfPart {
+    /// Lines with a memory number (`peakMb` or `rssMb`): the lines that make the app's memory known.
+    pub mem_lines: usize,
+    pub rss: Tally,
+    pub cpu: Tally,
 }
 
 pub struct Log {
@@ -300,13 +352,17 @@ pub fn read(dir: &Path, wins: &[Win]) -> Log {
                     continue;
                 }
                 let part = &mut selfs[i].part[usize::from(rust)];
-                if let Some(m) = num(s.get("peakMb")).or_else(|| num(s.get("rssMb"))) {
-                    part.0 = if part.1 == 0 { m } else { part.0.max(m) };
-                    part.1 += 1;
+                if num(s.get("peakMb"))
+                    .or_else(|| num(s.get("rssMb")))
+                    .is_some()
+                {
+                    part.mem_lines += 1;
+                }
+                if let Some(m) = num(s.get("rssMb")) {
+                    part.rss.add(m);
                 }
                 if let Some(c) = num(s.get("cpuPct")) {
-                    part.2 += c;
-                    part.3 += 1;
+                    part.cpu.add(c);
                 }
             }
         }
@@ -485,8 +541,8 @@ pub struct After {
     pub paused: f64,
     pub removed: f64,
     pub spells: f64,
-    pub peak_mb: Option<f64>,
-    pub mean_cpu: Option<f64>,
+    pub median_mb: Option<f64>,
+    pub median_cpu: Option<f64>,
     pub hot: Vec<Point>,
 }
 
@@ -512,8 +568,8 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
         paused: 0.0,
         removed: 0.0,
         spells: (mem.len() + cpu.len()) as f64,
-        peak_mb: None,
-        mean_cpu: None,
+        median_mb: None,
+        median_cpu: None,
         hot: Vec::new(),
     };
     if !out.covered {
@@ -581,16 +637,15 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
     out.freed_cpu = js_round(out.freed_cpu * 10.0) / 10.0;
     // The engine that cleans reads its own lines: the Rust engine's, when it wrote any in the window.
     let s = &log.selfs[i];
-    let part = if s.part[1].1 > 0 || s.part[1].3 > 0 {
-        s.part[1]
+    let part = if s.part[1].mem_lines > 0 || !s.part[1].cpu.is_empty() {
+        &s.part[1]
     } else {
-        s.part[0]
+        &s.part[0]
     };
-    if part.1 > 0 {
-        out.peak_mb = Some(part.0);
-        if part.3 > 0 {
-            out.mean_cpu = Some(js_round(part.2 / part.3 as f64 * 100.0) / 100.0);
-        }
+    // The median of the self lines in the window, as the Node scorecard gives it (medianMb, medianCpuPct).
+    if part.mem_lines > 0 {
+        out.median_mb = part.rss.median();
+        out.median_cpu = part.cpu.median().map(|c| js_round(c * 100.0) / 100.0);
     }
     out
 }

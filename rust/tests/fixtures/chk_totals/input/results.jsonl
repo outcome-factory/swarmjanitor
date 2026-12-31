@@ -1,0 +1,3 @@
+{"at":"2026-12-20T03:00:00.000Z","check":"removals","engine":"node","n":1,"stops":0}
+{"at":"2026-12-20T03:00:00.000Z","check":"history-hour","case":"2026-12-20T02","ok":true}
+{"at":"bad","check":"history-hour","case":"2026-12-20T09","ok":true}
