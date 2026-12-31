@@ -992,6 +992,8 @@ pub fn parse_du(out: &str) -> HashMap<String, f64> {
 /// The real machine.
 pub struct SystemProbes;
 
+/// The longest a walk runs before it stamps its status file: a removal this much before `at` may be its own.
+const WALK_SPAN_MS: f64 = 30.0 * 60_000.0;
 const PROGRAM_TIMEOUT: Duration = Duration::from_secs(30);
 const LSOF_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -1039,11 +1041,12 @@ impl Probes for SystemProbes {
     }
     fn usage(&self, pid: f64) -> Option<Usage> {
         let id = num_str(pid);
-        let (_, first_cpu) = ps_once(&id)?;
+        // A job at the lowest priority can lose one `ps` to a busy machine: each reading gets one more try.
+        let (_, first_cpu) = ps_once(&id).or_else(|| ps_once(&id))?;
         // Each time is taken when its `ps` has answered, so a slow start of a low-priority job leaves the window true.
         let t0 = Instant::now();
         std::thread::sleep(Duration::from_millis(SELF_WINDOW_MS));
-        let (rss_mb, last_cpu) = ps_once(&id)?;
+        let (rss_mb, last_cpu) = ps_once(&id).or_else(|| ps_once(&id))?;
         let window_sec = t0.elapsed().as_millis() as f64 / 1000.0;
         let footprint_mb = run_program("footprint", &["-p", &id], PROGRAM_TIMEOUT)
             .filter(|r| r.ok)
@@ -1373,11 +1376,12 @@ fn outside_numbers(dir: &Path, from: f64, to: f64, probes: &dyn Probes) -> Resul
         n + finite(get(field(r, "counts"), "clearable")).unwrap_or(0.0)
     });
     let at = date_parse(get(status.as_ref(), "at"));
-    // A listed folder the engine removed after the walk was missed by the walk too: it counts with the folders still
-    // there, so both sides count the folders the walk found.
+    // A listed folder the engine removed during the walk (it removes as it judges and stamps `at` when it ends) or after
+    // it was found by the walk too: it counts with the folders still there, so both sides count the folders the walk
+    // found.
     let removed_since: HashSet<&str> = removes
         .iter()
-        .filter(|&&n| t_of(n) >= at)
+        .filter(|&&n| t_of(n) >= at - WALK_SPAN_MS)
         .filter_map(|&n| match get(act(n), "target") {
             Some(Json::Str(p)) => Some(p.as_str()),
             _ => None,
@@ -1395,9 +1399,17 @@ fn outside_numbers(dir: &Path, from: f64, to: f64, probes: &dyn Probes) -> Resul
     let mut n: Numbers = [None; 11];
     n[RIGHT] = Some(right as f64);
     n[WRONG] = Some(total as f64 - right as f64);
-    n[MISSED] = (walked && !listed.is_empty()).then(|| {
-        js_round(still_there as f64 / listed.len() as f64 * counted.max(listed.len() as f64))
-    });
+    n[MISSED] = if !walked {
+        None
+    } else if listed.is_empty() {
+        // The walk found none and listed none: 0 is the outside reading too. A count with no listed folder cannot be
+        // read from outside.
+        (counted == 0.0).then_some(0.0)
+    } else {
+        Some(js_round(
+            still_there as f64 / listed.len() as f64 * counted.max(listed.len() as f64),
+        ))
+    };
     n[LEFT_ALONE] = if walked {
         left_alone_of(dir, &rows, probes, DU_BUDGET_MS)?
     } else {
@@ -2120,7 +2132,8 @@ mod tests {
         // 3 of 4 listed were there at the walk: 3 / 4 of 166, rounded.
         assert_eq!(by(&r, "missed").outside, Some(125.0));
         assert_eq!(by(&r, "missed").rust, Some(166.0));
-        // A folder removed before the walk does not count as found by it.
+        // The walk removes folders as it judges them and stamps its status when it ends: a removal in the minutes
+        // before the stamp is one of the walk's own, and the folder was found by it.
         let text = status_text(
             2,
             "[\"/c/1\",\"/c/2\",\"/c/3\",\"/c/4\"]",
@@ -2132,7 +2145,41 @@ mod tests {
         );
         std::fs::write(dir.join("status.json"), text).unwrap();
         let r = check(&dir, &probes);
-        assert_eq!(by(&r, "missed").outside, Some(42.0));
+        assert_eq!(by(&r, "missed").outside, Some(125.0));
+        // A removal hours before the walk does not count as found by it.
+        add_lines(
+            &dir,
+            "rust.log",
+            &[act_at(
+                NOW - 3 * H,
+                "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/c/4\",\"freedBytes\":1",
+            )],
+        );
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "missed").outside, Some(125.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missed_is_zero_on_both_sides_when_the_walk_found_and_listed_none() {
+        let dir = full_setup("missedzero");
+        std::fs::write(
+            dir.join("status.json"),
+            status_text(10, "[]", 0, "[]", 0, 0, 0),
+        )
+        .unwrap();
+        let r = check(&dir, &machine());
+        assert_eq!(by(&r, "missed").rust, Some(0.0));
+        assert_eq!(by(&r, "missed").outside, Some(0.0));
+        assert!(by(&r, "missed").ok);
+        // A count with no listed folder cannot be read from outside: it stays empty, never the app's number.
+        std::fs::write(
+            dir.join("status.json"),
+            status_text(10, "[]", 7, "[]", 0, 0, 0),
+        )
+        .unwrap();
+        let r = check(&dir, &machine());
+        assert_eq!(by(&r, "missed").outside, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
