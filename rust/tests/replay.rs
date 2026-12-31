@@ -295,3 +295,34 @@ fn a_folder_changed_while_the_engine_was_off_is_judged_again_and_a_lost_history_
     assert_eq!(lost, all);
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// A start with no stored id keeps the mark of its walk at once, so a restart during that walk replays from it.
+#[test]
+fn a_lost_start_keeps_the_mark_before_its_walk_ends() {
+    let (base, root, file) = scene("keep");
+    let started = |f: &Path| {
+        let done = replay::resume(f, std::slice::from_ref(&root), &db, 100, &mut |_, _| {
+            Ok(Vec::new())
+        });
+        replay::Started {
+            walk: if done.is_ok() { "replay" } else { "lost" },
+            why: "",
+            dirty: replay::dirty(done, std::slice::from_ref(&root)),
+            ms: 0,
+        }
+    };
+    let first = started(&file);
+    assert_eq!(first.walk, "lost");
+    assert!(replay::keep_at_start(&file, &first, Some(&mark_of(&root, 50))).unwrap());
+    // The walk is cut off by a restart: the next start replays from the kept id.
+    let again = started(&file);
+    assert_eq!(again.walk, "replay");
+    assert_eq!(replay::load(&file).unwrap().event_id, 50);
+    // A start that replayed keeps its older id, and an id of 0 is never kept.
+    assert!(!replay::keep_at_start(&file, &again, Some(&mark_of(&root, 90))).unwrap());
+    assert_eq!(replay::load(&file).unwrap().event_id, 50);
+    fs::remove_file(&file).unwrap();
+    assert!(!replay::keep_at_start(&file, &first, Some(&mark_of(&root, 0))).unwrap());
+    assert!(!file.exists());
+    fs::remove_dir_all(&base).unwrap();
+}
