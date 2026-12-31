@@ -9,10 +9,11 @@
  * src/results.mjs; it never ends or removes anything. A run that finds another run still going is skipped.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { jobLoaded, kickstart, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
 import { readSetting } from "./settings.mjs";
+import { writeText } from "./state-file.mjs";
 
 export const OUTSIDE_CHECK_LABEL = "dev.swarmjanitor.outside-check";
 const logFileOf = (dir) => join(dir, "outside-check.log");
@@ -85,7 +86,7 @@ export async function ensureOutsideCheckJob({ home, root, config, commit = null,
 					kickstart(OUTSIDE_CHECK_LABEL, { launchctl, uid });
 					result = { ...result, ran: true };
 				}
-				writeFileSync(commitFileOf(dir), `${commit}\n`);
+				writeText(commitFileOf(dir), `${commit}\n`);
 			} catch (e) {
 				return { ...result, error: `${OUTSIDE_CHECK_LABEL}: ${String(e?.message ?? e)}` };
 			}
