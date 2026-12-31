@@ -333,7 +333,17 @@ fn a_run_leaves_only_its_lock_and_its_report_in_the_settings_folder() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["rust-report.json", "rust.lock", "verdict"]);
+    // The hourly check (`plantedkept.rs`) plants in its own folder and adds its line to `results.jsonl`.
+    assert_eq!(
+        names,
+        [
+            "planted-kept",
+            "results.jsonl",
+            "rust-report.json",
+            "rust.lock",
+            "verdict"
+        ]
+    );
     let report = fs::read_to_string(dir.join("rust-report.json")).unwrap();
     for key in [
         "\"footprintBytes\":",
