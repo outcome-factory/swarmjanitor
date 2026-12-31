@@ -88,7 +88,7 @@ import { createGuards } from "./guards.mjs";
 import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
-import { ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
+import { ensureFindsFinishedJob, findsFinishedAlarm, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { ensureOutsideCheckJob, outsideCheckConfig } from "./outside-check-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
@@ -350,6 +350,13 @@ async function ensureFindsJobAtHome({ home, dir }) {
 	return config ? ensureFindsFinishedJob({ home, root, config }) : {};
 }
 
+/** The alarm text of the finds-finished job on a checkout (a bad last exit, or no result for 2 hours), or null. */
+function findsAlarmAtHome({ home, dir }) {
+	if (home !== homedir()) return null;
+	const config = findsFinishedConfig(dir, dirname(dirname(fileURLToPath(import.meta.url))));
+	return config && !config.error ? findsFinishedAlarm({ dir }) : null;
+}
+
 /** Keeps the hourly outside-check job loaded on a checkout (src/outside-check-job.mjs) and runs it after an update. */
 async function ensureOutsideJobAtHome({ home, dir, commit }) {
 	if (home !== homedir()) return {};
@@ -362,7 +369,7 @@ async function ensureOutsideJobAtHome({ home, dir, commit }) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, outsideJob = ensureOutsideJobAtHome } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, findsAlarm = findsAlarmAtHome, outsideJob = ensureOutsideJobAtHome } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -907,6 +914,15 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	findsJob({ home: dirname(dir), dir })
 		.then((r) => r.error && log({ findsJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
 		.catch((e) => log({ findsJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
+	const alarmFinds = () => {
+		try {
+			const text = findsAlarm({ home: dirname(dir), dir });
+			if (text) log({ alarm: text, class: "update:FindsFinishedStale" });
+		} catch (e) {
+			log({ findsAlarm: "failed", error: String(e?.message ?? e) });
+		}
+	};
+	alarmFinds();
 	checkTickets();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
@@ -972,6 +988,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			await sampleNode().catch(() => {});
 			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
 			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
+			if (!stopped) alarmFinds();
 			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
 			const attempt = async (key, fn) => {
 				try {

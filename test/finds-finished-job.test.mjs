@@ -9,8 +9,8 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { findsFinished, scheduled } from "../ops/finds-finished.mjs";
-import { FINDS_FINISHED_LABEL, ensureFindsFinishedJob, findsFinishedPlist } from "../src/finds-finished-job.mjs";
-import { resultsFile } from "../src/results.mjs";
+import { FINDS_FINISHED_LABEL, ensureFindsFinishedJob, findsFinishedAlarm, findsFinishedPlist } from "../src/finds-finished-job.mjs";
+import { appendResult, resultsFile } from "../src/results.mjs";
 import { setup } from "../src/setup.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -124,4 +124,46 @@ test("finds-finished-choice: with no setting the job is chosen only for a git ch
 	assert.equal(findsFinishedConfig(home({ findsFinished: false }).dir, checkout), null);
 	assert.deepEqual(findsFinishedConfig(home({ findsFinished: true }).dir, copy), {});
 	assert.ok(findsFinishedConfig(home({ findsFinished: "yes" }).dir, checkout).error);
+});
+
+test("finds-finished-real-launchctl: a test that passes no launchctl stub fails loudly and boots nothing", async () => {
+	const { h } = home({ findsFinished: true });
+	await assert.rejects(setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, cargo: noCargo }), /real launchctl is refused/);
+	const { defaultLaunchctl } = await import("../src/platform/darwin.mjs");
+	assert.throws(() => defaultLaunchctl(["print", "gui/501/x"]), { refused: true });
+});
+
+test("finds-finished-elsewhere: a loaded job from another plist path or program is loaded again from the real one", async () => {
+	const { h, plist } = home({ findsFinished: true });
+	const lc = fakeLaunchctl();
+	await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, cargo: noCargo, ...lc });
+	const calls = [];
+	let said = `path = /tmp/swarmjanitor-tests-x/home-1/Library/LaunchAgents/x.plist\nprogram = /tmp/other/ops/finds-finished.mjs\n`;
+	const launchctl = (args) => {
+		calls.push(args[0]);
+		if (args[0] === "print") return said;
+		return lc.launchctl(args);
+	};
+	const root = ROOT.replace(/\/$/, "");
+	const config = {};
+	const r1 = await ensureFindsFinishedJob({ home: h, root, config, nodePath: NODE, launchctl, uid: 501 });
+	assert.deepEqual(r1, { reloaded: true });
+	assert.ok(calls.includes("bootout") && calls.includes("bootstrap"));
+	said = `path = ${plist}\nprogram = ${join(root, "ops", "finds-finished.mjs")}\n`;
+	calls.length = 0;
+	assert.deepEqual(await ensureFindsFinishedJob({ home: h, root, config, nodePath: NODE, launchctl, uid: 501 }), {});
+	assert.deepEqual(calls, ["print", "print"]);
+});
+
+test("finds-finished-alarm: a last exit other than 0, or a newest result over 2 hours old, gives an alarm text", () => {
+	const { dir } = home();
+	const now = Date.parse("2026-12-31T12:00:00Z");
+	const ctl = (text) => () => text;
+	const none = ctl("last exit code = 0\n");
+	assert.equal(findsFinishedAlarm({ dir, launchctl: none, uid: 1, now }), null);
+	assert.match(findsFinishedAlarm({ dir, launchctl: ctl("last exit code = 1\n"), uid: 1, now }), /exited with 1/);
+	appendResult(dir, { check: "finds-finished", engine: "node", cleared: 1, missed: 0 }, { now: () => now - 3 * 3600_000 });
+	assert.match(findsFinishedAlarm({ dir, launchctl: none, uid: 1, now }), /3 hours old/);
+	appendResult(dir, { check: "finds-finished", engine: "node", cleared: 1, missed: 0 }, { now: () => now - 3600_000 });
+	assert.equal(findsFinishedAlarm({ dir, launchctl: none, uid: 1, now }), null);
 });
