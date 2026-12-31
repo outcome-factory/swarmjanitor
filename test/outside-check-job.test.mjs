@@ -8,7 +8,8 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lockFile, scheduled } from "../ops/outside-check.mjs";
-import { OUTSIDE_CHECK_LABEL, ensureOutsideCheckJob, outsideCheckConfig, outsideCheckPlist } from "../src/outside-check-job.mjs";
+import { appendResult } from "../src/results.mjs";
+import { OUTSIDE_CHECK_LABEL, ensureOutsideCheckJob, outsideCheckAlarm, outsideCheckConfig, outsideCheckPlist } from "../src/outside-check-job.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const NODE = "/opt/made-up/bin/node";
@@ -81,4 +82,36 @@ test("outside-job: a fresh lock skips the run, a run adds its lines once and fre
 	const bad = await scheduled({ dir, check: async () => { throw new Error("boom"); } });
 	assert.deepEqual(bad, { status: "failed", error: "boom" });
 	assert.equal(existsSync(lockFile(dir)), false);
+});
+
+test("outside-job-elsewhere: a loaded job from another plist path or program is loaded again from the real one", async () => {
+	const h = home();
+	const lc = fakeLaunchctl();
+	await ensureOutsideCheckJob({ home: h, root: ROOT, config: {}, nodePath: NODE, ...lc });
+	const calls = [];
+	let said = "path = /tmp/other/x.plist\nprogram = /tmp/other/ops/outside-check.mjs\n";
+	const launchctl = (args) => {
+		calls.push(args[0]);
+		if (args[0] === "print") return said;
+		return lc.launchctl(args);
+	};
+	const root = ROOT.replace(/\/$/, "");
+	const file = join(h, "Library", "LaunchAgents", `${OUTSIDE_CHECK_LABEL}.plist`);
+	assert.deepEqual(await ensureOutsideCheckJob({ home: h, root, config: {}, nodePath: NODE, launchctl, uid: 501 }), { reloaded: true });
+	assert.ok(calls.includes("bootout") && calls.includes("bootstrap"));
+	said = `path = ${file}\nprogram = ${join(root, "ops", "outside-check.mjs")}\n`;
+	assert.deepEqual(await ensureOutsideCheckJob({ home: h, root, config: {}, nodePath: NODE, launchctl, uid: 501 }), {});
+});
+
+test("outside-job-alarm: a last exit other than 0, or a newest result over 3 hours old, gives an alarm text", () => {
+	const dir = join(home(), ".swarmjanitor");
+	const now = Date.parse("2026-12-31T12:00:00Z");
+	const ctl = (text) => () => text;
+	const none = ctl("last exit code = 0\n");
+	assert.equal(outsideCheckAlarm({ dir, launchctl: none, uid: 1, now }), null);
+	assert.match(outsideCheckAlarm({ dir, launchctl: ctl("last exit code = 1\n"), uid: 1, now }), /exited with 1/);
+	appendResult(dir, { check: "outside", engine: "rust", case: "right", ok: true }, { now: () => now - 4 * 3600_000 });
+	assert.match(outsideCheckAlarm({ dir, launchctl: none, uid: 1, now }), /4 hours old/);
+	appendResult(dir, { check: "outside", engine: "rust", case: "right", ok: true }, { now: () => now - 3600_000 });
+	assert.equal(outsideCheckAlarm({ dir, launchctl: none, uid: 1, now }), null);
 });
