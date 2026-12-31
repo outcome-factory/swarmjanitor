@@ -771,6 +771,21 @@ pub struct Reading {
     pub unknown_pct: f64,
     pub view_bytes: f64,
     pub measured_bytes: f64,
+    /// The time of the walk the view comes from (`status.at`), when it has one.
+    pub view_at: Option<String>,
+    /// The time the folders were sized again.
+    pub measured_at: String,
+}
+
+/// True when `path` was touched after `at_ms` (its folder time moved since the walk read it); false when that cannot
+/// be told.
+pub fn touched_after(path: &str, at_ms: f64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + (ns as f64 / 1e6).floor();
+    f64::max(ms(m.mtime(), m.mtime_nsec()), ms(m.ctime(), m.ctime_nsec())) > at_ms
 }
 
 /// The bytes under `path` as `du` reports them (allocated blocks); 0 for a path that is gone; `None` when it cannot
@@ -844,7 +859,12 @@ fn paths_of(row: &Json) -> impl Iterator<Item = &str> {
 pub fn space_readings(
     status: Option<&Json>,
     measure: &mut dyn FnMut(&str) -> Option<f64>,
+    touched: &mut dyn FnMut(&str, f64) -> bool,
+    now_ms: i64,
 ) -> Result<Vec<Reading>, Refused> {
+    // The view is the walk's reading (`status.at`); the separate measure is read now. A row with a folder that changed
+    // in between is not comparable (the disk moves by gigabytes within minutes), so it leaves both sums.
+    let view_at = parse_time(status.and_then(|s| s.get("at")));
     let rows: Vec<&Json> = match rows_of(status) {
         Some(Json::Arr(a)) => a.iter().collect(),
         _ => Vec::new(),
@@ -875,6 +895,9 @@ pub fn space_readings(
         for p in paths_of(row) {
             if !is_outer(p) {
                 continue;
+            }
+            if view_at.is_finite() && touched(p, view_at) {
+                gone = true;
             }
             let b = *measured
                 .entry(p.to_string())
@@ -919,6 +942,8 @@ pub fn space_readings(
                 unknown_pct,
                 view_bytes,
                 measured_bytes,
+                view_at: view_at.is_finite().then(|| iso(view_at as i64)),
+                measured_at: iso(now_ms),
             }
         })
         .collect())
@@ -941,9 +966,36 @@ pub fn space_check(
     dir: &Path,
     now: i64,
     measure: &mut dyn FnMut(&str) -> Option<f64>,
+    touched: &mut dyn FnMut(&str, f64) -> bool,
 ) -> Option<(Vec<Reading>, Vec<String>)> {
     let status = read_json(&dir.join("status.json"));
-    let readings = space_readings(status.as_ref(), measure).ok()?;
+    let readings = space_readings(status.as_ref(), measure, touched, now).ok()?;
+    // A view that is not ok leaves one line: the view, both sizes and both times (no path), to find why it failed.
+    let bad: String = readings
+        .iter()
+        .filter(|r| !r.ok)
+        .map(|r| {
+            format!(
+                "{{\"view\":\"{}\",\"viewBytes\":{},\"measuredBytes\":{},\"viewAt\":{},\"measuredAt\":\"{}\",\"unknownPct\":{}}}\n",
+                r.case,
+                json_num(r.view_bytes),
+                json_num(r.measured_bytes),
+                r.view_at.as_ref().map_or("null".into(), |t| format!("\"{t}\"")),
+                r.measured_at,
+                json_num(r.unknown_pct)
+            )
+        })
+        .collect();
+    if !bad.is_empty() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("space-check.log"))
+        {
+            let _ = f.write_all(bad.as_bytes());
+        }
+    }
     let lines: Vec<String> = readings.iter().map(|r| space_line(now, r)).collect();
     append_line(dir, &lines.concat());
     Some((readings, lines))
@@ -954,11 +1006,12 @@ pub fn space_hour(
     dir: &Path,
     now: i64,
     measure: &mut dyn FnMut(&str) -> Option<f64>,
+    touched: &mut dyn FnMut(&str, f64) -> bool,
 ) -> Option<(Vec<Reading>, Vec<String>)> {
     if ran_within_hour(dir, "space-view", now) {
         return None;
     }
-    space_check(dir, now, measure)
+    space_check(dir, now, measure, touched)
 }
 
 /// The value of `--name` in `args`.
@@ -997,12 +1050,13 @@ pub fn run(dir: &Path, now_ms: i64, args: &[String]) -> Vec<String> {
         .unwrap_or_default(),
         Some("space") => {
             let mut du = |p: &str| du_bytes(p);
+            let mut touched = |p: &str, at: f64| touched_after(p, at);
             if args.iter().any(|a| a == "--now") {
-                space_check(dir, now_ms, &mut du)
+                space_check(dir, now_ms, &mut du, &mut touched)
                     .map(|r| r.1)
                     .unwrap_or_default()
             } else {
-                space_hour(dir, now_ms, &mut du)
+                space_hour(dir, now_ms, &mut du, &mut touched)
                     .map(|r| r.1)
                     .unwrap_or_default()
             }
