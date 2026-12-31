@@ -1726,6 +1726,10 @@ fn run_inner<W: Write>(
                 // The `mb` of this pass's line is its own highest footprint, not the highest since the start.
                 let mut pass_peak = crate::fullpass::PassPeak(crate::fullpass::Own);
                 pass_peak.begin();
+                let mark_dir = report_file.and_then(Path::parent);
+                if let Some(d) = mark_dir {
+                    crate::walkmark::begin(d, now_ms());
+                }
                 let ended = walk_once(
                     log,
                     &mut walker,
@@ -1737,6 +1741,9 @@ fn run_inner<W: Write>(
                     last_level,
                 );
                 crate::api::note_pass(false);
+                if let Some(d) = mark_dir {
+                    crate::walkmark::end(d);
+                }
                 if let Some(a) = alarms.as_mut() {
                     let low = crate::sys::disk_is_low();
                     for n in a.walk_ended(now_ms(), ended.removed, &ended.reasons, low) {
