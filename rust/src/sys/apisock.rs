@@ -53,6 +53,12 @@ pub fn bind(path: &Path) -> std::io::Result<Sock> {
     })
 }
 
+/// Opens the socket at `path` over whatever file is there, as the stand-in does (it is no engine and holds no lease).
+pub fn bind_over(path: &Path) -> std::io::Result<Sock> {
+    let _ = std::fs::remove_file(path);
+    bind(path)
+}
+
 impl Sock {
     /// Whether the file at the path is still this socket (another engine may have replaced it).
     pub fn ours(&self) -> bool {

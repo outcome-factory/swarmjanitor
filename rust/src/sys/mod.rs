@@ -1517,3 +1517,26 @@ mod temp_and_find_tests {
         assert_eq!(find_bytes(b"one", b"two"), None);
     }
 }
+
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn note_stop(_sig: i32) {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Makes SIGINT and SIGTERM set a flag (`stop_asked`) in place of ending the process.
+pub fn stop_on_signals() {
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    // SAFETY: the handler only stores into an atomic, which is safe in a signal handler.
+    unsafe {
+        signal(2, note_stop);
+        signal(15, note_stop);
+    }
+}
+
+/// Whether a stop signal came since `stop_on_signals`.
+pub fn stop_asked() -> bool {
+    STOP.load(std::sync::atomic::Ordering::Relaxed)
+}
