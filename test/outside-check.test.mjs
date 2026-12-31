@@ -37,9 +37,9 @@ const probes = {
 	enginePid: () => 7,
 };
 
-test("outside check: each number has a node, rust and outside value, and a reason", () => {
+test("outside check: each number has a node, rust and outside value, and a reason", async () => {
 	const dir = setup();
-	const r = outsideCheck({ dir, now: NOW, probes, write: false });
+	const r = await outsideCheck({ dir, now: NOW, probes, write: false });
 	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
 	assert.equal(r.lines.length, 9);
 	assert.equal(by["programs-stopped"].outside, 2);
@@ -56,24 +56,24 @@ test("outside check: each number has a node, rust and outside value, and a reaso
 	assert.equal(by["missed"].outside, null);
 });
 
-test("outside check: a line the Rust value agrees with is true and says same", () => {
+test("outside check: a line the Rust value agrees with is true and says same", async () => {
 	const dir = setup();
-	const r = outsideCheck({ dir, now: NOW, probes: { ...probes, pathExists: () => false, programs: () => new Map() }, write: false });
+	const r = await outsideCheck({ dir, now: NOW, probes: { ...probes, pathExists: () => false, programs: () => new Map() }, write: false });
 	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
 	assert.deepEqual([by["programs-stopped"].ok, by["programs-stopped"].reason], [true, "same"]);
 	assert.equal(by["disk-freed"].outside, 1500);
 });
 
-test("outside check: the lines go to results.jsonl as check outside, engine rust", () => {
+test("outside check: the lines go to results.jsonl as check outside, engine rust", async () => {
 	const dir = setup();
-	outsideCheck({ dir, now: NOW, probes });
+	await outsideCheck({ dir, now: NOW, probes });
 	const lines = readResults(dir).filter((l) => l.check === "outside");
 	assert.equal(lines.length, 9);
 	assert.ok(lines.every((l) => l.engine === "rust" && typeof l.ok === "boolean" && typeof l.reason === "string"));
 });
 
-test("outside check: --hours accepts only the scorecard windows", () => {
-	assert.throws(() => outsideCheck({ dir: setup(), hours: 5, now: NOW, probes, write: false }), /--hours/);
+test("outside check: --hours accepts only the scorecard windows", async () => {
+	await assert.rejects(() => outsideCheck({ dir: setup(), hours: 5, now: NOW, probes, write: false }), /--hours/);
 });
 
 test("outside check: the ps times and the reasons read as written", () => {

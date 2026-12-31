@@ -11,7 +11,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		const i = process.argv.indexOf(`--${name}`);
 		return i > 0 ? process.argv[i + 1] : fallback;
 	};
-	const { lines } = outsideCheck({ dir: arg("dir", join(homedir(), ".swarmjanitor")), hours: Number(arg("hours", 24)), write: !process.argv.includes("--no-write") });
+	const { lines } = await outsideCheck({ dir: arg("dir", join(homedir(), ".swarmjanitor")), hours: Number(arg("hours", 24)), write: !process.argv.includes("--no-write") });
 	for (const l of lines) console.log(`${l.ok ? "ok   " : "FAIL "}${l.case}: node ${JSON.stringify(l.node)}, rust ${JSON.stringify(l.rust)}, outside ${JSON.stringify(l.outside)} (${l.reason})`);
 	process.exit(lines.every((l) => l.ok) ? 0 : 1);
 }

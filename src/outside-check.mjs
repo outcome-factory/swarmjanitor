@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApi } from "./api.mjs";
 import { appendResult } from "./results.mjs";
+import { platform } from "./platform/index.mjs";
 import { FIELD } from "./score-check.mjs";
 
 const HOUR = 3_600_000;
@@ -79,14 +80,11 @@ function systemProbes() {
 				return null;
 			}
 		},
-		/** The id of the Rust engine: the program that holds its lock file open (`lsof`), else null. */
-		enginePid: (dir) => {
-			try {
-				const out = execFileSync("lsof", ["-t", join(dir, "rust.lock")], { encoding: "utf8" }).trim().split("\n")[0];
-				return out ? Number(out) : null;
-			} catch {
-				return null;
-			}
+		/** The id of the Rust engine: the program that holds its lock file open, else null. */
+		enginePid: async (dir) => {
+			const out = await platform.lsof(["-t", join(dir, "rust.lock")]);
+			const pid = Number(String(out ?? "").split("\n")[0]);
+			return pid > 0 ? pid : null;
 		},
 	};
 }
@@ -110,7 +108,7 @@ function scorecardOf(dir, files, now, window) {
 }
 
 /** The outside reading of each number, from the raw Rust log and the machine. */
-function outsideNumbers({ dir, from, to, probes }) {
+async function outsideNumbers({ dir, from, to, probes }) {
 	const acts = rawLines(dir, "rust.log")
 		.filter((l) => l.act && typeof l.act === "object" && l.act.done && (l.act.act === "remove" || l.act.act === "end") && Date.parse(l.at) >= from && Date.parse(l.at) < to)
 		.map((l) => l.act);
@@ -131,7 +129,7 @@ function outsideNumbers({ dir, from, to, probes }) {
 	const status = readJsonFile(join(dir, "status.json"));
 	const listed = (status?.rows ?? []).flatMap((r) => r.clearable ?? []);
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
-	const pid = probes.enginePid(dir);
+	const pid = await probes.enginePid(dir);
 	const use = pid ? probes.usage(pid) : null;
 	return {
 		right,
@@ -172,13 +170,13 @@ export function outsideReason(rust, outside, node, ok) {
  * Measures the nine numbers for the last `hours` and adds one `outside` line for each. Gives `{ lines, node, rust, outside }`.
  * `write: false` measures without adding lines.
  */
-export function outsideCheck({ dir, hours = 24, now = Date.now(), probes = systemProbes(), write = true }) {
+export async function outsideCheck({ dir, hours = 24, now = Date.now(), probes = systemProbes(), write = true }) {
 	const window = WINDOW[hours];
 	if (!window) throw new Error("--hours is 6, 24, 168 or 720");
 	const to = Math.floor(now / MIN) * MIN;
 	const node = scorecardOf(dir, ["engine.log", "engine.log.1", "status.json"], to, window);
 	const rust = scorecardOf(dir, ["rust.log", "rust.log.1", "status.json"], to, window);
-	const outside = outsideNumbers({ dir, from: to - hours * HOUR, to, probes });
+	const outside = await outsideNumbers({ dir, from: to - hours * HOUR, to, probes });
 	const lines = OUTSIDE_CASES.map((c) => {
 		const r = rust[FIELD[c]];
 		const o = outside[c];
