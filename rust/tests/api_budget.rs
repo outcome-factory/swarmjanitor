@@ -239,6 +239,7 @@ fn every_read_together_adds_under_the_read_budget_and_a_repeat_costs_little() {
     let mut api = swarmjanitor::api::Api::new(&dir, swarmjanitor::log::now_ms());
     let mut live = swarmjanitor::api::Live::default();
     let before = swarmjanitor::report::Reading::take();
+    let cpu_start = swarmjanitor::cpu_ms();
     for p in READS {
         let out = api.handle("GET", p, swarmjanitor::log::now_ms(), &mut live);
         assert_eq!(out.status, 200, "{p}");
@@ -251,12 +252,17 @@ fn every_read_together_adds_under_the_read_budget_and_a_repeat_costs_little() {
         "the reads added {grew} bytes at their peak"
     );
     // The same reads again, a moment later: the answers of the log reads are kept while their files stay the same.
+    let first_round = swarmjanitor::cpu_ms() - cpu_start;
     let cpu0 = swarmjanitor::cpu_ms();
     for p in READS {
         api.handle("GET", p, swarmjanitor::log::now_ms(), &mut live);
     }
     let again = swarmjanitor::cpu_ms() - cpu0;
     println!("a second round of every read: {again:.1} ms of processor");
-    assert!(again < 60.0, "a second round took {again} ms");
+    // A slow machine scales both rounds alike: the kept answers must make the second clearly cheaper.
+    assert!(
+        again < first_round / 3.0,
+        "a second round took {again} ms against {first_round} ms the first time"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
