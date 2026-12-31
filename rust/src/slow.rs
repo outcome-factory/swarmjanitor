@@ -58,6 +58,18 @@ pub fn slow_pass<'a>(
     slow_pass_with(candidates, verdicts, now, pacer, None)
 }
 
+/// As `slow_pass_with`, and `held` is called with the path of each candidate the cache answered with a keep.
+pub fn slow_pass_noting<'a>(
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+    verdicts: &mut Verdicts,
+    now: i64,
+    pacer: &mut Pacer,
+    look: Option<&Look>,
+    held: &mut dyn FnMut(&str),
+) -> SlowPass {
+    slow_pass_in(candidates, verdicts, now, pacer, look, false, held)
+}
+
 /// Runs the pass over `candidates` at `now` (ms). `verdicts` becomes the verdicts of the candidates seen. With a
 /// `look`, a look keep that answers under it keeps the item at once, as `slowPass` does when `look !== null`.
 pub fn slow_pass_with<'a>(
@@ -67,11 +79,13 @@ pub fn slow_pass_with<'a>(
     pacer: &mut Pacer,
     look: Option<&Look>,
 ) -> SlowPass {
-    slow_pass_in(candidates, verdicts, now, pacer, look, false)
+    slow_pass_in(candidates, verdicts, now, pacer, look, false, &mut |_| {})
 }
 
 /// As `slow_pass_with`; with `lean` an asked candidate is named by its place in `candidates` (`asked_at`), not by its
 /// path, so a caller that can list the candidates again holds 4 bytes for each instead of a string.
+///
+/// `held` is called with the path of each candidate the cache answered with a keep, so the status can count it.
 pub fn slow_pass_in<'a>(
     candidates: impl IntoIterator<Item = Candidate<'a>>,
     verdicts: &mut Verdicts,
@@ -79,6 +93,7 @@ pub fn slow_pass_in<'a>(
     pacer: &mut Pacer,
     look: Option<&Look>,
     lean: bool,
+    held: &mut dyn FnMut(&str),
 ) -> SlowPass {
     let mut fresh = Verdicts::default();
     let mut out = SlowPass::default();
@@ -113,7 +128,10 @@ pub fn slow_pass_in<'a>(
             _ => Reuse::Ask,
         };
         match reuse {
-            Reuse::Hold => out.cached += 1,
+            Reuse::Hold => {
+                out.cached += 1;
+                held(&c.path);
+            }
             Reuse::Ask => {
                 out.checked += 1;
                 out.differs += usize::from(had_verdict);

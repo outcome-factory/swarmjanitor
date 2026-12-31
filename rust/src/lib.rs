@@ -85,6 +85,7 @@ pub mod slow;
 pub mod spellfile;
 pub mod spells;
 pub mod spotlight;
+pub mod status;
 #[allow(unsafe_code)]
 pub mod sys;
 pub mod temprules;
