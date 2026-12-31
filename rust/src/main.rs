@@ -318,6 +318,13 @@ fn command(args: &[String]) -> i32 {
         eprintln!("swarmjanitor: no settings folder: set HOME");
         return 2;
     };
+    // The stand-in serves until it is stopped, so it prints its first line itself.
+    if args.first().map(String::as_str) == Some("api-standin") {
+        let file = args
+            .get(1)
+            .map_or_else(|| dir.join("api.sock"), std::path::PathBuf::from);
+        return swarmjanitor::standin::serve(&file, &mut stdout());
+    }
     let ctx = swarmjanitor::cli::Ctx {
         dir: &dir,
         now_ms: swarmjanitor::log::now_ms(),
