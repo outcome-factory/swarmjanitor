@@ -485,3 +485,4 @@ function rounded({ rules, ...rest }) {
 	for (const [k, ms] of Object.entries(rest)) out[k] = Math.round(ms);
 	return out;
 }
+// control
