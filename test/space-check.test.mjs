@@ -2,7 +2,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -138,4 +138,24 @@ test("a folder with a walk count but no du size yet is listed for sizing", () =>
 	const s = statusRows({ store: new Map(), sizes: new Map() });
 	s.seen({ path: "/c/cache", rule: "dev-caches" }, { keep: "in use", question: 3, bytes: 1300 });
 	assert.deepEqual(s.unsized(), ["/c/cache"]);
+});
+
+test("a folder that grows between the walk and the measure leaves the comparison and does not fail the views", () => {
+	const status = { at: "2026-12-31T05:00:00Z", rows: [row("desktop", "s1", "worktrees", "/a/one", 600), row("board", "s2", "scratch", "/a/two", 400)] };
+	const grown = (p) => (p === "/a/one" ? 5000 : sizes[p]);
+	const touched = (p) => p === "/a/one";
+	for (const r of spaceReadings(status, { measure: grown, touched })) assert.equal(r.ok, true);
+	// the same growth with no change seen is a wrong size and fails
+	for (const r of spaceReadings(status, { measure: grown, touched: () => false })) assert.equal(r.ok, false);
+});
+
+test("a failed check logs the view, both sizes and both times, and no path", () => {
+	const dir = mkdtempSync(join(tmpdir(), "sj-space-log-"));
+	const status = { at: "2026-12-31T05:00:00Z", rows: [row("desktop", "s1", "worktrees", "/a/one", 600)] };
+	writeFileSync(join(dir, "status.json"), JSON.stringify(status));
+	spaceCheck({ dir, measure: () => 5000, touched: () => false, now: () => Date.parse("2026-12-31T05:10:00Z") });
+	const lines = readFileSync(join(dir, "space-check.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+	assert.deepEqual(lines.map((l) => l.view), ["agent", "session", "kind"]);
+	assert.deepEqual([lines[0].viewBytes, lines[0].measuredBytes, lines[0].viewAt, lines[0].measuredAt], [600, 5000, "2026-12-31T05:00:00.000Z", "2026-12-31T05:10:00.000Z"]);
+	assert.equal(JSON.stringify(lines).includes("/a/"), false);
 });
