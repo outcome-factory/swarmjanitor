@@ -37,7 +37,7 @@ import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
 import { NODE_ENGINE } from "../ops/release.mjs";
 import { updateCheck } from "./results.mjs";
-import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
+import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, jobRunning, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
 import { rustInputRevs } from "./rust-inputs.mjs";
@@ -329,6 +329,16 @@ function buildRust({ root, dir, git, cargo = defaultCargo, signing = defaultSign
 	return { built: true, unsigned };
 }
 
+const RUN_LOOKS = 5;
+/** True when job `label` runs within a few seconds (a restart takes a moment to show). */
+async function runsSoon(label, { launchctl, uid, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+	for (let i = 1; ; i++) {
+		if (jobRunning({ label, launchctl, uid })) return true;
+		if (i >= RUN_LOOKS) return false;
+		await wait(1000);
+	}
+}
+
 /**
  * Writes and loads the Rust engine's own job when the binary exists. A job that fails to load is a problem line and
  * nothing else; the `engine` setting picks which engine cleans.
@@ -340,6 +350,15 @@ export async function ensureRustJob({ home, dir = settingsDir(home), root, auto 
 	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir, facts: join(root, "src", "facts.json") }), { launchctl, uid, wait });
 	const changes = r.changed ? [`loaded the job ${RUST_LABEL}`] : [];
 	const problems = r.error ? [r.error] : [];
+	// A build that changed the program's signature can leave launchd refusing to start the job (exit 78): a kickstart does not cure that, a load again does.
+	if (!r.error && !r.changed && !(await runsSoon(RUST_LABEL, { launchctl, uid, wait }))) {
+		const file = labelPlistPath(home, RUST_LABEL);
+		const text = readJob(file);
+		const problem = text === null ? "its job file is missing" : await startJob({ file, text, old: text, label: RUST_LABEL, launchctl, uid, wait });
+		if (problem) problems.push(`${RUST_LABEL} does not run and loading it again failed: ${problem}`);
+		else if (!(await runsSoon(RUST_LABEL, { launchctl, uid, wait }))) problems.push(`${RUST_LABEL} does not run, even after its job was loaded again; see rust.log`);
+		else changes.push(`loaded the job ${RUST_LABEL} again: it was not running`);
+	}
 	// The hourly checks agent: loaded by the program itself (it also takes down the Node agents it replaces) when its agent file does not name this binary yet.
 	const checks = checksBinary(root);
 	if (home === homedir() && readEngine(dir) === "rust" && existsSync(checks)) {

@@ -672,6 +672,16 @@ export function jobPrint({ label = LABEL, ...opts } = {}) {
 	}
 }
 
+/**
+ * True when job `label` has a process now (`launchctl print` says `state = running` or names a pid). A print with no text
+ * (a stub) says nothing against it. A job that launchd cannot start (exit 78 after its file was changed) prints `state = not running`.
+ */
+export function jobRunning({ label = LABEL, ...opts } = {}) {
+	const text = jobPrint({ label, ...opts });
+	if (text === null) return jobLoaded({ label, ...opts });
+	return /state = running/.test(text) || /\bpid = \d+/.test(text);
+}
+
 /** True when the loaded job `label` does not name `file` (its plist) or `program` (what it runs): a job of the same label from another place. */
 export function jobElsewhere({ label = LABEL, file, program, ...opts } = {}) {
 	const text = jobPrint({ label, ...opts });
