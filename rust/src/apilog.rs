@@ -324,7 +324,10 @@ pub fn read(dir: &Path, wins: &[Win]) -> Log {
                     continue;
                 }
                 let part = &mut selfs[i].part[usize::from(rust)];
-                if num(s.get("peakMb")).or_else(|| num(s.get("rssMb"))).is_some() {
+                if num(s.get("peakMb"))
+                    .or_else(|| num(s.get("rssMb")))
+                    .is_some()
+                {
                     part.mem_lines += 1;
                 }
                 if let Some(m) = num(s.get("rssMb")) {
