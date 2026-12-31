@@ -89,6 +89,7 @@ import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
+import { ensureOutsideCheckJob, outsideCheckConfig } from "./outside-check-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
@@ -349,11 +350,19 @@ async function ensureFindsJobAtHome({ home, dir }) {
 	return config ? ensureFindsFinishedJob({ home, root, config }) : {};
 }
 
+/** Keeps the hourly outside-check job loaded on a checkout (src/outside-check-job.mjs) and runs it after an update. */
+async function ensureOutsideJobAtHome({ home, dir, commit }) {
+	if (home !== homedir()) return {};
+	const root = dirname(dirname(fileURLToPath(import.meta.url)));
+	const config = outsideCheckConfig(dir, root);
+	return config ? ensureOutsideCheckJob({ home, root, config, commit }) : {};
+}
+
 /**
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, outsideJob = ensureOutsideJobAtHome } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -892,6 +901,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
+	outsideJob({ home: dirname(dir), dir, commit })
+		.then((r) => r.error && log({ outsideJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
+		.catch((e) => log({ outsideJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
 	findsJob({ home: dirname(dir), dir })
 		.then((r) => r.error && log({ findsJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
 		.catch((e) => log({ findsJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
