@@ -14,6 +14,6 @@
 | Memory cleared (`memoryFreedMb`) | Megabytes of memory of the programs ended that stayed gone, each program once. |
 | Programs stopped (`processesStopped`) | Programs the log says it ended, each target once. |
 | Processor recovered (`cpuFreed`) | The CPU the ended programs that stayed gone were using, summed, in percent of one core. `0` when no ended program carried its CPU (`freedCpuPct`). |
-| Hot times (`hotTimes`) | Memory-hot and CPU-hot spells that touch the window, each spell once. |
+| Hot times (`hotTimes`) | Memory-hot and CPU-hot spells that touch the window, each spell once. The Node log and the Rust log both hold spells; a spell in both with the start and the end within 2 seconds counts once. |
 
 `src/score-check.mjs` (run by the engine each hour for 24 hours, and by hand with `ops/score-check.mjs`) reads the log without the engine's code, works out the same 11 numbers for the same hours, compares them with the app, and adds one line for each to `results.jsonl`: `{"at","check":"score","case","ok","reason"}` (`reason`: `same`, `app empty`, `script empty`, `both empty`, or `differ app=<a> script=<s>`). `case` is `right`, `wrong`, `missed`, `left-alone`, `disk-freed`, `memory-used`, `processor-used`, `memory-cleared`, `programs-stopped`, `processor-recovered` or `hot-times`. An empty number is `ok: false`. Run it with `node ops/score-check.mjs [--hours 6|24|168|720]`; it exits 1 when a line is false.
