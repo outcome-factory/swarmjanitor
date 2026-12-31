@@ -1088,7 +1088,7 @@ test("rust-job-not-running: a job launchd cannot start is loaded again; when it 
 		await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...ctl, wait });
 		const before = ctl.calls.length;
 		ctl.arm();
-		const r = await ensureRustJob({ home, root: c.root, launchctl: ctl.launchctl, uid: 501, wait });
+		const r = await ensureRustJob({ home, root: c.root, checkRunning: true, launchctl: ctl.launchctl, uid: 501, wait });
 		const after = ctl.calls.slice(before);
 		console.log(after, r, ctl.calls.slice(0,before).filter(c=>c.includes("rust")));
 		assert.ok(after.some((x) => x === "bootout gui/501/io.github.swarmjanitor.rust"), "its job is stopped");

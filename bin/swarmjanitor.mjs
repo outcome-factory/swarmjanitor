@@ -176,7 +176,7 @@ if (no) {
 						const moved = update({ dir: platform.settingsDir(), root: fileURLToPath(new URL("..", import.meta.url)), auto });
 						const job = await refreshEngineJob({ home, dir: platform.settingsDir(), auto });
 						const root = fileURLToPath(new URL("..", import.meta.url));
-						const rust = await ensureRustJob({ home, dir: platform.settingsDir(), root, auto });
+						const rust = await ensureRustJob({ home, dir: platform.settingsDir(), root, auto, checkRunning: true });
 						return { changes: [...moved.changes, ...job.changes, ...rust.changes], problems: [...moved.problems, ...job.problems, ...rust.problems] };
 					})();
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
