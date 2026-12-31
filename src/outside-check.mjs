@@ -155,7 +155,14 @@ const readJsonFile = (f) => {
 };
 
 const empty = (x) => x === null || x === undefined;
-const same = (a, b) => !empty(a) && !empty(b) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+// A count or a sum must match exactly. Memory and processor are readings of a moving program: the app's number is the
+// highest line or the mean of lines over the window, the outside one a single `ps` reading, so they agree within a band.
+const BAND = { "memory-used": { abs: 2, rel: 0.25 }, "processor-used": { abs: 0.5, rel: 0.5 } };
+const same = (a, b, c) => {
+	if (empty(a) || empty(b)) return false;
+	const band = BAND[c];
+	return Math.abs(a - b) <= (band ? Math.max(band.abs, band.rel * Math.abs(b)) : 1e-6 * Math.max(1, Math.abs(b)));
+};
 
 /** Why a line is true or false: `same`, or which side is empty, or the three values. */
 export function outsideReason(rust, outside, node, ok) {
@@ -180,7 +187,7 @@ export async function outsideCheck({ dir, hours = 24, now = Date.now(), probes =
 	const lines = OUTSIDE_CASES.map((c) => {
 		const r = rust[FIELD[c]];
 		const o = outside[c];
-		const ok = same(r, o);
+		const ok = same(r, o, c);
 		return { check: "outside", engine: "rust", case: c, ok, reason: outsideReason(r, o, node[FIELD[c]], ok), node: node[FIELD[c]] ?? null, rust: r ?? null, outside: o ?? null };
 	});
 	if (write) for (const line of lines) appendResult(dir, line, { now: () => now });

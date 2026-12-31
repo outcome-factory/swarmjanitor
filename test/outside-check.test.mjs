@@ -84,3 +84,15 @@ test("outside check: the ps times and the reasons read as written", () => {
 	assert.equal(outsideReason(1, 2, 3, false), "differ rust=1 outside=2 node=3");
 	assert.equal(outsideReason(1, null, 3, false), "outside empty");
 });
+
+test("outside check: memory and processor agree within a band of a moving reading, a count does not", async () => {
+	const dir = setup();
+	const self = (m, peak, cpu) => JSON.stringify({ at: iso(NOW - m * 60_000), engine: "rust", self: { rssMb: peak - 1, peakMb: peak, cpuPct: cpu } });
+	writeFileSync(join(dir, "rust.log"), `${[self(30, 44, 9.5), self(20, 44, 10.1)].join("\n")}\n`, { flag: "a" });
+	const r = await outsideCheck({ dir, now: NOW, probes, write: false });
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	assert.equal(by["memory-used"].rust, 44);
+	assert.equal(by["memory-used"].ok, true);
+	assert.equal(by["processor-used"].ok, true);
+	assert.equal(by["programs-stopped"].ok, false);
+});

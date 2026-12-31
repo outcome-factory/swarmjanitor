@@ -68,7 +68,8 @@ function numbersFromLog(lines, status, from, to) {
 		for (const s of found) if (!kept.some((o) => Math.abs(Date.parse(o.start) - Date.parse(s.start)) <= 2000 && Math.abs(Date.parse(o.end) - Date.parse(s.end)) <= 2000)) kept.push(s);
 		return kept;
 	});
-	const self = inside.map((l) => l.self).filter(Boolean);
+	const selfLines = inside.filter((l) => l.self);
+	const self = (selfLines.some((l) => l.engine === "rust") ? selfLines.filter((l) => l.engine === "rust") : selfLines).map((l) => l.self);
 	const peaks = self.map((s) => s.peakMb ?? s.rssMb).filter(Number.isFinite);
 	const cpus = self.map((s) => s.cpuPct).filter(Number.isFinite);
 	const rows = status?.rows ?? [];
@@ -114,7 +115,7 @@ export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}
 	const app = api.answer("/v1/scorecard", new URLSearchParams()).body.windows.find((w) => w.window === window).numbers;
 	// The Node log, and the act and spell lines of the Rust log: the Rust engine writes its acts and its hot spells there.
 	// Oldest first by time: the Rust acts follow the Node lines in the list, and "the last end of a program" is the last in time, not in the list.
-	const log = [...jsonlLog(join(dir, "engine.log")).read(), ...jsonlLog(join(dir, "rust.log")).read().filter((l) => l.act || l.memorySpell || l.cpuSpell)].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
+	const log = [...jsonlLog(join(dir, "engine.log")).read(), ...jsonlLog(join(dir, "rust.log")).read().filter((l) => l.act || l.memorySpell || l.cpuSpell || l.self)].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
 	const status = readJson(join(dir, "status.json"));
 	const script = numbersFromLog(log, status, to - hours * HOUR, to);
 	const lines = CASES.map((c) => {
