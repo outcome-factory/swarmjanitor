@@ -895,7 +895,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
 	const startedAt = new Date().toISOString();
 	const api = createApi({ dir, kindOf: (rule) => plainKind(registry.current(), rule), run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
-	if (!(await api.listen())) log({ warn: "api socket not opened" });
+	// The engine that cleans owns the socket: while the `engine` setting names rust, the Rust engine answers on it and this one stays off it.
+	let apiUp = !rustCleans() && (await api.listen());
+	if (!rustCleans() && !apiUp) log({ warn: "api socket not opened" });
+	let apiBusy = false;
+	const apiFollow = () => {
+		if (apiBusy || stopped) return;
+		const want = !rustCleans();
+		if (want === apiUp) return;
+		apiBusy = true;
+		(want ? api.listen() : api.close().then(() => false)).then((up) => (apiUp = want ? up : false)).finally(() => (apiBusy = false));
+	};
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateEngineLogs(dir);
 	updateJob({ home: dirname(dir), dir })
@@ -935,6 +945,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	if (!stopped)
 		timer = setInterval(() => {
 			if (!holdsLock(dir)) return stop(1, "lock lost");
+			apiFollow();
 			self.tick();
 			totals.due();
 			if (stopped) return;

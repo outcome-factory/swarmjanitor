@@ -283,7 +283,17 @@ pub struct Live {
 
 struct Data {
     data: Vec<(String, Json)>,
-    page: Option<Vec<Json>>,
+    page: Option<Paged>,
+}
+
+/// The list of a paged read: whole (the answer cuts the page), or already cut with its total and a hash of all of it.
+enum Paged {
+    Full(Vec<Json>),
+    Cut {
+        items: Vec<Json>,
+        total: usize,
+        fp: u64,
+    },
 }
 
 fn data(v: Vec<(&str, Json)>) -> Data {
@@ -448,7 +458,12 @@ impl Api {
             "counts" => self.counts(now),
             "scorecard" => self.scorecard(now),
             "help" => self.help(now),
-            "cleared" => self.cleared(q, now)?,
+            "cleared" => self.cleared(
+                q,
+                now,
+                page.as_ref()
+                    .ok_or_else(|| Refused(500, "failed", "no page".into()))?,
+            )?,
             _ => self.totals(),
         };
         let mut fp = String::new();
@@ -456,9 +471,17 @@ impl Api {
             fp.push_str(k);
             v.write(&mut fp);
         }
-        for v in r.page.iter().flatten() {
-            v.write(&mut fp);
+        let mut list_fp = 0u64;
+        match &r.page {
+            Some(Paged::Full(list)) => {
+                for v in list {
+                    v.write(&mut fp);
+                }
+            }
+            Some(Paged::Cut { fp: f, .. }) => list_fp = *f,
+            None => {}
         }
+        fp.push_str(&list_fp.to_string());
         let key = format!(
             "{name}?{}{}{}{}",
             q.get("by").unwrap_or(""),
@@ -485,8 +508,19 @@ impl Api {
         ];
         members.extend(r.data);
         if let (Some(list), Some(p)) = (r.page, page) {
-            let total = list.len();
-            let items: Vec<Json> = list.into_iter().skip(p.after).take(p.limit).collect();
+            let (items, total) = match list {
+                Paged::Full(list) => {
+                    let total = list.len();
+                    (
+                        list.into_iter()
+                            .skip(p.after)
+                            .take(p.limit)
+                            .collect::<Vec<Json>>(),
+                        total,
+                    )
+                }
+                Paged::Cut { items, total, .. } => (items, total),
+            };
             let more = p.after + p.limit < total;
             members.push(("items".into(), Json::Arr(items)));
             members.push((
@@ -622,7 +656,7 @@ impl Api {
             .cloned()
             .unwrap_or(Json::Null);
         let mut d = data(vec![("by", s(&by)), ("walkedAt", walked)]);
-        d.page = Some(list);
+        d.page = Some(Paged::Full(list));
         Ok(d)
     }
 
@@ -667,7 +701,7 @@ impl Api {
             ("omitted", n(omitted)),
             ("walkedAt", walked),
         ]);
-        d.page = Some(list);
+        d.page = Some(Paged::Full(list));
         Ok(d)
     }
 
@@ -729,7 +763,7 @@ impl Api {
             .map(|(k, c, g)| obj(vec![(&by, s(&k)), ("candidates", n(c)), ("goes", n(g))]))
             .collect();
         let mut d = data(vec![("by", s(&by)), ("hours", n(hours))]);
-        d.page = Some(list);
+        d.page = Some(Paged::Full(list));
         Ok(d)
     }
 
@@ -907,38 +941,13 @@ impl Api {
             }
             let running = sessions.iter().filter(|x| x.1 > 0.0).count();
             let stopped = sessions.iter().filter(|x| x.1 <= 0.0 && x.2 > 0.0).count();
-            let log = apilog::read(&a.dir, &[]);
-            let mut periods: Vec<(&str, i64, f64, f64)> = PERIODS
+            let froms: Vec<i64> = PERIODS.iter().map(|(_, ms)| now - ms).collect();
+            let counted = apilog::count_acts(&a.dir, &froms, now);
+            let periods: Vec<(&str, f64, f64)> = PERIODS
                 .iter()
-                .map(|(p, ms)| (*p, now - ms, 0.0, 0.0))
+                .zip(&counted)
+                .map(|((p, _), c)| (*p, c.0, c.1))
                 .collect();
-            let mut ended: std::collections::HashSet<(usize, String)> =
-                std::collections::HashSet::new();
-            for e in &log.evs {
-                let apilog::K::Act(act) = &e.k else { continue };
-                if !act.done {
-                    continue;
-                }
-                let clears = matches!(act.what, apilog::What::Remove | apilog::What::End);
-                if !clears && act.what != apilog::What::Pause {
-                    continue;
-                }
-                for (i, p) in periods.iter_mut().enumerate() {
-                    if e.t < p.1 || e.t > now {
-                        continue;
-                    }
-                    if act.what == apilog::What::End
-                        && !ended
-                            .insert((i, act.target.clone().unwrap_or_else(|| "undefined".into())))
-                    {
-                        continue;
-                    }
-                    if clears {
-                        p.2 += 1.0;
-                    }
-                    p.3 += 1.0;
-                }
-            }
             vec![
                 (
                     "agents".into(),
@@ -963,8 +972,8 @@ impl Api {
                             .map(|p| {
                                 obj(vec![
                                     ("period", s(p.0)),
-                                    ("cleared", n(p.2)),
-                                    ("steppedIn", n(p.3)),
+                                    ("cleared", n(p.1)),
+                                    ("steppedIn", n(p.2)),
                                 ])
                             })
                             .collect(),
@@ -1041,8 +1050,8 @@ impl Api {
                             .map(|p| {
                                 obj(vec![
                                     ("kind", s(p.kind)),
-                                    ("start", s(&p.start)),
-                                    ("end", s(&p.end)),
+                                    ("start", s(&iso(p.start))),
+                                    ("end", s(&iso(p.end))),
                                     ("seconds", n(p.seconds as f64)),
                                 ])
                             })
@@ -1098,7 +1107,7 @@ impl Api {
                         None => obj(vec![("at", Json::Null), ("kind", Json::Null)]),
                     }
                 };
-                let shares = |dim: usize| match apilog::shares(&log, *w, dim) {
+                let shares = |company: bool| match apilog::shares(&log, *w, company) {
                     Some(l) => Json::Arr(
                         l.iter()
                             .map(|(name, bytes, share)| {
@@ -1139,7 +1148,10 @@ impl Api {
                     ),
                     (
                         "makers",
-                        obj(vec![("companies", shares(1)), ("sources", shares(3))]),
+                        obj(vec![
+                            ("companies", shares(true)),
+                            ("sources", shares(false)),
+                        ]),
                     ),
                 ]);
                 out.push(obj(m));
@@ -1154,7 +1166,7 @@ impl Api {
         })
     }
 
-    fn cleared(&self, q: &Query, now: i64) -> Result<Data, Refused> {
+    fn cleared(&self, q: &Query, now: i64, page: &Page) -> Result<Data, Refused> {
         let period = q.one_of("period", &["today", "7d", "30d", "all"], "7d")?;
         let days = match period.as_str() {
             "all" => 400,
@@ -1164,55 +1176,26 @@ impl Api {
         let from = (now - days * 24 * HOUR_MS).div_euclid(HOUR_MS);
         let to = now.div_euclid(HOUR_MS);
         let today = iso(now)[..10].to_string();
-        let log = apilog::read(&self.dir, &[]);
         let keep = |hour: i64| period != "today" || iso(hour * HOUR_MS).starts_with(&today);
-        // Each hour of acts with the same maker parts and rule is one line.
-        type Line = (i64, [String; 7], f64, f64, f64);
-        let mut lines: Vec<Line> = Vec::new();
-        let mut disk: Vec<(i64, f64)> = Vec::new();
-        for e in &log.evs {
-            let hour = e.t.div_euclid(HOUR_MS);
-            if hour < from || hour > to || !keep(hour) {
-                continue;
-            }
-            match &e.k {
-                apilog::K::Act(a) if a.done => {
-                    let dim = |i: usize| a.dims[i].clone().unwrap_or_else(|| "unknown".to_string());
-                    let key = [
-                        dim(0),
-                        dim(1),
-                        dim(2),
-                        dim(3),
-                        dim(4),
-                        dim(5),
-                        if a.rule.is_empty() {
-                            "unknown".into()
-                        } else {
-                            a.rule.clone()
-                        },
-                    ];
-                    let i = match lines.iter().position(|r| r.0 == hour && r.1 == key) {
-                        Some(i) => i,
-                        None => {
-                            lines.push((hour, key, 0.0, 0.0, 0.0));
-                            lines.len() - 1
-                        }
-                    };
-                    lines[i].2 += 1.0;
-                    lines[i].3 += a.bytes.filter(|b| *b > 0.0).unwrap_or(0.0);
-                    lines[i].4 += a.mb.filter(|b| *b > 0.0).unwrap_or(0.0);
-                }
-                apilog::K::Disk(b) if *b > 0.0 => match disk.last_mut() {
-                    Some(l) if l.0 == hour => l.1 = *b,
-                    _ => disk.push((hour, *b)),
-                },
-                _ => {}
-            }
-        }
+        let (names, mut lines, disk) = apilog::cleared_lines(&self.dir, from, to, &keep);
         lines.sort_by_key(|r| r.0);
-        let part = |v: &str| if v == "unknown" { Json::Null } else { s(v) };
-        let list = lines
+        // The hash of the whole list is what a reader's cursor follows; only the page asked for is built as JSON.
+        let mut fp = String::new();
+        for (hour, k, count, bytes, mb) in &lines {
+            fp.push_str(&format!("{hour},{k:?},{count},{bytes},{mb};"));
+        }
+        let part = |i: u16| {
+            let v = names.get(i as usize).map_or("unknown", String::as_str);
+            if v == "unknown" {
+                Json::Null
+            } else {
+                s(v)
+            }
+        };
+        let items: Vec<Json> = lines
             .iter()
+            .skip(page.after)
+            .take(page.limit)
             .map(|(hour, k, count, bytes, mb)| {
                 obj(vec![
                     ("at", s(&iso(hour * HOUR_MS))),
@@ -1220,13 +1203,13 @@ impl Api {
                     ("count", n(*count)),
                     ("bytes", n(*bytes)),
                     ("memoryMb", n(*mb)),
-                    ("app", part(&k[0])),
-                    ("type", part(&k[2])),
-                    ("source", part(&k[3])),
-                    ("company", part(&k[1])),
-                    ("agent", part(&k[4])),
-                    ("session", part(&k[5])),
-                    ("rule", part(&k[6])),
+                    ("app", part(k[0])),
+                    ("type", part(k[2])),
+                    ("source", part(k[3])),
+                    ("company", part(k[1])),
+                    ("agent", part(k[4])),
+                    ("session", part(k[5])),
+                    ("rule", part(k[6])),
                     ("what", Json::Null),
                     ("reason", Json::Null),
                 ])
@@ -1237,7 +1220,11 @@ impl Api {
             .map(|(h, b)| obj(vec![("at", s(&iso(h * HOUR_MS))), ("freeBytes", n(*b))]))
             .collect();
         let mut d = data(vec![("period", s(&period)), ("disk", Json::Arr(points))]);
-        d.page = Some(list);
+        d.page = Some(Paged::Cut {
+            items,
+            total: lines.len(),
+            fp: hash(&fp),
+        });
         Ok(d)
     }
 }
@@ -1433,6 +1420,21 @@ pub fn serve(wait: Duration) {
         if started.elapsed() >= wait {
             return;
         }
+    }
+}
+
+/// The most the API's reads add to the engine's footprint at their worst (`docs/rust.md`, "Memory and CPU budget").
+pub const READ_BUDGET_BYTES: u64 = 2 * 1024 * 1024;
+
+/// As `serve`, for a rest inside a walk: the reads are answered only while the footprint leaves the whole budget of a read
+/// under the 5 MB bar, so a read never lifts the peak of a walk. A walk that holds more waits; the turn that follows answers.
+pub fn serve_if_room(wait: Duration) {
+    let room = crate::footprint_bytes()
+        .is_none_or(|(now, _)| now + READ_BUDGET_BYTES <= crate::consts::MEMORY_BAR_BYTES);
+    if room {
+        serve(wait);
+    } else {
+        std::thread::sleep(wait);
     }
 }
 

@@ -14,7 +14,7 @@ pub const DAY_MS: i64 = 86_400_000;
 /// An ended process that is seen again this soon was a respawn (`BACK_MS` of `src/after.mjs`).
 const BACK_MS: i64 = 600_000;
 /// The most act lines kept; an older one past it is dropped, so the memory of a read is bounded.
-const ACTS_MAX: usize = 40_000;
+const ACTS_MAX: usize = 20_000;
 /// A line longer than this is not read.
 const LINE_MAX: usize = 64 * 1024;
 
@@ -32,48 +32,50 @@ pub enum What {
     Other,
 }
 
+/// One act line, kept small: the strings are hashes or indexes into `Log::names`, so 20,000 acts take about 1.5 MB.
+#[derive(Clone, Copy)]
 pub struct Act {
     pub what: What,
     pub done: bool,
-    pub process: bool,
-    pub rule: String,
-    pub target: Option<String>,
-    pub bytes: Option<f64>,
-    pub mb: Option<f64>,
-    pub cpu: Option<f64>,
-    /// app, company, type, source, agent, session
-    pub dims: [Option<String>; 6],
+    /// The key of `cameBack`: the process (rule and name) or the folder.
+    pub key: u64,
+    /// The target of an ended process, `None` when the line names none (`a.target ?? a`).
+    pub target: Option<u64>,
+    /// The name of an ended process as `respawned` reads it.
+    pub name: u64,
+    pub bytes: f64,
+    pub mb: f64,
+    pub cpu: f32,
+    /// Whether the line holds a finite `freedBytes`, `freedMb` and `freedCpuPct`.
+    pub has: u8,
+    /// Index in `Log::names` of the company and the source of the maker (0: none).
+    pub company: u16,
+    pub source: u16,
 }
 
 pub struct Spell {
     pub start: i64,
     pub end: i64,
-    pub start_s: String,
-    pub end_s: String,
 }
 
 pub enum K {
-    Act(Box<Act>),
+    Act(Act),
     Mem(Spell),
     Cpu(Spell),
     Disk(f64),
-    Alert,
-    Canary {
-        planted: f64,
-        lost: usize,
-    },
-    SelfLine {
-        rust: bool,
-        mem: Option<f64>,
-        rss: Option<f64>,
-        cpu: Option<f64>,
-    },
-    Respawn(String),
+    Again(u64),
 }
 
 pub struct Ev {
     pub t: i64,
     pub k: K,
+}
+
+/// The `self` lines of one window, kept as sums: those of the Rust engine stand for the app when it wrote any.
+#[derive(Clone, Default)]
+pub struct SelfSum {
+    /// Index 0: the lines of the Node engine, 1: those of the Rust engine. (peak memory, memory count, cpu sum, cpu count)
+    pub part: [(f64, usize, f64, usize); 2],
 }
 
 pub struct Log {
@@ -82,23 +84,27 @@ pub struct Log {
     pub hours: Vec<HashSet<i64>>,
     /// Whether an act line of an engine in `evs` is a winner (`wonLines`), by position in `evs`.
     pub won: Vec<bool>,
+    pub selfs: Vec<SelfSum>,
+    pub names: Vec<String>,
 }
 
 fn num(v: Option<&Json>) -> Option<f64> {
     v.and_then(Json::as_f64).filter(|n| n.is_finite())
 }
 
-fn text(v: Option<&Json>) -> Option<String> {
-    v.and_then(Json::as_str).map(str::to_string)
+fn hash(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 fn spell(v: &Json) -> Option<Spell> {
-    let (start_s, end_s) = (v.get("start")?.as_str()?, v.get("end")?.as_str()?);
     Some(Spell {
-        start: parse_iso(start_s)?,
-        end: parse_iso(end_s)?,
-        start_s: start_s.to_string(),
-        end_s: end_s.to_string(),
+        start: parse_iso(v.get("start")?.as_str()?)?,
+        end: parse_iso(v.get("end")?.as_str()?)?,
     })
 }
 
@@ -108,182 +114,242 @@ fn quick_at(line: &str) -> Option<i64> {
     parse_iso(line.get(i..i + 24)?)
 }
 
-fn read_line_events(v: &Json, t: i64, from_node: bool, out: &mut Vec<Ev>) {
-    if let Some(a) = v.get("act").filter(|a| a.is_object()) {
-        let what = match a.get("act").and_then(Json::as_str) {
-            Some("remove") => What::Remove,
-            Some("end") => What::End,
-            Some("pause") => What::Pause,
-            _ => What::Other,
-        };
-        let maker = a.get("maker");
-        let dim = |k: &str| {
-            maker
-                .and_then(|m| m.get(k))
-                .and_then(Json::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        out.push(Ev {
-            t,
-            k: K::Act(Box::new(Act {
-                what,
-                done: a.get("done").and_then(Json::as_bool) == Some(true),
-                process: a.get("subject").and_then(Json::as_str) == Some("process"),
-                rule: text(a.get("rule")).unwrap_or_default(),
-                target: a
-                    .get("target")
-                    .filter(|t| !matches!(t, Json::Null))
-                    .map(|t| match t {
-                        Json::Str(s) => s.clone(),
-                        other => other.render(),
-                    }),
-                bytes: num(a.get("freedBytes")),
-                mb: num(a.get("freedMb")),
-                cpu: num(a.get("freedCpuPct")),
-                dims: [
-                    dim("app"),
-                    dim("company"),
-                    dim("type"),
-                    dim("source"),
-                    dim("agent"),
-                    dim("session"),
-                ],
-            })),
-        });
-    }
-    if let Some(s) = v.get("memorySpell").and_then(spell) {
-        out.push(Ev { t, k: K::Mem(s) });
-    }
-    if let Some(s) = v.get("cpuSpell").and_then(spell) {
-        out.push(Ev { t, k: K::Cpu(s) });
-    }
-    if let Some(s) = v.get("self").filter(|s| s.is_object()) {
-        out.push(Ev {
-            t,
-            k: K::SelfLine {
-                rust: v.get("engine").and_then(Json::as_str) == Some("rust"),
-                mem: num(s.get("peakMb")).or_else(|| num(s.get("rssMb"))),
-                rss: num(s.get("rssMb")),
-                cpu: num(s.get("cpuPct")),
-            },
-        });
-    }
-    if !from_node {
-        return;
-    }
-    if let Some(b) = num(v.get("disk").and_then(|d| d.get("lowestBytes"))) {
-        out.push(Ev { t, k: K::Disk(b) });
-    }
-    if v.get("alert")
-        .is_some_and(|a| !matches!(a, Json::Null | Json::Bool(false)))
-    {
-        out.push(Ev { t, k: K::Alert });
-    }
-    if let Some(c) = v.get("canary") {
-        if let Some(planted) = num(c.get("planted")) {
-            let lost = c.get("lost").map_or(0, |l| l.arr().len());
-            out.push(Ev {
-                t,
-                k: K::Canary { planted, lost },
-            });
-        }
-    }
-    if v.get("relief").and_then(Json::as_str) == Some("respawning") {
-        if let Some(n) = v.get("name").and_then(Json::as_str) {
-            out.push(Ev {
-                t,
-                k: K::Respawn(crate::names::label_here(n)),
-            });
-        }
+/// The text of a target as JavaScript's template would write it.
+fn target_text(a: &Json) -> Option<String> {
+    match a.get("target") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => Some(s.clone()),
+        Some(other) => Some(other.render()),
     }
 }
 
-const NODE_KEYS: [&str; 7] = [
-    "\"act\"",
-    "Spell\"",
-    "\"self\"",
-    "\"disk\"",
-    "\"alert\"",
-    "\"canary\"",
-    "\"relief\"",
-];
+const NODE_KEYS: [&str; 5] = ["\"act\"", "Spell\"", "\"self\"", "\"disk\"", "\"relief\""];
 const RUST_KEYS: [&str; 3] = ["\"act\"", "Spell\"", "\"self\""];
+/// The most disk readings kept; past it every second one is dropped, so the first and the last are always there.
+const DISK_MAX: usize = 12_000;
 
-/// Reads one log file: every line counts for the hours of the windows when `all` is set (Node's log); only an act,
-/// spell or `self` line of the Rust log is read (`readEngineLog`).
-fn read_file(path: &Path, all: bool, wins: &[Win], log: &mut Log) {
-    let Ok(f) = std::fs::File::open(path) else {
-        return;
-    };
-    let mut r = std::io::BufReader::with_capacity(16 * 1024, f);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match r.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        if line.len() > LINE_MAX {
+/// Reads each line of the log files that an answer needs and gives it to `f` as `(time, parsed line, from the Node log)`.
+/// Every line of the Node log counts for the hours of the windows; of the Rust log only an act, spell or `self` line does
+/// (`readEngineLog`). A line is read one at a time and none is kept.
+fn scan(dir: &Path, wins: &[Win], hours: &mut [HashSet<i64>], f: &mut dyn FnMut(i64, &Json, bool)) {
+    for (name, all) in [
+        ("engine.log.1", true),
+        ("engine.log", true),
+        ("rust.log.1", false),
+        ("rust.log", false),
+    ] {
+        let Ok(file) = std::fs::File::open(dir.join(name)) else {
             continue;
-        }
-        let keys: &[&str] = if all { &NODE_KEYS } else { &RUST_KEYS };
-        let wanted = keys.iter().any(|k| line.contains(k));
-        let mut evs = Vec::new();
-        let mut t = None;
-        if wanted {
-            if let Some(v @ Json::Obj(_)) = parse(line.trim()) {
-                t = v.get("at").and_then(Json::as_str).and_then(parse_iso);
-                if let Some(t) = t {
-                    read_line_events(&v, t, all, &mut evs);
+        };
+        let mut r = std::io::BufReader::with_capacity(16 * 1024, file);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match r.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if line.len() > LINE_MAX {
+                continue;
+            }
+            let keys: &[&str] = if all { &NODE_KEYS } else { &RUST_KEYS };
+            let parsed = if keys.iter().any(|k| line.contains(k)) {
+                match parse(line.trim()) {
+                    Some(v @ Json::Obj(_)) => v
+                        .get("at")
+                        .and_then(Json::as_str)
+                        .and_then(parse_iso)
+                        .map(|t| (t, Some(v))),
+                    _ => None,
+                }
+            } else if all {
+                quick_at(&line).map(|t| (t, None))
+            } else {
+                None
+            };
+            let Some((t, v)) = parsed else { continue };
+            // A line of the Rust log that holds none of the kept parts is not a line of the engine log.
+            if !all
+                && !v.as_ref().is_some_and(|v| {
+                    ["act", "memorySpell", "cpuSpell", "self"]
+                        .iter()
+                        .any(|k| v.get(k).is_some_and(|x| !matches!(x, Json::Null)))
+                })
+            {
+                continue;
+            }
+            for (i, w) in wins.iter().enumerate() {
+                if t >= w.from && t < w.to {
+                    hours[i].insert((t - w.from) / HOUR_MS);
                 }
             }
-        } else if all {
-            t = quick_at(&line);
-        }
-        // A line of the Rust log that holds none of the kept parts is not a line of the engine log.
-        let Some(t) = t else { continue };
-        if !all && evs.is_empty() {
-            continue;
-        }
-        for (i, w) in wins.iter().enumerate() {
-            if t >= w.from && t < w.to {
-                log.hours[i].insert((t - w.from) / HOUR_MS);
+            if let Some(v) = v {
+                f(t, &v, all);
             }
         }
-        log.evs.extend(evs);
     }
 }
 
-/// The engine log of `dir` as `readEngineLog` gives it, for the windows `wins`.
+fn what_of(a: &Json) -> What {
+    match a.get("act").and_then(Json::as_str) {
+        Some("remove") => What::Remove,
+        Some("end") => What::End,
+        Some("pause") => What::Pause,
+        _ => What::Other,
+    }
+}
+
+/// The engine log of `dir` as `readEngineLog` gives it, for the windows `wins`, kept as small records.
 pub fn read(dir: &Path, wins: &[Win]) -> Log {
+    let oldest = wins.iter().map(|w| w.from).min().unwrap_or(i64::MIN);
     let mut log = Log {
         evs: Vec::new(),
         hours: vec![HashSet::new(); wins.len()],
         won: Vec::new(),
+        selfs: vec![SelfSum::default(); wins.len()],
+        names: vec![String::new()],
     };
-    read_file(&dir.join("engine.log.1"), true, wins, &mut log);
-    read_file(&dir.join("engine.log"), true, wins, &mut log);
-    let node = log.evs.len();
-    read_file(&dir.join("rust.log.1"), false, wins, &mut log);
-    read_file(&dir.join("rust.log"), false, wins, &mut log);
-    if log.evs.len() > node {
-        // Both engines' lines, oldest first; the order of the files breaks a tie.
-        log.evs.sort_by_key(|e| e.t);
-    }
-    let acts = log.evs.iter().filter(|e| matches!(e.k, K::Act(_))).count();
-    if acts > ACTS_MAX {
-        let mut drop = acts - ACTS_MAX;
-        log.evs.retain(|e| {
-            if drop > 0 && matches!(e.k, K::Act(_)) {
-                drop -= 1;
-                false
-            } else {
-                true
+    let mut hours = std::mem::take(&mut log.hours);
+    let mut evs: Vec<Ev> = Vec::with_capacity(ACTS_MAX.min(4096));
+    let (mut skip_disk, mut disks, mut kept_disk) = (1usize, 0usize, 0usize);
+    let mut from_rust = false;
+    let mut names: HashMap<String, u16> = HashMap::new();
+    let mut intern = |s: Option<&str>, table: &mut Vec<String>| -> u16 {
+        let Some(s) = s.filter(|s| !s.is_empty()) else {
+            return 0;
+        };
+        if let Some(i) = names.get(s) {
+            return *i;
+        }
+        if table.len() >= u16::MAX as usize {
+            return 0;
+        }
+        table.push(s.to_string());
+        names.insert(s.to_string(), (table.len() - 1) as u16);
+        (table.len() - 1) as u16
+    };
+    let mut table = std::mem::take(&mut log.names);
+    let mut selfs = std::mem::take(&mut log.selfs);
+    let mut acts = 0usize;
+    scan(dir, wins, &mut hours, &mut |t, v, node| {
+        if !node {
+            from_rust = true;
+        }
+        if let Some(a) = v.get("act").filter(|a| a.is_object()) {
+            // An act older than the oldest window is in no answer and can bring no other back.
+            if t >= oldest && acts < ACTS_MAX {
+                acts += 1;
+                let what = what_of(a);
+                let target = target_text(a);
+                let rule = a.get("rule").and_then(Json::as_str).unwrap_or("");
+                let process = a.get("subject").and_then(Json::as_str) == Some("process");
+                let shown = target.as_deref().unwrap_or("undefined");
+                let key = if process {
+                    hash(&format!(
+                        "process:{rule}:{}",
+                        shown
+                            .trim_start_matches(|c: char| c.is_ascii_digit())
+                            .trim_start()
+                    ))
+                } else {
+                    hash(&format!("folder:{shown}"))
+                };
+                let maker = a.get("maker");
+                let part = |k: &str| {
+                    maker
+                        .and_then(|m| m.get(k))
+                        .and_then(Json::as_str)
+                        .map(str::to_string)
+                };
+                let (company, source) = (part("company"), part("source"));
+                let (bytes, mb, cpu) = (
+                    num(a.get("freedBytes")),
+                    num(a.get("freedMb")),
+                    num(a.get("freedCpuPct")),
+                );
+                evs.push(Ev {
+                    t,
+                    k: K::Act(Act {
+                        what,
+                        done: a.get("done").and_then(Json::as_bool) == Some(true),
+                        key,
+                        target: target.as_deref().map(hash),
+                        name: hash(respawn_name(shown)),
+                        bytes: bytes.unwrap_or(0.0),
+                        mb: mb.unwrap_or(0.0),
+                        cpu: cpu.unwrap_or(0.0) as f32,
+                        has: u8::from(bytes.is_some())
+                            | u8::from(mb.is_some()) << 1
+                            | u8::from(cpu.is_some()) << 2,
+                        company: intern(company.as_deref(), &mut table),
+                        source: intern(source.as_deref(), &mut table),
+                    }),
+                });
             }
-        });
-    }
-    log.won = won_flags(&log.evs);
+        }
+        if let Some(s) = v.get("memorySpell").and_then(spell) {
+            evs.push(Ev { t, k: K::Mem(s) });
+        }
+        if let Some(s) = v.get("cpuSpell").and_then(spell) {
+            evs.push(Ev { t, k: K::Cpu(s) });
+        }
+        if let Some(s) = v.get("self").filter(|s| s.is_object()) {
+            let rust = v.get("engine").and_then(Json::as_str) == Some("rust");
+            for (i, w) in wins.iter().enumerate() {
+                if t < w.from || t >= w.to {
+                    continue;
+                }
+                let part = &mut selfs[i].part[usize::from(rust)];
+                if let Some(m) = num(s.get("peakMb")).or_else(|| num(s.get("rssMb"))) {
+                    part.0 = if part.1 == 0 { m } else { part.0.max(m) };
+                    part.1 += 1;
+                }
+                if let Some(c) = num(s.get("cpuPct")) {
+                    part.2 += c;
+                    part.3 += 1;
+                }
+            }
+        }
+        if !node {
+            return;
+        }
+        if let Some(b) = num(v.get("disk").and_then(|d| d.get("lowestBytes"))) {
+            disks += 1;
+            if disks % skip_disk == 0 {
+                evs.push(Ev { t, k: K::Disk(b) });
+                kept_disk += 1;
+                if kept_disk > DISK_MAX {
+                    // Too many readings: keep every second one, and from now on every second of those that come.
+                    skip_disk *= 2;
+                    let mut n = 0usize;
+                    evs.retain(|e| match e.k {
+                        K::Disk(_) => {
+                            n += 1;
+                            n % 2 == 1
+                        }
+                        _ => true,
+                    });
+                    kept_disk = n.div_ceil(2);
+                }
+            }
+        }
+        if v.get("relief").and_then(Json::as_str) == Some("respawning") {
+            if let Some(n) = v.get("name").and_then(Json::as_str) {
+                evs.push(Ev {
+                    t,
+                    k: K::Again(hash(&crate::names::label_here(n))),
+                });
+            }
+        }
+    });
+    let _ = from_rust;
+    log.hours = hours;
+    log.names = table;
+    log.selfs = selfs;
+    // Both engines' lines, oldest first; the order of the files breaks a tie.
+    evs.sort_by_key(|e| e.t);
+    log.won = won_flags(&evs);
+    log.evs = evs;
     log
 }
 
@@ -300,21 +366,6 @@ fn respawn_name(target: &str) -> &str {
     }
 }
 
-fn came_back_key(a: &Act) -> String {
-    let target = a.target.as_deref().unwrap_or("undefined");
-    if a.process {
-        format!(
-            "process:{}:{}",
-            a.rule,
-            target
-                .trim_start_matches(|c: char| c.is_ascii_digit())
-                .trim_start()
-        )
-    } else {
-        format!("folder:{target}")
-    }
-}
-
 /// For each event, whether it is an act line that won something (`wonLines`): done, not a thing that came back within
 /// a day, and not an ended process that respawned within ten minutes.
 fn won_flags(evs: &[Ev]) -> Vec<bool> {
@@ -323,21 +374,20 @@ fn won_flags(evs: &[Ev]) -> Vec<bool> {
         .collect();
     idx.sort_by_key(|&i| evs[i].t);
     let mut back = HashSet::new();
-    let mut next: HashMap<String, i64> = HashMap::new();
+    let mut next: HashMap<u64, i64> = HashMap::new();
     for &i in idx.iter().rev() {
         let K::Act(a) = &evs[i].k else { continue };
-        let key = came_back_key(a);
-        if let Some(&later) = next.get(&key) {
+        if let Some(&later) = next.get(&a.key) {
             if later - evs[i].t <= DAY_MS {
                 back.insert(i);
             }
         }
-        next.insert(key, evs[i].t);
+        next.insert(a.key, evs[i].t);
     }
-    let backs: Vec<(&str, i64)> = evs
+    let backs: Vec<(u64, i64)> = evs
         .iter()
         .filter_map(|e| match &e.k {
-            K::Respawn(n) => Some((n.as_str(), e.t)),
+            K::Again(n) => Some((*n, e.t)),
             _ => None,
         })
         .collect();
@@ -346,10 +396,9 @@ fn won_flags(evs: &[Ev]) -> Vec<bool> {
         .map(|(i, e)| match &e.k {
             K::Act(a) if a.done && !back.contains(&i) => {
                 if a.what == What::End {
-                    let name = respawn_name(a.target.as_deref().unwrap_or("undefined"));
                     !backs
                         .iter()
-                        .any(|(n, t)| *n == name && *t >= e.t && *t - e.t <= BACK_MS)
+                        .any(|(n, t)| *n == a.name && *t >= e.t && *t - e.t <= BACK_MS)
                 } else {
                     true
                 }
@@ -365,10 +414,9 @@ fn js_round(x: f64) -> f64 {
 
 pub struct Point {
     pub kind: &'static str,
-    pub start: String,
-    pub end: String,
+    pub start: i64,
+    pub end: i64,
     pub seconds: i64,
-    pub at: i64,
 }
 
 /// The spells of `kind` (memory or cpu) that touch the window, the seconds cut to it, oldest first (`spellPoints`).
@@ -403,10 +451,9 @@ pub fn spell_points(log: &Log, kind: &'static str, w: Win) -> Vec<Point> {
         kept.push(p);
         out.push(Point {
             kind,
-            start: p.start_s.clone(),
-            end: p.end_s.clone(),
+            start: p.start,
+            end: p.end,
             seconds: js_round((p.end.min(w.to) - p.start.max(w.from)) as f64 / 1000.0) as i64,
-            at: p.start,
         });
     }
     out
@@ -441,7 +488,6 @@ pub struct After {
     pub peak_mb: Option<f64>,
     pub mean_cpu: Option<f64>,
     pub hot: Vec<Point>,
-    pub hot_s: Vec<(i64, i64)>,
 }
 
 /// The after numbers of window `i` (`afterNumbers`).
@@ -451,7 +497,7 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
     let spans: Vec<(i64, i64)> = mem
         .iter()
         .chain(cpu.iter())
-        .map(|p| (p.at, crate::cli::parse_iso(&p.end).unwrap_or(p.at)))
+        .map(|p| (p.start, p.end))
         .collect();
     let hours = covered_hours(log, i, w, &spans);
     let mut out = After {
@@ -469,23 +515,26 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
         peak_mb: None,
         mean_cpu: None,
         hot: Vec::new(),
-        hot_s: Vec::new(),
     };
     if !out.covered {
         return out;
     }
     let mut hot: Vec<Point> = mem.into_iter().chain(cpu).collect();
-    hot.sort_by_key(|p| p.at);
-    out.hot_s = hot
-        .iter()
-        .map(|p| (p.at, crate::cli::parse_iso(&p.end).unwrap_or(p.at)))
-        .collect();
+    hot.sort_by_key(|p| p.start);
     out.hot = hot;
     let inside = |e: &Ev| e.t >= w.from && e.t < w.to;
     // A process the log says it ended more than once (same target) is one process, judged by its LAST end in the window.
-    let mut last_end: HashMap<&str, usize> = HashMap::new();
+    let mut last_end: HashMap<u64, usize> = HashMap::new();
     let (mut unnamed_ends, mut unnamed_won) = (0usize, 0usize);
     let (mut removes, mut won_removes) = (0usize, 0usize);
+    let ends_won = |a: &Act, out: &mut After| {
+        out.freed_mb += if a.has & 2 != 0 { a.mb } else { 0.0 };
+        out.freed_cpu += if a.has & 4 != 0 {
+            f64::from(a.cpu)
+        } else {
+            0.0
+        };
+    };
     for (n, e) in log.evs.iter().enumerate() {
         let K::Act(a) = &e.k else { continue };
         if !inside(e) || !a.done {
@@ -496,19 +545,18 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
                 removes += 1;
                 if log.won[n] {
                     won_removes += 1;
-                    out.freed_bytes += a.bytes.unwrap_or(0.0);
+                    out.freed_bytes += if a.has & 1 != 0 { a.bytes } else { 0.0 };
                 }
             }
-            What::End => match a.target.as_deref() {
+            What::End => match a.target {
                 Some(t) => {
                     last_end.insert(t, n);
                 }
                 None => {
                     unnamed_ends += 1;
-                    unnamed_won += usize::from(log.won[n]);
                     if log.won[n] {
-                        out.freed_mb += a.mb.unwrap_or(0.0);
-                        out.freed_cpu += a.cpu.unwrap_or(0.0);
+                        unnamed_won += 1;
+                        ends_won(a, &mut out);
                     }
                 }
             },
@@ -521,8 +569,7 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
         let K::Act(a) = &log.evs[n].k else { continue };
         if log.won[n] {
             ended_won += 1;
-            out.freed_mb += a.mb.unwrap_or(0.0);
-            out.freed_cpu += a.cpu.unwrap_or(0.0);
+            ends_won(a, &mut out);
         }
     }
     let ended = last_end.len() + unnamed_ends;
@@ -533,30 +580,16 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
     out.removed = removes as f64;
     out.freed_cpu = js_round(out.freed_cpu * 10.0) / 10.0;
     // The engine that cleans reads its own lines: the Rust engine's, when it wrote any in the window.
-    type SelfRow = (bool, Option<f64>, Option<f64>, Option<f64>);
-    let selfs: Vec<SelfRow> = log
-        .evs
-        .iter()
-        .filter(|e| inside(e))
-        .filter_map(|e| match &e.k {
-            K::SelfLine {
-                rust,
-                mem,
-                rss,
-                cpu,
-            } => Some((*rust, *mem, *rss, *cpu)),
-            _ => None,
-        })
-        .collect();
-    let any_rust = selfs.iter().any(|s| s.0);
-    let chosen: Vec<_> = selfs.iter().filter(|s| !any_rust || s.0).collect();
-    let mems: Vec<f64> = chosen.iter().filter_map(|s| s.1).collect();
-    let cpus: Vec<f64> = chosen.iter().filter_map(|s| s.3).collect();
-    if !mems.is_empty() {
-        out.peak_mb = mems.iter().cloned().reduce(f64::max);
-        if !cpus.is_empty() {
-            out.mean_cpu =
-                Some(js_round(cpus.iter().sum::<f64>() / cpus.len() as f64 * 100.0) / 100.0);
+    let s = &log.selfs[i];
+    let part = if s.part[1].1 > 0 || s.part[1].3 > 0 {
+        s.part[1]
+    } else {
+        s.part[0]
+    };
+    if part.1 > 0 {
+        out.peak_mb = Some(part.0);
+        if part.3 > 0 {
+            out.mean_cpu = Some(js_round(part.2 / part.3 as f64 * 100.0) / 100.0);
         }
     }
     out
@@ -567,12 +600,7 @@ pub fn hot_seconds(a: &After, w: Win) -> i64 {
     let mut spans: Vec<(i64, i64)> = a
         .hot
         .iter()
-        .filter_map(|p| {
-            Some((
-                parse_iso(&p.start)?.max(w.from),
-                parse_iso(&p.end)?.min(w.to),
-            ))
-        })
+        .map(|p| (p.start.max(w.from), p.end.min(w.to)))
         .filter(|(s, e)| e > s)
         .collect();
     spans.sort_by_key(|s| s.0);
@@ -595,9 +623,8 @@ pub fn hot_seconds(a: &After, w: Win) -> i64 {
     js_round(total as f64 / 1000.0) as i64
 }
 
-/// The share each value of the maker part `field` (0 company, 1 source in `Act.dims` order 1 and 3) made of the bytes won,
-/// largest first; `None` when no space was won.
-pub fn shares(log: &Log, w: Win, dim: usize) -> Option<Vec<(String, f64, f64)>> {
+/// The share each company (`company` true) or source made of the bytes won, largest first; `None` when no space was won.
+pub fn shares(log: &Log, w: Win, company: bool) -> Option<Vec<(String, f64, f64)>> {
     let mut by: Vec<(String, f64)> = Vec::new();
     let mut total = 0.0;
     for (n, e) in log.evs.iter().enumerate() {
@@ -605,15 +632,20 @@ pub fn shares(log: &Log, w: Win, dim: usize) -> Option<Vec<(String, f64, f64)>> 
         if !(e.t >= w.from && e.t < w.to && log.won[n] && a.what == What::Remove) {
             continue;
         }
-        let Some(b) = a.bytes.filter(|b| *b > 0.0) else {
+        if a.has & 1 == 0 || a.bytes <= 0.0 {
             continue;
-        };
-        let name = a.dims[dim].clone().unwrap_or_else(|| "unknown".to_string());
-        match by.iter_mut().find(|(k, _)| *k == name) {
-            Some(x) => x.1 += b,
-            None => by.push((name, b)),
         }
-        total += b;
+        let i = usize::from(if company { a.company } else { a.source });
+        let name = if i == 0 {
+            "unknown".to_string()
+        } else {
+            log.names[i].clone()
+        };
+        match by.iter_mut().find(|(k, _)| *k == name) {
+            Some(x) => x.1 += a.bytes,
+            None => by.push((name, a.bytes)),
+        }
+        total += a.bytes;
     }
     if total == 0.0 {
         return None;
@@ -633,7 +665,7 @@ pub fn shares(log: &Log, w: Win, dim: usize) -> Option<Vec<(String, f64, f64)>> 
     )
 }
 
-/// `diskFullAt`: when the free space less all cleared since the start reaches zero, `(iso time, "reached" | "projected")`.
+/// `diskFullAt`: when the free space less all cleared since the start reaches zero, `(time, "reached" | "projected")`.
 pub fn disk_full(points: &[(i64, f64, f64)]) -> Option<(i64, &'static str)> {
     let left: Vec<(i64, f64)> = points.iter().map(|p| (p.0, p.1 - p.2)).collect();
     if let Some(h) = left.iter().find(|p| p.1 <= 0.0) {
@@ -659,7 +691,7 @@ pub fn disk_points(log: &Log, w: Win) -> Vec<(i64, f64, f64)> {
             continue;
         }
         let won = match &e.k {
-            K::Act(a) if log.won[n] && a.what == What::Remove => a.bytes.unwrap_or(0.0),
+            K::Act(a) if log.won[n] && a.what == What::Remove && a.has & 1 != 0 => a.bytes,
             _ => 0.0,
         };
         let free = match &e.k {
@@ -675,6 +707,124 @@ pub fn disk_points(log: &Log, w: Win) -> Vec<(i64, f64, f64)> {
         }
     }
     pts
+}
+
+/// The things done and stepped in over the periods that end at `now`, from the act lines (`counts` of the API): for each
+/// `(from)` of `froms`, `(cleared, stepped in)`. An ended process counts once for a period however often the log says it ended.
+pub fn count_acts(dir: &Path, froms: &[i64], now: i64) -> Vec<(f64, f64)> {
+    let mut out = vec![(0.0, 0.0); froms.len()];
+    let mut ended: HashSet<(usize, u64)> = HashSet::new();
+    scan(dir, &[], &mut [], &mut |t, v, _| {
+        let Some(a) = v.get("act").filter(|a| a.is_object()) else {
+            return;
+        };
+        if a.get("done").and_then(Json::as_bool) != Some(true) {
+            return;
+        }
+        let what = what_of(a);
+        let clears = matches!(what, What::Remove | What::End);
+        if !clears && what != What::Pause {
+            return;
+        }
+        let target = hash(&target_text(a).unwrap_or_else(|| "undefined".to_string()));
+        for (i, from) in froms.iter().enumerate() {
+            if t < *from || t > now {
+                continue;
+            }
+            if what == What::End && !ended.insert((i, target)) {
+                continue;
+            }
+            if clears {
+                out[i].0 += 1.0;
+            }
+            out[i].1 += 1.0;
+        }
+    });
+    out
+}
+
+/// One line of the cleared list: the hour, the maker parts (app, company, type, source, agent, session), the rule and the
+/// count, bytes and memory of the acts of that hour.
+pub type Line = (i64, [u16; 7], f64, f64, f64);
+
+/// The acts of the hours `from..=to` (hours since the epoch) added up by hour and maker, and the last free-disk reading of each hour.
+pub fn cleared_lines(
+    dir: &Path,
+    from: i64,
+    to: i64,
+    keep: &dyn Fn(i64) -> bool,
+) -> (Vec<String>, Vec<Line>, Vec<(i64, f64)>) {
+    let mut names: Vec<String> = Vec::new();
+    let mut index: HashMap<String, u16> = HashMap::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut disk: HashMap<i64, (i64, f64)> = HashMap::new();
+    scan(dir, &[], &mut [], &mut |t, v, node| {
+        let hour = t.div_euclid(HOUR_MS);
+        if hour < from || hour > to || !keep(hour) {
+            return;
+        }
+        if let Some(a) = v.get("act").filter(|a| a.is_object()) {
+            if a.get("done").and_then(Json::as_bool) == Some(true) {
+                let maker = a.get("maker");
+                let mut intern = |s: &str| -> u16 {
+                    if let Some(i) = index.get(s) {
+                        return *i;
+                    }
+                    let i = names.len().min(u16::MAX as usize) as u16;
+                    names.push(s.to_string());
+                    index.insert(s.to_string(), i);
+                    i
+                };
+                let mut dim = |k: &str| {
+                    let v = maker
+                        .and_then(|m| m.get(k))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("unknown");
+                    intern(v)
+                };
+                let key = [
+                    dim("app"),
+                    dim("company"),
+                    dim("type"),
+                    dim("source"),
+                    dim("agent"),
+                    dim("session"),
+                    0,
+                ];
+                let rule = a
+                    .get("rule")
+                    .and_then(Json::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown");
+                let mut key = key;
+                key[6] = intern(rule);
+                let i = match lines.iter().position(|r| r.0 == hour && r.1 == key) {
+                    Some(i) => i,
+                    None => {
+                        lines.push((hour, key, 0.0, 0.0, 0.0));
+                        lines.len() - 1
+                    }
+                };
+                lines[i].2 += 1.0;
+                lines[i].3 += num(a.get("freedBytes")).filter(|b| *b > 0.0).unwrap_or(0.0);
+                lines[i].4 += num(a.get("freedMb")).filter(|b| *b > 0.0).unwrap_or(0.0);
+            }
+        }
+        if node {
+            if let Some(b) =
+                num(v.get("disk").and_then(|d| d.get("lowestBytes"))).filter(|b| *b > 0.0)
+            {
+                let e = disk.entry(hour).or_insert((t, b));
+                if t >= e.0 {
+                    *e = (t, b);
+                }
+            }
+        }
+    });
+    let mut points: Vec<(i64, f64)> = disk.into_iter().map(|(h, (_, b))| (h, b)).collect();
+    points.sort_by_key(|p| p.0);
+    (names, lines, points)
 }
 
 #[cfg(test)]
