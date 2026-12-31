@@ -11,7 +11,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { jobLoaded, kickstart, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
+import { jobElsewhere, jobLoaded, jobPrint, kickstart, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
+import { readResults } from "./results.mjs";
 import { readSetting } from "./settings.mjs";
 import { writeText } from "./state-file.mjs";
 
@@ -67,7 +68,8 @@ export async function ensureOutsideCheckJob({ home, root, config, commit = null,
 	const old = readJob(file);
 	const loaded = jobLoaded({ label: OUTSIDE_CHECK_LABEL, ...opts });
 	let result = {};
-	if (!(old === text && loaded)) {
+	// A loaded job of this label that came from another place (a test's folder, another checkout) is wrong: load the real one again.
+	if (!(old === text && loaded && !jobElsewhere({ label: OUTSIDE_CHECK_LABEL, file, program: script(root), ...opts }))) {
 		const problem = await startJob({ file, text, old, label: OUTSIDE_CHECK_LABEL, ...opts });
 		if (problem) return { error: `${OUTSIDE_CHECK_LABEL}: ${problem}` };
 		result = old === text ? { reloaded: true } : { changed: true };
@@ -93,4 +95,19 @@ export async function ensureOutsideCheckJob({ home, root, config, commit = null,
 		}
 	}
 	return result;
+}
+
+const STALE_MS = 3 * 3600_000;
+
+/**
+ * The alarm text when the job's last exit is not 0, or its newest "outside" line of results.jsonl is over 3 hours old; null
+ * when all is well (or when the job reports no exit and no line was ever written).
+ */
+export function outsideCheckAlarm({ dir, launchctl, uid, now = Date.now() }) {
+	const said = jobPrint({ label: OUTSIDE_CHECK_LABEL, launchctl, uid });
+	const code = said?.match(/last exit code = (\d+)/)?.[1];
+	if (code !== undefined && code !== "0") return `${OUTSIDE_CHECK_LABEL}: its last run exited with ${code}`;
+	const last = readResults(dir).filter((r) => r?.check === "outside" && r?.engine === "rust").map((r) => Date.parse(r.at)).filter(Number.isFinite);
+	if (last.length && now - Math.max(...last) > STALE_MS) return `${OUTSIDE_CHECK_LABEL}: its newest result is ${Math.round((now - Math.max(...last)) / 3600_000)} hours old`;
+	return null;
 }
