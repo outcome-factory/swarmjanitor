@@ -1184,6 +1184,10 @@ fn run_inner<W: Write>(
         ("preview", Value::Bool(true)),
     ]);
     let mut done = 0;
+    // The API socket (`api.rs`): the loop serves it in the wait of each turn, and a walk serves it in each rest.
+    if let Some(dir) = report_file.and_then(Path::parent) {
+        crate::api::attach(dir);
+    }
     // Whether a full pass has ended since this start (the first one is marked in `results.jsonl`).
     let mut passed = false;
     let mut walker = match job
@@ -1229,6 +1233,7 @@ fn run_inner<W: Write>(
             }
             let tick = watch.tick(t, &reading);
             hot_since |= watch.mem_hot() || watch.cpu_hot();
+            crate::api::note_hot(watch.mem_hot() || watch.cpu_hot());
             for line in &tick.lines {
                 log.write_object(line);
             }
@@ -1263,9 +1268,13 @@ fn run_inner<W: Write>(
         }
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
-            if done % j.every_turns.max(1) == 0 {
+            // A pass the app asked for (`POST /v1/run`) is one normal pass now, as the turn that comes every `every_turns`.
+            let asked = crate::api::take_run();
+            if asked || done % j.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
+                crate::api::note_pass(true);
                 walk_once(log, &mut walker, j, &mut report, &mut kept_at, &mut choice);
+                crate::api::note_pass(false);
                 crate::give_back_memory();
                 trace_peak("walk_once-end");
                 // One line in `results.jsonl` for each full pass, beside the report file.
@@ -1405,7 +1414,7 @@ fn run_inner<W: Write>(
             }
         }
         choice_turn(log, &mut choice);
-        std::thread::sleep(wait);
+        crate::api::serve(wait);
         done += 1;
         report.turns = done;
         if let Some(file) = report_file {
@@ -1419,6 +1428,7 @@ fn run_inner<W: Write>(
             let _ = spellfile::save(&s.dir, &text);
         }
     }
+    crate::api::detach();
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("stop")),
