@@ -14,6 +14,7 @@ const HELP_USAGE_WIDTH = 24;
 const COMMANDS = [
 	{ name: "run", usage: "run", description: "run the background engine (launchd starts it)" },
 	{ name: "load-check", usage: "load-check", description: "load the engine modules and start nothing (update tries a copy)" },
+	{ name: "ensure-programs", usage: "ensure-programs [--auto]", description: "build the programs this copy needs and load their jobs" },
 	{ name: "session-end", usage: "session-end --pid <pid>", description: "tell the engine a session is ending" },
 	{ name: "metrics", usage: "metrics [on|off]", description: "show or set the anonymous metrics" },
 	{ name: "report", usage: "report --before|--since <date> [--from|--to <date>] [--json]", description: "print the numbers for a window (a date alone is midnight UTC, a date-time alone is local time)" },
@@ -181,6 +182,20 @@ if (no) {
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
 	if (command === "update" && args.includes("--auto")) await notifyProblems(problems, platform.notify);
+	if (problems.length) process.exitCode = 1;
+} else if (command === "ensure-programs") {
+	// The programs the installed copy needs and the jobs that start them; `update` runs it in a new process after it installs a version.
+	const { ensurePrograms } = await import("../src/setup.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const { jsonlLog } = await import("../src/jsonl-log.mjs");
+	const { homedir } = await import("node:os");
+	const { join } = await import("node:path");
+	const { fileURLToPath } = await import("node:url");
+	const dir = platform.settingsDir();
+	const engineLog = jsonlLog(join(dir, "engine.log"));
+	const { changes, problems } = await ensurePrograms({ home: homedir(), dir, root: fileURLToPath(new URL("..", import.meta.url)), auto: args.includes("--auto"), log: (l) => engineLog.append({ at: new Date().toISOString(), ...l }) });
+	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
+	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
 	if (problems.length) process.exitCode = 1;
 } else if (command === "engine") {
 	const { readEngine, setEngine, ENGINES } = await import("../src/engine-switch.mjs");

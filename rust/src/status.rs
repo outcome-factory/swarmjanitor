@@ -160,6 +160,7 @@ impl Status {
         size: &dyn Fn(&Path) -> Option<u64>,
     ) -> std::io::Result<()> {
         self.size_left(size);
+        let silent = carried_silent(&dir.join(FILE));
         crate::replace::replace(&dir.join(FILE), |out| {
             write!(out, "{{\"at\":\"{}\",\"rows\":[", iso(at_ms))?;
             for (i, (key, row)) in self.rows.iter().enumerate() {
@@ -170,9 +171,31 @@ impl Status {
                 row_json(key, row, &mut line);
                 out.write_all(line.as_bytes())?;
             }
-            out.write_all(b"]}\n")
+            out.write_all(b"]")?;
+            if let Some(list) = &silent {
+                write!(out, ",\"silent\":{list}")?;
+            }
+            out.write_all(b"}\n")
         })
     }
+}
+
+/// The `"silent":[...]` list the hourly look of the checks left in the old file (its last key, in its last 2 KiB), so a walk does not drop it.
+/// Only a list of short plain names is carried; anything else is dropped.
+fn carried_silent(file: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(file).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(2048))).ok()?;
+    let mut tail = String::new();
+    f.read_to_string(&mut tail).ok()?;
+    let at = tail.rfind(",\"silent\":[")? + ",\"silent\":".len();
+    let end = at + tail[at..].find(']')? + 1;
+    let list = &tail[at..end];
+    let plain = list[1..list.len() - 1]
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c == '-' || c == '"' || c == ',');
+    (plain && list.len() > 2).then(|| list.to_string())
 }
 
 fn opt(v: &Option<String>, out: &mut String) {
@@ -308,5 +331,34 @@ mod tests {
         let mut s = Status::default();
         s.seen("/p", None, None, &Verdict::Remove("x".into()), 0);
         assert!(s.rows.is_empty());
+    }
+
+    #[test]
+    fn a_write_keeps_the_silent_list_of_the_hourly_look() {
+        let dir = std::env::temp_dir().join(format!("sj-status-silent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(FILE),
+            "{\"at\":\"x\",\"rows\":[],\"silent\":[\"split\",\"help\"]}\n",
+        )
+        .unwrap();
+        let mut s = Status::default();
+        s.write(&dir, 0, &|_| None).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(
+            text.ends_with("],\"silent\":[\"split\",\"help\"]}\n"),
+            "{text}"
+        );
+        // a second write carries it on, and a list with odd characters is dropped
+        s.write(&dir, 0, &|_| None).unwrap();
+        assert!(std::fs::read_to_string(dir.join(FILE))
+            .unwrap()
+            .contains("\"silent\""));
+        std::fs::write(dir.join(FILE), "{\"rows\":[],\"silent\":[\"a\\\"b\"]}\n").unwrap();
+        s.write(&dir, 0, &|_| None).unwrap();
+        assert!(!std::fs::read_to_string(dir.join(FILE))
+            .unwrap()
+            .contains("silent"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

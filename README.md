@@ -178,6 +178,8 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   (the rule), each state a list of at most 20 folders, with `counts` giving how many each state holds: `clearable` goes now, `backstop` has no known owner and changed lately
   (it goes once unchanged for the idle days), `never` is protected or not safe to touch, and `kept` is kept for now
   (its owner is alive, it is in use, it holds unsaved work).
+  A last key `silent` lists the hourly checks (`finds-finished`, `outside`, `score`, `space-view`, `help`, `split`, `history-hour`) that wrote no line to `results.jsonl` for 3 hours; the engine's hourly look sets it, and a walk's rewrite keeps it. It is absent when no check is silent.
+- **Programs of an update:** `rust/programs.json` lists the programs the build makes. After `swarmjanitor update` installs a version, it runs `swarmjanitor ensure-programs` of that version in a new process, so the build and the jobs come from the new files and not from the code that ran the update. The engine's hourly look runs the same step: a missing program is built, a missing job is loaded, and one engine-log line `{"program":"<name>","built":true}` names each program built.
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
 
 ## Owner readers
