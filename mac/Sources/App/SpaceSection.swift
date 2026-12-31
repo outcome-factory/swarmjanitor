@@ -34,7 +34,7 @@ struct SpaceSection: View {
             .labelsHidden()
             let lines = model.reading.map(SpaceView.lines) ?? ["Reading space…"]
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                Text(line).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(line).font(.callout).foregroundStyle(Color.softText).fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .contain)

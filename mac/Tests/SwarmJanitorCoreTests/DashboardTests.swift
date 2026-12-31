@@ -57,9 +57,9 @@ import Testing
         #expect(Dashboard.periodNote(s, .day) == nil && Dashboard.periodNote(s, .sixHours) == nil)
         #expect(Dashboard.periodNotes(s) == ["Week: 1 day of history", "Month: 10 days of history"])
         #expect(Dashboard.graph(s).map(\.history) == [nil, nil, "1 day of history", "10 days of history"])
-        // The coverage track under a short bar is filled to the share covered (1 of 7 days, 10 of 30 days) and says it in the
-        // note's own words; whole bars have none.
-        #expect(Dashboard.graph(s).map(\.covered) == [nil, nil, "1 day", "10 days"])
+        // The coverage track under a short bar is filled to the share covered (1 of 7 days, 10 of 30 days); the words under it
+        // are the bar's history, the same words as the note beside the period.
+        #expect(Dashboard.periodNotes(s) == zip(["Week", "Month"], Dashboard.graph(s).suffix(2).map { $0.history ?? "" }).map { "\($0): \($1)" })
         #expect(Dashboard.graph(s).map { $0.share.map { ($0 * 100).rounded() } } == [nil, nil, 14, 33])
         // Every picker choice has a Cleared value, the 6 hours and the month too.
         #expect(Dashboard.saved(s, .sixHours)[0].value == "9")

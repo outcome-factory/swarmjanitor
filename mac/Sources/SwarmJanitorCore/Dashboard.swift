@@ -161,12 +161,6 @@ public enum Dashboard {
         return hours
     }
 
-    /// The history under the bar's track in the note's own words: "1 day", "10 days", "5 hours". The row says the same
-    /// number in full ("Week: 1 day of history"), so the two never differ.
-    public static func covered(_ s: Snapshot, _ period: Period) -> String? {
-        history(s, period).map { $0.replacingOccurrences(of: " of history", with: "") }
-    }
-
     /// The height of a bar from 0 to 1, by one fixed rule that does not look at the other bars: it climbs with the
     /// logarithm of the megabytes saved and is full at 10 GB, so the same amount is the same height in every state.
     public static func barHeight(_ bytes: Double?) -> Double {
@@ -263,18 +257,16 @@ public enum Dashboard {
     public struct Bar: Equatable, Sendable {
         public var period: Period
         public var bytes: Double?
-        /// "1 day of history" when the period reaches back less than its length: the bar is marked with it, never shown as a whole period.
+        /// "1 day of history" when the period reaches back less than its length: the bar is marked with it, in the words of the note beside the period, never shown as a whole period.
         public var history: String?
         /// The share of the period its history covers, 0 to 1, or nil when the period is whole: the coverage track under the bar is filled to it.
         public var share: Double?
-        /// "1 day" or "5 hours": the history in the note's words, short enough for one line under the track.
-        public var covered: String?
     }
 
     /// The graph of space saved: one bar for each period; a period with no number has no bar height and reads "not measured".
     public static func graph(_ s: Snapshot) -> [Bar] {
         Period.allCases.map { p in Bar(period: p, bytes: s.scorecard?.windows.first { $0.window == p.rawValue }?.numbers.diskFreedBytes, history: history(s, p),
-                share: shortHours(s, p).map { min(1, Double($0) / Double(p.hours)) }, covered: covered(s, p)) }
+                share: shortHours(s, p).map { min(1, Double($0) / Double(p.hours)) }) }
     }
 
     // MARK: Run now

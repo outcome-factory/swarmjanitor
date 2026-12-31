@@ -50,7 +50,7 @@ struct DistributionView: View {
             VStack(alignment: .leading, spacing: 16) {
                 controls
                 if model.offline {
-                    Text("Swarm Janitor is not running, or has no history yet.").foregroundStyle(.secondary)
+                    Text("Swarm Janitor is not running, or has no history yet.").foregroundStyle(Color.softText)
                 } else {
                     breadcrumb
                     parts(model.cleared, title: "Cleared")
@@ -96,14 +96,14 @@ struct DistributionView: View {
         let list = Distribution.parts(lines, by: split, model.measure)
         return VStack(alignment: .leading, spacing: 6) {
             Text("\(title) by \(split.rawValue): \(model.format(Distribution.total(lines, model.measure)))").font(.headline)
-            if list.isEmpty { Text("Nothing in this period.").foregroundStyle(.secondary) }
+            if list.isEmpty { Text("Nothing in this period.").foregroundStyle(Color.softText) }
             ForEach(list, id: \.key) { part in
                 Button { model.path = model.path.opening(split, part.key) } label: {
                     HStack {
                         Text(part.key).frame(width: 150, alignment: .leading)
                         ProgressView(value: part.share).frame(maxWidth: 220)
                         Text(model.format(part.value)).monospacedDigit()
-                        Text(Distribution.itemCount(part.lines)).foregroundStyle(.secondary)
+                        Text(Distribution.itemCount(part.lines)).foregroundStyle(Color.softText)
                     }
                 }
                 .buttonStyle(.plain)
@@ -125,7 +125,7 @@ struct DistributionView: View {
             }
             .frame(height: 140)
             if !disk.isEmpty {
-                Text("Free disk").font(.subheadline).foregroundStyle(.secondary)
+                Text("Free disk").font(.subheadline).foregroundStyle(Color.softText)
                 Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }.frame(height: 70)
             }
         }
@@ -137,7 +137,7 @@ struct DistributionView: View {
             ForEach(Array(Distribution.biggest(model.cleared, model.measure).enumerated()), id: \.offset) { _, b in
                 VStack(alignment: .leading) {
                     Text("\(b.line.what ?? Distribution.unknown): \(model.format(Distribution.value(b.line, model.measure)))")
-                    Text("\(b.when.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? Distribution.unknown) — \(b.line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
+                    Text("\(b.when.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? Distribution.unknown) — \(b.line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(Color.softText)
                 }
             }
         }
@@ -146,7 +146,7 @@ struct DistributionView: View {
     private var reasons: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(model.left.prefix(20).enumerated()), id: \.offset) { _, line in
-                Text("\(line.what ?? Distribution.unknown) — \(line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
+                Text("\(line.what ?? Distribution.unknown) — \(line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(Color.softText)
             }
         }
     }

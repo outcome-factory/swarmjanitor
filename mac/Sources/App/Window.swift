@@ -40,16 +40,21 @@ struct RowView: View {
         HStack {
             Text(row.label)
             Spacer()
-            Text(row.value).foregroundStyle(row.value == Dashboard.notMeasured ? .secondary : .primary).monospacedDigit()
+            Text(row.value).foregroundStyle(row.value == Dashboard.notMeasured ? Color.softText : .primary).monospacedDigit()
         }
         .font(.callout)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Four columns of this width and three 10 pt gaps come to 286 pt, inside the 292 pt of a 320 pt window with 14 pt padding;
-/// "not measured" at 11 pt is 72 pt on one line, so it wraps to two lines here.
-let barColumnWidth: CGFloat = 64
+/// Grey text that stays readable: the label colour at 72 percent is 4.5:1 or better on a light and on a dark window, where the
+/// system secondary colour (128 grey on white, 3.95:1) is not.
+extension Color {
+    static let softText = Color.primary.opacity(0.72)
+}
+
+/// Four columns of this width and three 10 pt gaps come to 350 pt, inside the 362 pt of a 390 pt window with 14 pt padding.
+let barColumnWidth: CGFloat = 80
 
 struct SpaceGraph: View {
     let bars: [Dashboard.Bar]
@@ -58,15 +63,16 @@ struct SpaceGraph: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 10) {
             ForEach(bars, id: \.period) { bar in
+                // Every column holds the same parts, the coverage track and its words too (hidden when the period is whole), so
+                // all bars stand on one baseline and equal amounts are equal heights.
+                let short = bar.share != nil && bar.history != nil
                 VStack(spacing: 3) {
                     ShortBar(chosen: bar.period == chosen, measured: bar.bytes != nil,
                              height: 10 + 46 * CGFloat(Dashboard.barHeight(bar.bytes)))
-                    Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
-                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let share = bar.share, let covered = bar.covered {
-                        CoverageTrack(share: share, chosen: bar.period == chosen)
-                        Text(covered).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
-                    }
+                    Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(Color.softText)
+                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(Color.softText).fixedSize(horizontal: false, vertical: true)
+                    CoverageTrack(share: bar.share ?? 0, chosen: bar.period == chosen).opacity(short ? 1 : 0)
+                    Text(bar.history ?? "10 days of history").font(.system(size: 11)).multilineTextAlignment(.center).lineLimit(2, reservesSpace: true).foregroundStyle(Color.softText).opacity(short ? 1 : 0)
                 }
                 .frame(width: barColumnWidth)
                 .accessibilityElement(children: .ignore)
@@ -133,15 +139,15 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(model.snapshot.map { Dashboard.headline($0.reading) } ?? "Reading Swarm Janitor…").font(.headline)
             if let snapshot = model.snapshot, snapshot.reading == .engineOff || snapshot.reading == .unreadable {
-                Text("The numbers appear when Swarm Janitor answers.").font(.callout).foregroundStyle(.secondary)
+                Text("The numbers appear when Swarm Janitor answers.").font(.callout).foregroundStyle(Color.softText)
             } else if let snapshot = model.snapshot {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Right now").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Right now").font(.subheadline).foregroundStyle(Color.softText)
                     ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text(["KB","MB","GB","TB","bytes"].reduce($0) { $0.replacingOccurrences(of: " \($1)", with: "\u{00A0}\($1)") }.replacingOccurrences(of: ", ", with: ",\u{00A0}")).font(.callout) }
                 }
                 HStack {
                     Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)
-                    if let message = model.runMessage { Text(message).font(.subheadline).foregroundStyle(.secondary) }
+                    if let message = model.runMessage { Text(message).font(.subheadline).foregroundStyle(Color.softText) }
                 }
                 Divider()
                 ForEach(Dashboard.counts(snapshot), id: \.label) { RowView(row: $0) }
@@ -171,7 +177,7 @@ struct DashboardView: View {
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
         }
         .padding(14)
-        .frame(width: 320, alignment: .leading)
+        .frame(width: 390, alignment: .leading)
         .accessibilityElement(children: .contain)
         .onAppear { model.refresh(); groups.refresh(); space.refresh() }
     }
@@ -188,18 +194,18 @@ struct HelpSection: View {
             if let help, let w = HelpView.window(help, for: period) {
                 ForEach(HelpView.rows(w, explain: help.explain)) { row in
                     DisclosureGroup {
-                        Text(row.how).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(row.how).font(.callout).foregroundStyle(Color.softText).fixedSize(horizontal: false, vertical: true)
                     } label: {
                         HStack(alignment: .firstTextBaseline) {
                             Text(row.label).font(.callout)
                             Spacer()
-                            Text(row.value).font(.callout).foregroundStyle(row.value == HelpView.notMeasured ? .secondary : .primary).multilineTextAlignment(.trailing)
+                            Text(row.value).font(.callout).foregroundStyle(row.value == HelpView.notMeasured ? Color.softText : .primary).multilineTextAlignment(.trailing)
                         }
                     }
                     .accessibilityElement(children: .contain)
                 }
             } else {
-                Text("Reading how much it helped…").font(.callout).foregroundStyle(.secondary)
+                Text("Reading how much it helped…").font(.callout).foregroundStyle(Color.softText)
             }
         }
     }
@@ -213,16 +219,16 @@ struct ScorecardSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Scorecard").font(.headline)
             switch card {
-            case .none: Text("Reading the scorecard…").font(.callout).foregroundStyle(.secondary)
-            case .some(.engineOff): Text("No scorecard: Swarm Janitor is not running").font(.callout).foregroundStyle(.secondary)
-            case .some(.unreadable): Text("The scorecard is in a form this app does not know").font(.callout).foregroundStyle(.secondary)
+            case .none: Text("Reading the scorecard…").font(.callout).foregroundStyle(Color.softText)
+            case .some(.engineOff): Text("No scorecard: Swarm Janitor is not running").font(.callout).foregroundStyle(Color.softText)
+            case .some(.unreadable): Text("The scorecard is in a form this app does not know").font(.callout).foregroundStyle(Color.softText)
             case .some(.card(let c)):
                 if let w = ScorecardView.window(c, for: period) {
                     ForEach(ScorecardView.rows(w.numbers)) { row in
                         HStack(alignment: .firstTextBaseline) {
                             Text(row.label).font(.callout)
                             Spacer()
-                            Text(row.value).font(.callout).foregroundStyle(row.value == ScorecardView.notMeasured ? .secondary : .primary)
+                            Text(row.value).font(.callout).foregroundStyle(row.value == ScorecardView.notMeasured ? Color.softText : .primary)
                         }
                         .accessibilityElement(children: .combine)
                     }
@@ -255,9 +261,9 @@ struct HotGraph: View {
                 .frame(height: 48)
                 .accessibilityLabel(bars.isEmpty ? "No hot times in this period" : "Hot times: \(bars.map { "\($0.kind) \($0.seconds) seconds" }.joined(separator: ", "))")
                 HStack {
-                    Text(bars.isEmpty ? "No hot times" : ScorecardView.hotLegend).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(bars.isEmpty ? "No hot times" : ScorecardView.hotLegend).font(.system(size: 11)).foregroundStyle(Color.softText)
                     Spacer()
-                    Text("Start → now").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("Start → now").font(.system(size: 11)).foregroundStyle(Color.softText)
                 }
             }
         }
