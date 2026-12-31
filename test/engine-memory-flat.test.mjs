@@ -49,6 +49,8 @@ test("engine-memory-flat: the engine's memory between walks does not grow over 6
 	const root = mkdtempSync(join(tmpdir(), "flat-"));
 	for (let i = 0; i < FOLDERS; i++) mkdirSync(folder(root, i));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
+	// The Node engine acts and walks only while the setting names it.
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 	let histories = 0;
 	for (; histories < HISTORY; histories++) plantHistory(root, histories);
 	// A whole walk comes 5 seconds after the last one ended: the 3 self lines the test waits for take about 3.

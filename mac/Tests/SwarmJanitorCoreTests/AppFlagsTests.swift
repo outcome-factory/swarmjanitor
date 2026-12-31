@@ -42,4 +42,19 @@ private final class FakePort: HelperPort, @unchecked Sendable {
         #expect(AppFlags.run(.spotlightAdd([]), via: port) == 0)
         #expect(port.sent.isEmpty)
     }
+
+    @Test func snapshotNamesAFolderAndOpensNoRequest() {
+        #expect(AppFlags.snapshot == "--snapshot")
+        #expect(AppFlags.parse(["--snapshot", "/tmp/example/shots"]) == .snapshot(folder: "/tmp/example/shots"))
+        #expect(AppFlags.parse(["--snapshot"]) == .snapshot(folder: nil))
+        #expect(AppFlags.snapshotFiles == ["menu-bar-window.png", "dashboard-window.png"])
+    }
+
+    @Test func snapshotsAreWrittenIntoTheFolderMadeForThem() throws {
+        let folder = NSTemporaryDirectory() + "snapshot-test-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let ok = AppFlags.writeSnapshots(AppFlags.snapshotFiles.map { ($0, Data([1, 2])) }, into: folder)
+        #expect(ok)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder)) == Set(AppFlags.snapshotFiles))
+    }
 }

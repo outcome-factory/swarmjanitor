@@ -206,6 +206,8 @@ test("no-alert-on-skip: a held lock and a missing probe are log lines, never an 
 		process.env.SWARMJANITOR_PROBE = join(dir, "none");
 		const seen = [];
 		// No rule: the engine acts for real, and no walk may reach this Mac's real temp folders.
+		// The Node engine acts only while the setting names it.
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => seen.push(o), notify, guards, canary });
 		while (!seen.some((l) => l.start)) await new Promise((r) => setTimeout(r, 20));
 		process.emit("SIGTERM");

@@ -11,7 +11,7 @@
 
 import { resolve } from "node:path";
 import { label } from "./names.mjs";
-import { neverReached } from "./protected.mjs";
+import { neverWhy } from "./protected.mjs";
 import { folderFinders, processPass } from "./rules.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { platform } from "./platform/index.mjs";
@@ -52,8 +52,8 @@ export async function explainFolder(path, { view, ctx = {}, look = () => ({}), o
 		if (item) break;
 	}
 	if (!item) {
-		const never = neverReached(target);
-		return { subject: "folder", target, rule: null, owner: null, verdict: never ? "never" : "not a candidate", why: never ? `no rule reaches ${never}` : "no rule finds it, and it is not right inside the temp, scratch or code folders" };
+		const never = neverWhy(target);
+		return { subject: "folder", target, rule: null, owner: null, verdict: never ? "never" : "not a candidate", why: never ? never : "no rule finds it, and it is not right inside the temp, scratch or code folders" };
 	}
 	let verdict = {};
 	await slowPass({ finders: [async () => [item]], cache: noCache(), openFiles, onSeen: (_, v) => (verdict = v) });

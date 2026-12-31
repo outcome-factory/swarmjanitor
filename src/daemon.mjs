@@ -8,7 +8,7 @@
  * slow loop once that process has exited.
  *
  * The standing guards (guards.mjs) tick on the same watch: fseventsd is restarted past 200 MB, and the slow loop
- * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every hour; and the unused
+ * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every 6 hours; and the unused
  * Apple services are switched off a little before the Mac is hot, then restored after 5 cool minutes and at every stop (services.mjs).
  *
  * The fast loop's hot or cool verdict goes to `verdict` in the settings folder (one word and a newline, replaced whole
@@ -29,7 +29,7 @@
  * it before the update job ran) it stops with code 75 and launchd starts it on the new code.
  * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
  * canary before its hour and walks for no low disk within 15 minutes of the last walk. The last Spotlight check is
- * kept there too (`spotlightAt`), so a restart does not find the code folders again within the hour.
+ * kept there too (`spotlightAt`), so a restart does not find the code folders again within 6 hours.
  *
  * Each minute it logs a self line with its own memory and CPU, and the peak since the last hour line, kept in
  * `self-peak.json` across a restart. Over 150 MB it logs one `over` line and stays up: the engine restarts only for a
@@ -76,7 +76,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { writeJson, writeText } from "./state-file.mjs";
+import { readJson, writeJson, writeText } from "./state-file.mjs";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
@@ -90,7 +90,7 @@ import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
-import { createMetrics, errorClass } from "./metrics.mjs";
+import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
@@ -99,7 +99,8 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
-import { appendResult, createRemovalsCheck, pruneResults } from "./results.mjs";
+import { appendResult, createRemovalsCheck, plantedKeptCheck, pruneResults } from "./results.mjs";
+import { readEngine } from "./engine-switch.mjs";
 import { DOCKER_MARKS, dockerImagesPass } from "./docker-images.mjs";
 import { RULES_DIR, createRegistry, folderFinders, plainKind, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
@@ -112,7 +113,7 @@ import { loadStore, saveStore, sizeStore, statusRows, writeStatus } from "./stat
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
-import { rotateLog } from "./history.mjs";
+import { rotateEngineLogs } from "./history.mjs";
 import { checkHelp } from "./help-check.mjs";
 import { checkHours, checkSplits, createTotals } from "./totals.mjs";
 import { claimMeter } from "./claims.mjs";
@@ -323,6 +324,19 @@ function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
 	}
 }
 
+/**
+ * The release the code at `root` holds (the newest version tag merged into its HEAD, without the `v`), or null when it
+ * is no checkout or holds none. A release is a tag alone: package.json keeps one version for all of them.
+ */
+export function releaseVersion(root = fileURLToPath(new URL("..", import.meta.url))) {
+	try {
+		const tags = execFileSync("git", ["--no-optional-locks", "-C", root, "tag", "--merged", "HEAD", "-l", "v*.*.*", "--sort=-v:refname"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+		return tags.split("\n")[0].trim().slice(1) || null;
+	} catch {
+		return null;
+	}
+}
+
 /** The engine's log: one JSON line each on standard output, and many lines in one write with `.many`. */
 const lineOf = (o) => `${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`;
 const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many: (list) => process.stdout.write(list.map(lineOf).join("")) });
@@ -339,7 +353,7 @@ async function ensureFindsJobAtHome({ home, dir }) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -362,7 +376,15 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
 	const removals = createRemovalsCheck({ dir });
-	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
+	// What the "planted-kept" line says of the time since the last check: an update of the engine, a hot Mac.
+	let updatedSince = cache.data.testedOn !== tested;
+	let hotSince = false;
+	const planted = ({ planted: n, lost }) => {
+		plantedKeptCheck({ dir, engine: readEngine(dir), planted: n, lost, update: updatedSince, hot: hotSince });
+		updatedSince = false;
+		hotSince = false;
+	};
+	canary ??= createCanary({ dir, commit: tested, onLost: (names) => removals.lost(names), onChecked: planted, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
 	// The heavy-command trial (heavy-trial.mjs): every 10 minutes, kept across restarts in the cache.
 	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses, notify });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
@@ -454,7 +476,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The running pass's line writer (onSlow): the watch calls it with "hung" when it ends the pass.
 	let openPass = null;
 	const at = { stage: null, stageAt: 0, rule: null, ruleAt: 0 };
+	// While the setting names the Rust engine it looks and judges, and this one runs no pass (the read is kept 5 seconds).
+	let named = { at: -Infinity, value: null };
+	const rustCleans = () => {
+		if (Date.now() - named.at > 5000) named = { at: Date.now(), value: readEngine(dir) === "rust" };
+		return named.value;
+	};
 	const engine = createEngine({
+		idle: rustCleans,
 		onHung: () => (epoch++, openPass?.("hung")),
 		where: () => ({ stage: at.stage, stageMs: at.stage ? Date.now() - at.stageAt : null, lastRule: at.rule, lastRuleMs: at.rule ? Date.now() - at.ruleAt : null }),
 		sample: () => {
@@ -850,7 +879,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };
 	}
 	const meterFile = join(dir, "self-meter.json");
-	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()), { held: { load: () => JSON.parse(readFileSync(meterFile, "utf8")), save: (o) => writeJson(meterFile, o) } });
+	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()), { held: { load: () => readJson(meterFile), save: (o) => writeJson(meterFile, o) } });
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
@@ -859,7 +888,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const api = createApi({ dir, kindOf: (rule) => plainKind(registry.current(), rule), run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
 	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
-	rotateLog(join(dir, "engine.log"));
+	rotateEngineLogs(dir);
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
@@ -869,7 +898,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	checkTickets();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
-	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeJson(peakFile, o) };
+	const held = { load: () => readJson(peakFile), save: (o) => writeJson(peakFile, o) };
 	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
 	let sampleNode = async () => {};
 	let lastAsk = null;
@@ -879,7 +908,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();
 	const starts = countStarts();
-	// The facts of each choice are saved on this Mac for the Rust preview to judge again; the hour compares the two.
+	// The facts of each choice are saved on this Mac for the Rust engine to judge again; the hour compares the two.
 	setFactsSink(createFactsLog(dir).sink);
 	// One ask a minute: the self line's reading takes the probe's reply, and the compare sample is made from it.
 	sampleNode = async (ask = probe?.cpuMs()) => {
@@ -902,6 +931,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });
 			memSpells.update(engine.state.reading?.pressure ?? null);
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
+			if (engine.state.memHot || engine.state.cpuHot || engine.state.verdict === "hot") hotSince = true;
 			diskMark.update(engine.state.diskLow);
 			disk.tick(engine.state.reading?.freePct);
 			relief.resume(memMark.pressed, { cpuHot: engine.state.cpuHot }).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
@@ -912,7 +942,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				cache.data.heavyAt = Date.now();
 				job("heavy", () => heavyTrial.run()).catch((e) => log({ heavyTrial: { error: String(e?.message ?? e) } }));
 			}
-			if (canary.tick()) {
+			if (!rustCleans() && canary.tick()) {
 				cache.data.canaryAt = Date.now();
 				job("canary", () => engine.runSlow("canary")).catch(() => {});
 			}
@@ -930,8 +960,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			await sampleNode().catch(() => {});
 			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
 			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
-			if (!stopped) {
+			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
+			const attempt = async (key, fn) => {
 				try {
+					return await fn();
+				} catch (e) {
+					log({ [key]: "failed", error: String(e?.message ?? e) });
+				}
+			};
+			if (!stopped)
+				await attempt("choiceHour", async () => {
 					await plantPrograms(dir);
 					const kept = writeChoiceHour(dir, cache.data.choice ?? {});
 					cache.data.choice = { afterId: kept.afterId };
@@ -940,10 +978,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 						cache.data.resultsPrunedAt = Date.now();
 						pruneResults(dir);
 					}
-				} catch (e) {
-					log({ choiceHour: "failed", error: String(e?.message ?? e) });
-				}
-			}
+				});
 			const free = disk.line();
 			try {
 				totals.free(platform.diskSpace().freeBytes);
@@ -951,31 +986,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (free && !stopped) log({ diskHour: free });
 			const claimed = claims.line();
 			if (claimed && !stopped) log({ claimHour: claimed });
-			rotateLog(join(dir, "engine.log"));
+			rotateEngineLogs(dir);
 			removals.hour();
-			try {
-				checkHours(dir, { totals });
-				checkSplits(dir);
-			} catch (e) {
-				log({ historyHour: "failed", error: String(e?.message ?? e) });
-			}
-			// The 11 score numbers against the log, once an hour (score-check.mjs); a fault is one log line.
-			try {
-				scoreHour({ dir });
-			} catch (e) {
-				log({ scoreHour: "failed", error: String(e?.message ?? e) });
-			}
-			// The 3 space-view lines once an hour, from the walk's status.json (space-check.mjs); a fault is one log line.
-			try {
-				spaceHour({ dir });
-			} catch (e) {
-				log({ spaceHour: "failed", error: String(e?.message ?? e) });
-			}
-			try {
-				checkHelp(dir);
-			} catch (e) {
-				log({ helpHour: "failed", error: String(e?.message ?? e) });
-			}
+			await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
+			await attempt("scoreHour", () => scoreHour({ dir }));
+			await attempt("spaceHour", () => spaceHour({ dir }));
+			await attempt("helpHour", () => checkHelp(dir));
 			if (!stopped) await checkTickets();
 		});
 	const hourNext = () => {

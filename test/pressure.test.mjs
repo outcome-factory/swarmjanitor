@@ -87,6 +87,8 @@ test("pressure: leftover memory holders are ended within 5 minutes of memory pre
 			return { ended: true };
 		};
 		const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+		// The Node engine acts only while the setting names it.
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine: "node" }));
 		const running = runDaemon({ dir, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards, act });
 		let ended;
 		try {

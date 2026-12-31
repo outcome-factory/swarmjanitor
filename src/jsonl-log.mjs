@@ -1,14 +1,29 @@
 /**
  * src/jsonl-log.mjs — the one owner of a JSONL log file: append, roll and read. `history.jsonl`, `results.jsonl` and
  * `choice-facts.jsonl` all go through it, so they share one folder rule (the folder is made when missing), one roll rule
- * (past `rollBytes` the file moves to `oldFile`, so two files at most are kept), one age rule (`keepMs`: `prune` drops
+ * (past `rollBytes` the file is copied to `oldFile` and emptied in place, so a writer that holds it open goes on, so two files at most are kept), one age rule (`keepMs`: `prune` drops
  * older lines) and one error rule: a line that cannot be written is lost, never an error; a file that cannot be read or
  * a line that is not JSON is skipped.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { dirname } from "node:path";
 import { writeText } from "./state-file.mjs";
+
+/**
+ * The one roll rule: a log of `maxBytes` or more is copied to `oldFile` (the older copy goes) and emptied in place, so the
+ * writer goes on at its start and two files at most are kept. True when it rolled; a missing or unreadable log is false.
+ */
+export function rotateLog(file, { maxBytes, oldFile = `${file}.1` }) {
+	try {
+		if (statSync(file).size < maxBytes) return false;
+		copyFileSync(file, oldFile);
+		truncateSync(file, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1` } = {}) {
 	const lines = (path) => {
@@ -21,7 +36,8 @@ export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1
 	const parse = (text) => {
 		try {
 			const v = JSON.parse(text);
-				return v && typeof v === "object" ? [v] : [];
+			// A cut-off write can leave `null` or a bare number: only an object is a log line.
+			return v && typeof v === "object" && !Array.isArray(v) ? [v] : [];
 		} catch {
 			return [];
 		}
@@ -33,11 +49,7 @@ export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1
 			if (!objects.length) return 0;
 			try {
 				mkdirSync(dirname(file), { recursive: true });
-				if (rollBytes) {
-					try {
-						if (statSync(file).size >= rollBytes) renameSync(file, oldFile);
-					} catch {}
-				}
+				if (rollBytes) rotateLog(file, { maxBytes: rollBytes, oldFile });
 				appendFileSync(file, objects.map((o) => `${JSON.stringify(o)}\n`).join(""));
 				return objects.length;
 			} catch {
@@ -46,6 +58,8 @@ export function jsonlLog(file, { rollBytes = 0, keepMs = 0, oldFile = `${file}.1
 		},
 		/** Every readable line of the old file and the file, oldest first. */
 		read: () => [...lines(oldFile), ...lines(file)].flatMap(parse),
+		/** Replaces the file with exactly these objects (the old copy is left alone). */
+		write: (...objects) => writeText(file, objects.map((o) => `${JSON.stringify(o)}\n`).join("")),
 		/** Drops the lines whose `at` is older than `keepMs` before `now` (or not JSON). Gives the lines kept; nothing is rewritten when none goes. */
 		prune(now = Date.now()) {
 			try {

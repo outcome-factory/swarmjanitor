@@ -9,7 +9,7 @@
  * from the engine's start. `computeHour` is pure over the recorded samples, so an hour computed again gives the same.
  */
 import { ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readJson } from "./state-file.mjs";
 import { join } from "node:path";
 
 const MB_DECIMALS = 3;
@@ -77,10 +77,10 @@ export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb
 export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 	let node = [];
 	let rust = [];
-	// The preview's counts run from its start: the hour takes the change since the last line.
+	// The Rust engine's counts run from its start: the hour takes the change since the last line.
 	let counts = null;
 	let base = null;
-	// The differing verdicts the preview lists, from its start, and how many the last line already gave.
+	// The differing verdicts the Rust engine lists, from its start, and how many the last line already gave.
 	let list = [];
 	let listed = 0;
 	return {
@@ -88,7 +88,7 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 			(engine === "rust" ? rust : node).push(s);
 			if (engine === "rust" && c) {
 				counts = { acts: num(c.acts), differs: num(c.differs) };
-				// The first reading ever seen is the start of the count; a preview restarted counts from zero again.
+				// The first reading ever seen is the start of the count; a restarted Rust engine counts from zero again.
 				base ??= counts;
 				if (counts.acts < base.acts || counts.differs < base.differs) {
 					base = { acts: 0, differs: 0 };
@@ -118,24 +118,23 @@ const REPORT = "rust-report.json";
 const REPORT_MAX_AGE_MS = 2 * 60_000; // two probe asks, which come once a minute
 
 /**
- * The Rust preview's last report, `rust-report.json` in the settings folder: `{ own, programs, acts, differs }` with
- * memory as physical footprint in MB, CPU in ms, and `acts` (what the preview would have done) and `differs` (its
+ * The Rust engine's last report, `rust-report.json` in the settings folder: `{ own, programs, acts, differs }` with
+ * memory as physical footprint in MB, CPU in ms, and `acts` (the folders it removed and processes it ended or held) and `differs` (its
  * verdicts that differ from the Node engine's) counted from its start. Null when it is absent or unreadable.
  */
 export function readRustReport(dir, { now = Date.now, maxAgeMs = REPORT_MAX_AGE_MS } = {}) {
-	try {
-		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+	// The only reader of rust-report.json.
+	const r = readJson(join(dir, REPORT));
+	{
 		if (!r || typeof r !== "object") return null;
-		// A dead preview leaves its last report: older than two probe asks it is no sample, not a free preview.
+		// A dead Rust engine leaves its last report: older than two probe asks it is no sample, not a free engine.
 		const at = Date.parse(r.at);
 		if (Number.isFinite(at) && now() - at > maxAgeMs) return null;
 		if (r.own && r.programs) return r;
 		// A report of an older binary (before `own` and `programs`) holds the footprint and CPU time at the top: the
-		// preview that has not been rebuilt yet still counts, and the program count it kept stays.
+		// engine that has not been rebuilt yet still counts, and the program count it kept stays.
 		if (!Number.isFinite(r.peakFootprintBytes) || !Number.isFinite(r.cpuMs)) return null;
 		return { ...r, own: { mb: r.peakFootprintBytes / 1_048_576, cpuMs: r.cpuMs }, programs: { mb: 0, cpuMs: 0, started: num(r.programsStarted) } };
-	} catch {
-		return null;
 	}
 }
 

@@ -1,4 +1,4 @@
-//! The Rust engine of Swarm Janitor, in preview.
+//! The Rust engine of Swarm Janitor.
 //!
 //! The `engine` setting picks the engine that cleans, "node" or "rust" (`engineswitch.rs`). The acts of `act.rs` run
 //! only while the setting names "rust" at the moment of the act; with "node" this crate reads and logs, writes `spell.json`
@@ -33,6 +33,7 @@ pub mod engineswitch;
 pub mod events;
 pub mod find;
 pub mod foldrules;
+pub mod foldwalk;
 pub mod fseventsd;
 pub mod fullpass;
 pub mod gitcli;
@@ -56,6 +57,7 @@ pub mod lookread;
 pub mod makers;
 pub mod minire;
 pub mod names;
+pub mod openfiles;
 pub mod owners;
 pub mod ownlook;
 pub mod packed;
@@ -71,6 +73,7 @@ pub mod replace;
 pub mod repofolders;
 pub mod report;
 pub mod rulejudge;
+pub mod ruleread;
 pub mod rules;
 pub mod run;
 pub mod services;

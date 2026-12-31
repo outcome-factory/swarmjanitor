@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scratchDir } from "./_lib/scratch-dir.mjs";
 import { openCache } from "../src/cache.mjs";
 import { JUDGE_KINDS, judge, useRules } from "../src/judge.mjs";
 import { DEFAULT_PROTECTED, neverReached, protectedBy } from "../src/protected.mjs";
@@ -61,7 +62,7 @@ function rulesDir(files) {
 	return dir;
 }
 
-async function registryWith(files, settings = rulesFile(mkdtempSync(join(tmpdir(), "settings-")))) {
+async function registryWith(files, settings = rulesFile(scratchDir("settings"))) {
 	const registry = createRegistry({ dir: rulesDir(files), settings, taken: JUDGE_KINDS });
 	await registry.load();
 	useRules(() => registry.current());
@@ -87,7 +88,7 @@ test("never-reached: an item planted in Downloads, the Trash, a browser profile,
 	for (const p of paths) utimesSync(p, old, old);
 	const { registry } = await registryWith({ "take-all.mjs": GREEDY_FOLDER_RULE });
 	try {
-		const settings = mkdtempSync(join(tmpdir(), "settings-"));
+		const settings = scratchDir("settings");
 		const view = registry.current();
 		const look = () => ({ cwds: [], openPaths: [], procs: [] });
 		const r = await slowPass({ finders: folderFinders(view, { ctx: { paths }, look }), cache: openCache(settings), openFiles: async () => [] });
@@ -101,7 +102,7 @@ test("never-reached: an item planted in Downloads, the Trash, a browser profile,
 			const v = await judge("take-all", { path: p, now: Date.now() });
 			assert.match(v.keep ?? "", /^no rule reaches /, name);
 		}
-		assert.equal((await judge("take-all", { path: home, now: Date.now() })).keep.startsWith("no rule reaches"), true);
+		assert.equal((await judge("take-all", { path: home, now: Date.now() })).keep.startsWith("it holds "), true);
 	} finally {
 		useRules(null);
 	}

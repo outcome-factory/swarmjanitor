@@ -26,6 +26,7 @@ impl GitCli {
 
     fn cmd(&self, args: &[&str]) -> Command {
         self.starts.set(self.starts.get() + 1);
+        crate::report::count_program();
         let mut c = Command::new("git");
         c.args(GIT_SAFE).arg("-C").arg(&self.repo).args(args);
         for n in GIT_POINTERS {
@@ -439,5 +440,96 @@ impl GitSource for GitCli {
         let mut args = vec!["rev-list", "--count", "--max-count=1", commit, "--not"];
         args.extend(shas.iter().map(String::as_str));
         Some(self.text(&args)?.parse::<u32>().ok()? == 0)
+    }
+}
+
+impl GitCli {
+    /// What git says of the checkout this holds, for the check of unsaved work before a process is ended: `Dirty` for a
+    /// changed or untracked file, `Unpushed` for a commit no remote branch holds, `Clean` otherwise. A question git
+    /// cannot answer is `Unknown`, which keeps. Every call is a read.
+    pub fn checkout_answer(&self) -> crate::types::GitAnswer {
+        use crate::types::GitAnswer;
+        let Some(keys) = self.text(&["config", "--list", "--show-scope", "--name-only"]) else {
+            return GitAnswer::Unknown;
+        };
+        if keys.lines().any(|l| {
+            let (scope, key) = l.split_once('\t').unwrap_or((l, ""));
+            (scope == "local" || scope == "worktree") && unsafe_key(key)
+        }) {
+            return GitAnswer::Unknown;
+        }
+        let Some(status) = self.text(&["status", "--porcelain", "-z", "--untracked-files=all"])
+        else {
+            return GitAnswer::Unknown;
+        };
+        if !status.is_empty() {
+            return GitAnswer::Dirty;
+        }
+        match self
+            .text(&[
+                "rev-list",
+                "--count",
+                "--max-count=1",
+                "--all",
+                "--not",
+                "--remotes",
+            ])
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            Some(0) => GitAnswer::Clean,
+            Some(_) => GitAnswer::Unpushed,
+            None => GitAnswer::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use super::*;
+    use crate::types::GitAnswer;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn a_checkout_is_dirty_with_a_new_file_unpushed_with_a_local_commit_and_clean_once_a_remote_holds_it(
+    ) {
+        let dir = std::env::temp_dir().join(format!("sj-gitcli-checkout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        let cli = GitCli::new(&dir.to_string_lossy());
+        std::fs::write(dir.join("a"), "1").unwrap();
+        assert_eq!(cli.checkout_answer(), GitAnswer::Dirty);
+        git(&dir, &["add", "a"]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        assert_eq!(cli.checkout_answer(), GitAnswer::Unpushed);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(cli.checkout_answer(), GitAnswer::Clean);
+        assert_eq!(
+            GitCli::new("/sj-no-such-folder").checkout_answer(),
+            GitAnswer::Unknown
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

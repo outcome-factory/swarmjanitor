@@ -2,10 +2,10 @@
 // (the shapes of test/api-scorecard.test.mjs, taken from the engine's own act, self, spell and respawn lines) and a walk status.
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scratchDir } from "./_lib/scratch-dir.mjs";
 import { CASES, scoreCheck } from "../ops/score-check.mjs";
 import { FIELD } from "../src/score-check.mjs";
 import { readFileSync } from "node:fs";
@@ -18,7 +18,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const act = (h, a) => ({ at: iso(NOW - h * HOUR), act: { done: true, ...a } });
 
 function folder({ status = true, cpu = true } = {}) {
-	const dir = mkdtempSync(join(tmpdir(), "score-check-"));
+	const dir = scratchDir("score-check");
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
 		act(2, { act: "remove", rule: "worktrees", target: "/w/one", freedBytes: 3e9 }),
@@ -65,7 +65,17 @@ test("score check: all 11 numbers agree between the app and the script, and each
 	const saved = readResults(dir).filter((l) => l.check === "score");
 	assert.equal(saved.length, 11);
 	assert.ok(saved.every((l) => l.ok === true && typeof l.at === "string"));
-	assert.deepEqual(Object.keys(saved[0]).sort(), ["at", "case", "check", "ok"]);
+	assert.deepEqual(Object.keys(saved[0]).sort(), ["at", "case", "check", "ok", "reason"]);
+});
+
+test("score check: left alone is null in the app and the script while any left-alone folder is unsized", () => {
+	const dir = folder();
+	const status = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
+	status.rows[0].counts.kept = 5; // two more folders kept, with no size
+	writeFileSync(join(dir, "status.json"), JSON.stringify(status));
+	const r = scoreCheck({ dir, now: NOW });
+	assert.equal(r.app.unclassifiedGb, null);
+	assert.equal(r.script["left-alone"], null);
 });
 
 test("score check: a number the log cannot give is false in the line and null in the app; processor recovered is 0", () => {
@@ -107,7 +117,7 @@ test("score hour: an empty number is ok:false in its line, never hidden", () => 
 });
 
 test("score check: a planted log with a kept end, a respawned end and two ends of one program gives equal numbers", () => {
-	const dir = mkdtempSync(join(tmpdir(), "score-plant-"));
+	const dir = scratchDir("score-plant");
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
 		// stayed gone
@@ -135,4 +145,38 @@ test("score check: a planted log with a kept end, a respawned end and two ends o
 	assert.equal(r.script["memory-cleared"], 350);
 	assert.equal(r.script["processor-recovered"], 12);
 	assert.equal(r.script["disk-freed"], 2e9);
+});
+
+test("score check: a Rust act that is later in time but earlier in the file counts as the last end, and each line carries a reason", () => {
+	const dir = scratchDir("score-order");
+	const end = (h, rule, freedMb) => ({ at: iso(NOW - h * HOUR), act: { done: true, act: "end", subject: "process", rule, target: `7 (server-e)`, freedMb } });
+	// The Node log holds the later end; the Rust log holds the earlier one, so a list of Node lines then Rust lines puts the earlier end last.
+	writeFileSync(join(dir, "engine.log"), `${[{ at: iso(NOW - 40 * 24 * HOUR), start: true }, end(1, "idle-tool-servers", 200)].map((l) => JSON.stringify(l)).join("\n")}\n`);
+	writeFileSync(join(dir, "rust.log"), `${JSON.stringify(end(3, "other-rule", 50))}\n`);
+	const r = scoreCheck({ dir, now: NOW });
+	assert.equal(r.script["programs-stopped"], 1);
+	assert.equal(r.script.right, 1);
+	assert.equal(r.script["memory-cleared"], 200);
+	assert.equal(r.app.right, 1);
+	assert.equal(r.app.memoryFreedMb, 200);
+	for (const l of r.lines.filter((x) => ["right", "wrong", "programs-stopped", "memory-cleared"].includes(x.case))) assert.deepEqual([l.ok, l.reason], [true, "same"], l.case);
+	const empty = r.lines.find((l) => l.case === "missed");
+	assert.deepEqual([empty.ok, empty.reason], [false, "both empty"]);
+});
+
+test("score check: a reason names which side is empty or the two values that differ", async () => {
+	const { reasonOf } = await import("../src/score-check.mjs");
+	assert.equal(reasonOf(1, 1, true), "same");
+	assert.equal(reasonOf(null, 2, false), "app empty");
+	assert.equal(reasonOf(2, null, false), "script empty");
+	assert.equal(reasonOf(null, null, false), "both empty");
+	assert.equal(reasonOf(2, 3, false), "differ app=2 script=3");
+});
+
+test("score check: a null line, a bare number and an array in the log are skipped like a broken line", () => {
+	const dir = folder();
+	const want = scoreCheck({ dir, now: NOW }).script;
+	appendFileSync(join(dir, "engine.log"), 'null\n7\n[1]\n{"at":\n');
+	appendFileSync(join(dir, "rust.log"), "null\n");
+	assert.deepEqual(scoreCheck({ dir, now: NOW }).script, want);
 });

@@ -88,6 +88,7 @@ test("release-missed-earlier: a change whose run never released is covered by th
 test("release-one-list: the Node and Rust lists make the installed list, and tests of either release nothing", () => {
 	assert.ok(NODE_ENGINE.test("src/setup.mjs") && !NODE_ENGINE.test("rust/src/a.rs"));
 	assert.ok(RUST_ENGINE.test("rust/Cargo.lock") && !RUST_ENGINE.test("rust/tests/a.rs") && !RUST_ENGINE.test("src/a.mjs"));
+	assert.ok(RUST_ENGINE.test("src/facts.json") && RUST_ENGINE.test("src/makers.json") && !RUST_ENGINE.test("src/other.json"));
 	for (const p of ["src/a.mjs", "rust/src/a.rs", "package.json", "mac/Sources/a.swift"]) assert.ok(INSTALLED.test(p), p);
 	for (const p of ["mac/Tests/a.swift", "rust/tests/a.rs", "test/a.mjs", "ops/ci-scope.mjs"]) assert.ok(!INSTALLED.test(p), p);
 });

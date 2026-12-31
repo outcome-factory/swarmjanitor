@@ -64,13 +64,13 @@ pub enum GitAnswer {
     Unknown,
 }
 
-/// The judge's answer for one item, as in the Node engine: `{ keep: why }` or `{ remove: why }`. This preview
-/// never acts on a `Remove`; it only logs what it would say.
+/// The judge's answer for one item, as in the Node engine: `{ keep: why }` or `{ remove: why }`. A judge only answers: `clean.rs`
+/// acts on a `Remove`, through `Acts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Keep(String),
     Remove(String),
-    /// A process with a live owner while the Mac is hot: paused, never ended (the Node `pause`). Preview: never acted on.
+    /// A process with a live owner while the Mac is hot: paused, never ended (the Node `pause`). The Rust engine holds it and never ends it.
     Pause(String),
 }
 

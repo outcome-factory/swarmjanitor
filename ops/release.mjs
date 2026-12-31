@@ -6,13 +6,15 @@
 // never repeat a version, and a later run covers what an earlier one missed.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isRustInput } from "../src/rust-inputs.mjs";
 
 // What an installed copy runs or builds, by engine. Tests, words, pictures and CI files restart no engine. This is the one list:
 // `swarmjanitor update` (src/setup.mjs) restarts the Node engine only for a change that matches NODE_ENGINE, and builds and
-// restarts the Rust engine only when its tree (rust/) changed.
+// restarts the Rust engine only when its tree (rust/ and the two json files) changed.
 export const NODE_ENGINE = /^(?:src\/|bin\/|mac\/(?!Tests\/)|package\.json$|ops\/(?:error-tickets|finds-finished)\.mjs$)/;
-export const RUST_ENGINE = /^rust\/(?!tests\/)/;
-export const INSTALLED = new RegExp(`${NODE_ENGINE.source}|${RUST_ENGINE.source}`);
+// The Rust build inputs are the one list in src/rust-inputs.mjs (rust/ and the json files it compiles in with include_str!).
+export const RUST_ENGINE = { test: isRustInput };
+export const INSTALLED = { test: (p) => NODE_ENGINE.test(p) || isRustInput(p) };
 
 /** The version after `last` (`v0.1.4` gives `v0.1.5`); the first one when there is none. */
 export function nextVersion(last) {

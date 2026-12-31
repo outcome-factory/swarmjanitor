@@ -667,9 +667,25 @@ function copyWithRust(tree = { id: "t1" }) {
 		if (cargo.fail) throw new Error("error: made-up compile failure\nmore");
 		write(binary, `binary of ${tree.id}`);
 	};
-	const git = (args) => (args[2] === "rev-parse" && args[3] === "HEAD:rust" ? `${tree.id}\n` : args[2] === "tag" ? "v0.1.0\n" : args[2] === "rev-list" ? "1\n" : args[2] === "rev-parse" ? "c1\n" : "");
+	const git = (args) => (args[2] === "rev-parse" && args[3] === "HEAD:rust" ? args.slice(3).map((r) => (r === "HEAD:rust" ? tree.id : r === "HEAD:src/facts.json" ? (tree.facts ?? "f1") : (tree.makers ?? "m1"))).join("\n") + "\n" : args[2] === "tag" ? "v0.1.0\n" : args[2] === "rev-list" ? "1\n" : args[2] === "rev-parse" ? "c1\n" : "");
 	return { root, cargo, builds, binary, git, tree, script: join(root, "bin", "swarmjanitor.mjs") };
 }
+
+test("rust-rebuilds-with-its-data: a change of only src/facts.json, or only src/makers.json, builds the Rust engine again", () => {
+	for (const key of ["facts", "makers"]) {
+		const { home } = oldWorld();
+		const c = copyWithRust();
+		const dir = join(home, ".swarmjanitor");
+		write(join(dir, "settings.json"), { autoUpdate: true });
+		const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+		up();
+		assert.equal(c.builds.length, 1);
+		assert.deepEqual(up(), { changes: [], problems: [] });
+		c.tree[key] = "changed";
+		assert.deepEqual(up().changes, ["built the Rust engine"], key);
+		assert.equal(c.builds.length, 2, key);
+	}
+});
 
 test("rust-build-command: low priority, locked dependencies, release", () => {
 	const c = rustBuildCommand("/opt/made-up/cargo");
@@ -712,6 +728,9 @@ test("rust-no-cargo: the Node engine goes on, the status says why, a second run 
 	assert.equal(st.state, "no-cargo");
 	assert.match(st.why, /cargo not found/);
 	const dir = join(home, ".swarmjanitor");
+	// With no cargo setup names the Node engine once, so a Mac always has an engine that cleans.
+	assert.equal(json(join(dir, "settings.json")).engine, "node");
+	assert.equal(r.changes.filter((c) => c.startsWith("set the engine to node")).length, 1);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const launch = [];
 	const moved = update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? "c2\n" : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
@@ -743,7 +762,10 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 	assert.match(text, /<string>io\.github\.swarmjanitor\.rust<\/string>/);
 	assert.match(text, /<string>\/opt\/made-up\/rust\/target\/release\/swarmjanitor-rs<\/string>\s*<string>--dir<\/string>\s*<string>\/Users\/me\/\.swarmjanitor<\/string>/);
 	assert.match(text, /<string>--roots-from-cache<\/string>\s*<string>yes<\/string>/, "the preview walks the roots Node keeps, so its verdicts meet Node's");
+	assert.match(text, /<string>--own-cache<\/string>\s*<string>yes<\/string>/, "the walk owns the cache, so it removes what the judge lets go while the setting names rust");
 	assert.match(text, /\/Users\/me\/\.swarmjanitor\/rust\.log/);
+	const withFacts = rustJobPlist({ binary: "/opt/made-up/swarmjanitor-rs", dir: "/Users/me/.swarmjanitor", facts: "/opt/made-up/src/facts.json" });
+	assert.match(withFacts, /<string>--facts<\/string>\s*<string>\/opt\/made-up\/src\/facts\.json<\/string>/, "the process look reads the protected list, so it can end finished programs");
 	assert.match(text, /<key>KeepAlive<\/key>/);
 	assert.doesNotMatch(text, /engine\.log|engine\.pid|swarmjanitor\.engine/);
 	// The lock is a file of its own in the binary itself.
@@ -849,4 +871,28 @@ test("setup-writes-claude-settings-by-rename: the hook is written to a temp file
 	assert.notEqual(statSync(real).ino, before);
 	assert.ok(json(real).hooks);
 	assert.deepEqual(readdirSync(join(real, "..")), ["claude-settings.json"]);
+});
+
+test("update-no-rust-binary: an update with no cargo and no binary sets the Node engine once; a last good binary keeps the setting", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const c = copyWithRust();
+	c.cargo.missing = true;
+	const run = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+	const r = run();
+	assert.equal(json(join(dir, "settings.json")).engine, "node");
+	assert.equal(json(join(dir, "settings.json")).autoUpdate, true);
+	assert.equal(r.changes.filter((x) => x.startsWith("set the engine to node")).length, 1);
+	assert.equal(run().changes.filter((x) => x.startsWith("set the engine to node")).length, 0);
+
+	const dir2 = newHome();
+	write(join(dir2, "settings.json"), { autoUpdate: true });
+	const d = copyWithRust();
+	const up = () => update({ dir: dir2, root: d.root, auto: true, git: d.git, cargo: d.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+	up();
+	d.tree.id = "t2";
+	d.cargo.fail = true;
+	const r2 = up();
+	assert.ok(r2.problems.some((p) => p.startsWith("rust engine not built")));
+	assert.equal(json(join(dir2, "settings.json")).engine, undefined);
 });

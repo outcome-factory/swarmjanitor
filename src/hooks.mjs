@@ -15,7 +15,8 @@
  */
 
 import { spawn } from "node:child_process";
-import { closeSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
+import { watchJsonChecked } from "./state-file.mjs";
 import { basename, join } from "node:path";
 
 /** Setting name -> the event a script sees in SWARMJANITOR_EVENT. */
@@ -145,23 +146,17 @@ export function createHooks({ settings, run = runScript, log = () => {}, env = p
  * read as JSON keeps the last good settings and is named once in `log`.
  */
 export function hooksSettings(file, { log = () => {} } = {}) {
-	let stamp;
+	const watch = watchJsonChecked(file);
 	let current = { scripts: {}, timeoutSec: DEFAULT_TIMEOUT_SEC, refused: [] };
 	return () => {
-		let st = null;
-		try {
-			st = statSync(file);
-		} catch {}
-		const now = st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "none";
-		if (now === stamp) return current;
-		stamp = now;
-		if (!st) return (current = { scripts: {}, timeoutSec: DEFAULT_TIMEOUT_SEC, refused: [] });
-		try {
-			current = readHooks(JSON.parse(readFileSync(file, "utf8")));
-		} catch (e) {
-			log({ hooks: { refused: [`not read, the last good settings hold: ${e.message}`] } });
+		const r = watch();
+		if (!r) return current;
+		if (r.error) {
+			log({ hooks: { refused: [`not read, the last good settings hold: ${r.error}`] } });
 			return current;
 		}
+		if (!r.value) return (current = { scripts: {}, timeoutSec: DEFAULT_TIMEOUT_SEC, refused: [] });
+		current = readHooks(r.value);
 		if (current.refused.length) log({ hooks: { refused: current.refused } });
 		return current;
 	};

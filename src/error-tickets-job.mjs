@@ -18,6 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { jobLoaded, kickstart, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { readSetting } from "./settings.mjs";
 
 export const ERROR_TICKETS_LABEL = "dev.swarmjanitor.error-tickets";
@@ -64,21 +65,11 @@ export async function ensureErrorTicketsJob({ home, root, config, nodePath = pro
 
 /** The last pass in the loop's log: `{ at, ok }` (at in ms), or null when there is none. */
 function lastPass(file) {
-	let text;
-	try {
-		text = readFileSync(file, "utf8");
-	} catch {
-		return null;
-	}
-	const lines = text.trimEnd().split("\n");
+	const lines = jsonlLog(file).read();
 	for (let i = lines.length - 1; i >= 0; i--) {
-		try {
-			const o = JSON.parse(lines[i]);
-			const at = Date.parse(o?.at);
-			if (Number.isFinite(at)) return { at, ok: o.error === undefined && !o.failed, why: String(o.error ?? o.reason ?? "").replace(/\s+/g, " ").slice(0, 200) };
-		} catch {
-			// a line the shell wrote, not a pass
-		}
+		const o = lines[i];
+		const at = Date.parse(o.at);
+		if (Number.isFinite(at)) return { at, ok: o.error === undefined && !o.failed, why: String(o.error ?? o.reason ?? "").replace(/\s+/g, " ").slice(0, 200) };
 	}
 	return null;
 }

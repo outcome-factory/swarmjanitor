@@ -349,9 +349,9 @@ export function cpuSampler(read = cpus) {
  * for running loops; `state.slowSince` is when the running walk began (null when none runs). A loop that runs past its
  * deadline (`fastDeadlineMs`, `slowDeadlineMs`, `clearDeadlineMs`) is ended by the watch: one line `{ loop, reason, pass: "hung",
  * ms, at }` (`at`: what `where()` says the loop is in), its flag is cleared, `onHung(loop)` is called so the daemon cuts
- * the walk, and the next loop starts on its own clock. What the abandoned run gives later is dropped. Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
+ * the walk, and the next loop starts on its own clock. What the abandoned run gives later is dropped. While `idle()` is true (another engine cleans) no look or judge loop starts. Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
  */
-export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, onHung = () => {}, where = () => null, stopped = () => false, now = Date.now, cpuMs = ownCpuMs, marks = MARKS, log = () => {} }) {
+export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, onHung = () => {}, where = () => null, stopped = () => false, idle = () => false, now = Date.now, cpuMs = ownCpuMs, marks = MARKS, log = () => {} }) {
 	// A walk that began less than 15 minutes ago saw the disk as it is: a low disk at the first tick is no new crossing.
 	const walked = lastSlowAt !== null && now() - lastSlowAt < marks.slowEveryMs;
 	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), slowSince: null, reading: null, verdict: null, lastVerdictAt: -Infinity };
@@ -381,7 +381,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	let walking = null;
 
 	const fast = (reason, reading) => {
-		if (running.fast || stopped()) return;
+		if (running.fast || stopped() || idle()) return;
 		const t0 = (state.lastProcsAt = now());
 		const id = ++run.fast;
 		began.fast = t0;
@@ -434,7 +434,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	};
 
 	const slow = (reason, reading) => {
-		if (stopped()) return;
+		if (stopped() || idle()) return;
 		// A canary walk judges only the canaries: the real walks keep their clocks. With no walk known (a first start) the
 		// canary walk is a full walk (src/daemon.mjs), so it is a real one.
 		const real = reason !== "canary" || walkBeganAt === null;

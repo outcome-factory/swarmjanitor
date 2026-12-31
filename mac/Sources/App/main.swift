@@ -10,6 +10,14 @@ if case .request(let request) = AppFlags.parse(Array(CommandLine.arguments.dropF
     exit(AppFlags.run(request, via: XPCHelperPort()))
 }
 
+if case .snapshot(let folder) = AppFlags.parse(Array(CommandLine.arguments.dropFirst())) {
+    guard let folder else {
+        fputs("usage: swarmjanitor-app --snapshot <folder>\n", stderr)
+        exit(AppFlags.usage)
+    }
+    exit(MainActor.assumeIsolated { Snapshot.run(folder: folder) })
+}
+
 let settings = ProcessInfo.processInfo.environment["SWARMJANITOR_DIR"] ?? (NSHomeDirectory() + "/.swarmjanitor")
 let socket = settings + "/" + Dashboard.socketName
 // SWARMJANITOR_MADE_UP=1 runs the window on made-up answers of the contract, with no engine there.

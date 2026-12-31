@@ -24,6 +24,8 @@ else a standard error name (`TypeError`), else `Error`; the error-ticket watch a
 
 `results.jsonl` in the settings folder holds the engine's own checks, one JSON line for each reading, append only, kept 60 days. It holds counts and rule names, never a path. The check `removals` asks, ten minutes after each removal or stop, whether the item was used again. Each hour adds `{"at","check":"removals","engine":"node","n","stops"}`: `n` the removals and stops checked, `stops` how many were programs. Each item that came back, and each lost planted item, adds `{"at","check":"removals","engine":"node","fault":true,"rule","item","inputs","backSec"}`: `inputs` is what the rule saw (`kind`: `tool-server`, `program`, `node_modules`, `.build`, `cachedir`, `swift` or `folder`; `ageSec` for a program; `idle` for a folder) and `backSec` the seconds from the removal until the item came back. A folder that is there again and newer than its removal is a fault. A program that runs again is a fault when its parent is a live process other than launchd; a start with launchd as its parent is a scheduled job and no fault.
 
+The check `planted-kept` adds one line each hour after the planted items are judged: `{"at","check":"planted-kept","engine":"rust|node","planted","lost","update","hot"}`. `update` is true when the engine was updated since the last check, `hot` when the Mac was hot since then. A lost item adds `"fault":true`. When the `engine` setting went back to `node` after a `rust` check, one more line `{"check":"planted-kept","engine":"rust","fault":true,"back":"node"}` is written (`plantedKeptCheck` in `src/results.mjs`).
+
 The check `help` (`scripts/help-check.mjs`) adds one line for each number of the "how much it helped" panel: `{"at","check":"help","case":"space|disk-full-date|memory|hot-time|maker-share","ok"}`. `ok` is true when the script's own sum equals the panel's number; an empty number is false. Counts only.
 
 The check `finds-finished` runs on demand with `node ops/finds-finished.mjs` (on a Mac, at least 100 finished things): it plants finished things of each kind from `test/_lib/planted/`, beside items that must be kept, runs the engine's own pass and adds `{"at","check":"finds-finished","engine":"node","cleared","missed"}`. A planted item that must be kept and was lost adds `"fault":true`. The command exits 1 on a lost item or when misses are above 5 percent; the misses by kind go to the screen, not to the file.
@@ -74,11 +76,14 @@ JSON on its standard input, so the engine never loads node's own HTTP and TLS co
 
 #### `usage_hourly`
 
-Once a hour, and at a stop. Every value is a count or a time in whole numbers.
+Once a hour, and at a stop. Every count covers the time since the last send, so counts add up over events (the `_max`
+and `_peak` values are the highest in that time). Every value is a count or a time in whole numbers, a yes or no, or a version.
 
 | Property | Value |
 |---|---|
-| `version` | the swarmjanitor version |
+| `version` | the swarmjanitor version: the release the engine's code holds |
+| `new_install` | whether this install made its id within the last day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
+| `diag_schema` | `1`: the version of the fault report's shape (the `$exception` event below) |
 | `minutes` | the minutes the counts cover |
 | `fast_runs` | fast loop runs |
 | `fast_ms_max` | the longest fast loop run, in ms |
@@ -100,17 +105,6 @@ Once a hour, and at a stop. Every value is a count or a time in whole numbers.
 | `rss_mb_peak` | the engine's highest memory, in MB |
 | `acts_known` | acts done whose item has a known app (a yes or no only: never the app, its company, source, session or path) |
 | `acts_unknown` | acts done whose item has no known app |
-
-#### `usage_daily`
-
-Once a day. Every value is a count, a yes or no, or a version.
-
-| Property | Value |
-|---|---|
-| `version` | the swarmjanitor version |
-| `new_install` | whether this install made its id within the day (a yes or no; the id counts installs, and the distinct ids PostHog holds count unique users) |
-| `diag_schema` | `1`: the version of the fault report's shape (the `$exception` event below) |
-| `days` | the days the counts cover |
 | `runs` | fast and slow loop runs |
 | `hot_spells_ended` | times the verdict went from hot to cool |
 | `agents_run` | acts done on items an agent left (a count only: never the app, source, session or path) |

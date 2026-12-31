@@ -14,8 +14,9 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { appendResults, readResults } from "./results.mjs";
+import { readJson } from "./state-file.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
 const SPACE_CASES = ["agent", "session", "kind"];
@@ -89,10 +90,7 @@ export function spaceReadings(status, { measure = duBytes } = {}) {
 
 /** Reads the status in `dir`, adds one `space-view` line for each view to `results.jsonl` and returns the readings. */
 export function spaceCheck({ dir, measure = duBytes, now = Date.now } = {}) {
-	let status = null;
-	try {
-		status = JSON.parse(readFileSync(statusFile(dir), "utf8"));
-	} catch {}
+	const status = readJson(statusFile(dir));
 	const readings = spaceReadings(status, { measure });
 	appendResults(dir, readings.map(({ case: c, ok, unknownPct }) => ({ check: "space-view", case: c, ok, unknownPct })), now());
 	return readings;

@@ -77,14 +77,27 @@ function reachedRoots(opts) {
 	return roots;
 }
 
-/** The name of the never-reached folder `path` is in or holds, or null. Links are followed. */
-export function neverReached(path, opts = {}) {
+/** The never-reached folder `path` is in, equals or holds, as `{ name, holds }` (`holds`: path only holds it), or null. Links are followed. */
+function neverReachedAt(path, opts = {}) {
 	const paths = [...new Set([path, real(path)].map(key))];
-	if (paths.some((p) => TRASH.test(p))) return "the Trash";
+	if (paths.some((p) => TRASH.test(p))) return { name: "the Trash", holds: false };
 	for (const [name, roots] of reachedRoots(opts)) {
-		if (paths.some((p) => roots.some((r) => inOrEqual(p, r) || inOrEqual(r, p)))) return name;
+		if (paths.some((p) => roots.some((r) => inOrEqual(p, r)))) return { name, holds: false };
+		if (paths.some((p) => roots.some((r) => inOrEqual(r, p)))) return { name, holds: true };
 	}
 	return null;
+}
+
+/** The name of the never-reached folder `path` is in or holds, or null. Links are followed. */
+export function neverReached(path, opts = {}) {
+	return neverReachedAt(path, opts)?.name ?? null;
+}
+
+/** Why no rule reaches `path`: it is in one, or it only holds one, which the text names. Null when it is reachable. */
+export function neverWhy(path, opts = {}) {
+	const at = neverReachedAt(path, opts);
+	if (!at) return null;
+	return at.holds ? `it holds ${at.name}, which no rule reaches` : `no rule reaches ${at.name}`;
 }
 
 // ── the protected list ──────────────────────────────────────────────────────

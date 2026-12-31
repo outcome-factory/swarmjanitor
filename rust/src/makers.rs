@@ -69,6 +69,8 @@ struct App {
 struct Data {
     types: Json,
     apps: Vec<App>,
+    /// The owner readers: name, app and company.
+    readers: Vec<(String, String, String)>,
 }
 
 fn data() -> &'static Data {
@@ -89,9 +91,23 @@ fn data() -> &'static Data {
                 fallback: e.get("fallback").is_some_and(Json::is_true),
             })
             .collect();
+        let readers = match j.get("readers") {
+            Some(Json::Obj(by)) => by
+                .iter()
+                .map(|(k, e)| {
+                    (
+                        k.clone(),
+                        text(e, "app").unwrap_or_else(|| UNKNOWN.into()),
+                        text(e, "company").unwrap_or_else(|| UNKNOWN.into()),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         Data {
             types: j.get("types").cloned().unwrap_or(Json::Null),
             apps,
+            readers,
         }
     })
 }
@@ -194,7 +210,22 @@ pub fn maker_of(
     rule: &str,
     source: impl Fn(&Path) -> String,
 ) -> Maker {
+    maker_named(is_process, text, rule, None, source)
+}
+
+/// As `maker_of`, with the agent and session the owner reader gave (the judge's verdict in `src/makers.mjs`): the
+/// reader names the agent (a trailing number is dropped) and the app when no entry matched; a session it names wins.
+pub fn maker_named(
+    is_process: bool,
+    text: &str,
+    rule: &str,
+    owner: Option<(&str, &str)>,
+    source: impl Fn(&Path) -> String,
+) -> Maker {
     let d = data();
+    let reader_name =
+        owner.map(|(a, _)| a.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end());
+    let reader = reader_name.and_then(|n| d.readers.iter().find(|(k, _, _)| k == n));
     let kind = if is_process {
         "process".to_string()
     } else {
@@ -208,16 +239,20 @@ pub fn maker_of(
         |e: &App| e.rule.as_deref() == Some(rule) || e.re.as_ref().is_some_and(|r| r.test(text));
     let found = d.apps.iter().find(|e| !e.fallback && hit(e));
     let from = found.or_else(|| d.apps.iter().find(|e| e.fallback && hit(e)));
-    let by_board = !is_process && BOARD_RULES.contains(&rule);
+    let by_board = !is_process && reader.is_none() && BOARD_RULES.contains(&rule);
     let named = !is_process && (by_board || NAMED_BY_FOLDER.contains(&rule));
-    let agent = if by_board {
+    let agent = if let Some(n) = reader_name.filter(|n| !n.is_empty()) {
+        n
+    } else if by_board {
         "board"
     } else if is_process {
         UNKNOWN
     } else {
         agent_by_folder(rule, text)
     };
-    let session = if named {
+    let session = if let Some(id) = owner.map(|(_, s)| s).filter(|s| !s.is_empty()) {
+        id
+    } else if named {
         base(text)
     } else if !is_process && UNNAMED_KINDS.contains(&rule) {
         OTHER_TOOL
@@ -227,8 +262,16 @@ pub fn maker_of(
         UNKNOWN
     };
     Maker {
-        app: from.map_or(UNKNOWN.into(), |e| e.app.clone()),
-        company: from.map_or(UNKNOWN.into(), |e| e.company.clone()),
+        app: match (found, reader) {
+            (Some(e), _) => e.app.clone(),
+            (None, Some((_, a, _))) if a != UNKNOWN => a.clone(),
+            _ => from.map_or(UNKNOWN.into(), |e| e.app.clone()),
+        },
+        company: match (found, reader) {
+            (Some(e), _) => e.company.clone(),
+            (None, Some((_, a, c))) if a != UNKNOWN => c.clone(),
+            _ => from.map_or(UNKNOWN.into(), |e| e.company.clone()),
+        },
         kind,
         source: if is_process {
             UNKNOWN.into()

@@ -50,16 +50,17 @@ const SLICE_MS = 50;
 
 /**
  * A function that gives true once SLICE_MS has gone since the last true: the walk then waits for the next event-loop
- * turn. Asked at every item, so it makes no promise when the time is not up.
+ * turn. Asked at every item, so it makes no promise when the time is not up. `afterRest()` starts the next slice when the
+ * rest is over, so the rest itself is never counted as work.
  */
 function slicer(sliceMs = SLICE_MS) {
 	let since = Date.now();
-	return () => {
+	const due = () => {
 		const t = Date.now();
 		if (t - since < sliceMs) return false;
-		since = t;
 		return true;
 	};
+	return { due, afterRest: () => void (since = Date.now()) };
 }
 
 function heldOpen(open, path) {
@@ -306,7 +307,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	const goesOn = () => Boolean(carry?.({ ...counts, stages: rounded({ ...stages, rules: { ...stages.rules, ...(rule !== null && { [rule]: (stages.rules[rule] ?? 0) + ruleMs() }) } }) }));
 	const done = (extra = {}) => ({ ...counts, ...(left ? { left } : {}), ...extra, stages: rounded(stages) });
 	let open;
-	const due = slicer(sliceMs);
+	const { due, afterRest } = slicer(sliceMs);
 	// A keep that holds for a while whatever the item does, cached as the number of its look keep and the time it is next asked.
 	// `sooner`: how much sooner low space lifts it (lookKeeps).
 	const heldFor = (item, verdict, until, hold, sooner) => (look === null ? undefined : [keeps.add(item.rule, verdict, sooner), until, ...(hold === undefined ? [] : [hold])]);
@@ -365,7 +366,10 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		rule = name;
 		for (const item of await find()) {
 			const y = performance.now();
-			if (due()) await (pause ? pause() : nextTurn());
+			if (due()) {
+				await (pause ? pause() : nextTurn());
+				afterRest();
+			}
 			// Nothing to wait for (memory is cool) is no promise: tens of thousands of items then cost no turn each.
 			const held = hold();
 			if (held) await held;

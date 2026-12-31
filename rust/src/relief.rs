@@ -1,6 +1,5 @@
-//! The plan of `src/relief.mjs`, as a preview: which items a run would act on, in which order, which are only named
-//! and which rebuildables are left. It acts on nothing and writes nothing (the Rust build is preview only until the
-//! engine switch); the state of the lists (`respawning.json`, `denied.json`, `ended-day.json`) is held in memory and is
+//! The plan of `src/relief.mjs`, as a plan: which items a run would act on, in which order, which are only named
+//! and which rebuildables are left. It acts on nothing and writes nothing itself (`clean.rs` acts on the plan); the state of the lists (`respawning.json`, `denied.json`, `ended-day.json`) is held in memory and is
 //! given by the caller. A tie in size keeps the order given, as the Node sort does.
 
 use std::collections::HashMap;

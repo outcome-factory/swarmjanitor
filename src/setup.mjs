@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MARKS } from "./engine.mjs";
@@ -35,9 +35,11 @@ import { setMetrics } from "./metrics.mjs";
 import { NODE_ENGINE } from "../ops/release.mjs";
 import { updateCheck } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
+import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
-import { readSetting, writeSettings } from "./settings.mjs";
-import { writeJson, writeText } from "./state-file.mjs";
+import { rustInputRevs } from "./rust-inputs.mjs";
+import { readSetting, writeSettings, writeSettingsSync } from "./settings.mjs";
+import { readJsonChecked, readJsonHead, writeJson, writeText } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
 
 /** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
@@ -111,24 +113,13 @@ function keepOld(home, kind) {
 	return changes;
 }
 
-/** A JSON file as an object: `{ value }` (null when missing), or `{ error }` when it is not a JSON object. */
-function readJson(file) {
-	const text = readText(file);
-	if (text === null) return { value: null };
-	try {
-		const value = JSON.parse(text);
-		return isObject(value) ? { value } : { error: `${file} is not a JSON object` };
-	} catch (e) {
-		return { error: `${file} is not JSON: ${e.message}` };
-	}
-}
 const jsonText = (v) => `${JSON.stringify(v, null, 2)}\n`;
 
 /** Carries Virama's scripts and the old metrics choice, only where this tool has no setting of its own yet. */
 function carrySettings(home, dir) {
 	const changes = [];
-	const virama = readJson(join(home, ".virama", "config.json")).value ?? {};
-	const tp = readJson(join(home, ".trash-panda", "settings.json")).value ?? {};
+	const virama = readJsonChecked(join(home, ".virama", "config.json")).value ?? {};
+	const tp = readJsonChecked(join(home, ".trash-panda", "settings.json")).value ?? {};
 	const scripts = Object.fromEntries(SCRIPT_KEYS.filter((k) => Array.isArray(virama[k])).map((k) => [k, virama[k]]));
 	if (Object.keys(scripts).length && !existsSync(hooksFile(dir))) {
 		if (Number.isInteger(virama.scriptTimeoutSec)) scripts.scriptTimeoutSec = virama.scriptTimeoutSec;
@@ -145,7 +136,7 @@ function carrySettings(home, dir) {
 /** Edits Claude's settings with `edit(settings)` (it changes the object in place); writes only on a change. */
 function editClaudeSettings(home, edit) {
 	const file = claudeSettingsPath(home);
-	const { value, error } = readJson(file);
+	const { value, error } = readJsonChecked(file);
 	if (error) return { error };
 	const settings = value ?? {};
 	if (settings.hooks !== undefined && !isObject(settings.hooks)) return { error: `${file}: hooks is not an object` };
@@ -240,7 +231,7 @@ function buildProbe(root, swift) {
 	}
 }
 
-/** The Rust preview engine the Rust job starts. */
+/** The Rust engine the Rust job starts. */
 export const rustBinary = (root) => join(root, "rust", "target", "release", "swarmjanitor-rs");
 /** Where a Mac keeps cargo; launchd's PATH holds none of them. */
 const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
@@ -255,13 +246,9 @@ function defaultCargo({ cwd, home = homedir() }) {
 }
 /** The walk roots Node keeps in the first line of cache.json (`roots.list`); none when the file or key is missing. */
 function cachedRoots(dir) {
-	try {
-		const head = JSON.parse(readFileSync(join(dir, "cache.json"), "utf8").split("\n")[0]);
-		const list = head?.roots?.list ?? head?.head?.roots?.list;
-		return Array.isArray(list) ? list.filter((r) => typeof r === "string") : [];
-	} catch {
-		return [];
-	}
+	const head = readJsonHead(join(dir, "cache.json"));
+	const list = head?.roots?.list ?? head?.head?.roots?.list;
+	return Array.isArray(list) ? list.filter((r) => typeof r === "string") : [];
 }
 /** The folders of the cached roots that are there and cannot be read now (permission refused). */
 function refusedFolders(dir) {
@@ -276,11 +263,11 @@ function refusedFolders(dir) {
 }
 const rustStatusFile = (dir) => join(dir, "rust.json");
 /** What the last Rust build did: { state: "built" | "failed" | "no-cargo", why, tree } or null. */
-export const rustStatus = (dir) => readJson(rustStatusFile(dir)).value;
+export const rustStatus = (dir) => readJsonChecked(rustStatusFile(dir)).value;
 
 /**
- * Builds the Rust engine in the installed copy `root` with the locked dependencies, only when rust/ changed (its git
- * tree differs from the one last built) or no binary exists. Never throws and never stops the Node engine: a missing
+ * Builds the Rust engine in the installed copy `root` with the locked dependencies, only when rust/ or the two json files it embeds changed (their git
+ * ids differ from the one last built) or no binary exists. Never throws and never stops the Node engine: a missing
  * cargo or a failed build leaves the last good binary where it is, and rust.json says why (the status). Gives
  * `{ built, problem }`.
  */
@@ -288,7 +275,7 @@ function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
 	if (!existsSync(join(root, "rust", "Cargo.toml"))) return {};
 	let tree = null;
 	try {
-		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", "HEAD:rust"]).trim();
+		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", ...rustInputRevs().map((p) => `HEAD:${p}`)]).trim().split("\n").join(",");
 	} catch {}
 	const last = rustStatus(dir);
 	if (existsSync(rustBinary(root)) && last?.state === "built" && last.tree === tree) return {};
@@ -311,14 +298,14 @@ function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
 }
 
 /**
- * Writes and loads the Rust preview's own job when the binary exists. A job that fails to load is a problem line and
- * nothing else: the Node engine's job is not touched.
+ * Writes and loads the Rust engine's own job when the binary exists. A job that fails to load is a problem line and
+ * nothing else; the `engine` setting picks which engine cleans.
  */
 export async function ensureRustJob({ home, dir = settingsDir(home), root, auto = false, launchctl, uid, wait }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const binary = rustBinary(root);
 	if (!existsSync(binary)) return { changes: [], problems: [] };
-	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir }), { launchctl, uid, wait });
+	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir, facts: join(root, "src", "facts.json") }), { launchctl, uid, wait });
 	return { changes: r.changed ? [`loaded the job ${RUST_LABEL}`] : [], problems: r.error ? [r.error] : [] };
 }
 
@@ -354,10 +341,18 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		else if (!built.skipped) changes.push("built the probe (mac/.build/release/swarmjanitor-probe)");
 	}
 
-	// The Rust preview is built beside the probe; it never holds back the Node engine.
+	// The Rust engine is built beside the probe; a failed build keeps the last good binary and the setting picks the engine.
 	const rust = buildRust({ root, dir, git, cargo });
-	if (rust.problem) problems.push(rust.problem);
-	else if (rust.built) changes.push("built the Rust engine (rust/target/release/swarmjanitor-rs)");
+	if (rust.problem) {
+		problems.push(rust.problem);
+		// A Mac that cannot run Rust keeps the Node engine: the setting names it once, so something cleans (the rust.json says why).
+		if (readSetting(dir, "engine") !== "node") {
+			await writeSettings(dir, (o) => {
+				o.engine = "node";
+			});
+			changes.push("set the engine to node: the Rust engine could not be built");
+		}
+	} else if (rust.built) changes.push("built the Rust engine (rust/target/release/swarmjanitor-rs)");
 
 	const jobs = [
 		[LABEL, jobPlist({ nodePath, scriptPath, dir })],
@@ -509,14 +504,14 @@ function nodeFilesChanged(root, from, to, git) {
 function engineCode(dir, alive = isAlive) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	if (!pid || !alive(pid)) return undefined;
-	const rec = readJson(join(dir, "engine.json")).value;
+	const rec = readJsonChecked(join(dir, "engine.json")).value;
 	return rec?.pid === pid && typeof rec.code === "string" ? rec.code : null;
 }
 
 /** True while the running engine records a walk (`walkSince` in engine.json) that began under the slow loop's mark ago. */
 function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
-	const rec = readJson(join(dir, "engine.json")).value;
+	const rec = readJsonChecked(join(dir, "engine.json")).value;
 	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < MARKS.slowEveryMs);
 }
 
@@ -551,9 +546,7 @@ export async function notifyProblems(problems, notify) {
 
 /** One engine log line (engine.log beside the lock) for an update problem, class `update:<kind>`; a log that cannot be written stops nothing. */
 const logUpdateProblem = (dir) => (kind, error) => {
-	try {
-		appendFileSync(join(dir, "engine.log"), `${JSON.stringify({ at: new Date().toISOString(), update: "problem", error, class: `update:${kind}` })}\n`);
-	} catch {}
+	jsonlLog(join(dir, "engine.log")).append({ at: new Date().toISOString(), update: "problem", error, class: `update:${kind}` });
 };
 
 /**
@@ -568,7 +561,7 @@ const logUpdateProblem = (dir) => (kind, error) => {
 export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir) }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
-	const state = { ...readJson(stateFile).value };
+	const state = { ...readJsonChecked(stateFile).value };
 	const before0 = JSON.stringify(state);
 	const save = () => {
 		if (JSON.stringify(state) === before0) return;
@@ -594,7 +587,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			installed = before;
 			const newer = candidate !== before && Number(git(["-C", root, "rev-list", "--count", `HEAD..${candidate}`])) > 0;
 			if (newer && candidate !== state.bad && candidate !== state.rejected) {
-				// A tag is not reviewed: only a commit that reached main (through review and CI) is installed.
+				// A tag is not reviewed: only a commit that reached main is installed (main requires CI; no review is required).
 				let onMain = true;
 				try {
 					git(["-C", root, "merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]);
@@ -635,6 +628,17 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			} catch {}
 			const { asked } = updateCheck({ dir, commit, readFolders, now: () => now });
 			if (asked) early.push("the new Rust engine could not read a folder it read before: a permission question may have appeared");
+		}
+		// No Rust binary and a build that failed: the setting names the Node engine once, so something cleans. A last good binary keeps the setting.
+		if (rust.problem && !existsSync(rustBinary(root)) && readSetting(dir, "engine") !== "node") {
+			try {
+				writeSettingsSync(dir, (o) => {
+					o.engine = "node";
+				});
+				changes.push("set the engine to node: the Rust engine could not be built");
+			} catch (e) {
+				early.push(`engine not set to node: ${e.message}`);
+			}
 		}
 		return { changes, problems: [...early, ...r.problems, ...(rust.problem ? [rust.problem] : [])] };
 	};

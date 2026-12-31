@@ -1,5 +1,5 @@
 //! Reads the top-level names of a repository's remote default branch straight from the `.git` folder, so the plain-copy
-//! finder needs no git program (the preview starts none). Port of `remoteTopNames` in `src/worktrees-find.mjs`: the ref
+//! finder needs no git program (this reader starts none; the plain-copy judge starts git only through `gitcli.rs`). Port of `remoteTopNames` in `src/worktrees-find.mjs`: the ref
 //! is `refs/remotes/origin/HEAD`, else the newest remote ref; then the commit's tree. Loose objects and pack files
 //! (version 2 index, delta objects) are read; an object this reader cannot read gives `None`, which finds no copy.
 //! Read only, no thread, no `unsafe`, one tree held at a time.

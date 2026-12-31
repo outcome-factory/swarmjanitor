@@ -2,8 +2,8 @@
 //! line (`cpuSpells` in `src/heat.mjs`). From each reading it decides whether the Mac is hot or cool, which fast pass
 //! to start and which lines to log, the same as Node does for the same readings (`test/cases/heat/readings.json`).
 //!
-//! It only decides and describes. The preview logs the verdict lines; it never writes the verdict or status file,
-//! and it acts on no process.
+//! It only decides and describes. The Rust engine logs the verdict lines; it never writes the Node verdict or status
+//! file, and this part acts on no process (`clean.rs` does the acts).
 
 use crate::log::Obj;
 use crate::readings::Pressure;
@@ -72,6 +72,8 @@ pub struct Watch {
     mem_hot: bool,
     cpu_hot: bool,
     cpu_over_since: Option<i64>,
+    /// When memory pressure became critical, while it is.
+    critical_since: Option<i64>,
     last_procs_at: Option<i64>,
     verdict: Option<Heat>,
     last_verdict_at: Option<i64>,
@@ -95,6 +97,7 @@ impl Watch {
             mem_hot: false,
             cpu_hot: false,
             cpu_over_since: None,
+            critical_since: None,
             last_procs_at: None,
             verdict: None,
             last_verdict_at: None,
@@ -112,6 +115,11 @@ impl Watch {
         self.cpu_hot
     }
 
+    /// When memory pressure became critical, while it is (`runaway-agent-command` waits 20 seconds of it).
+    pub fn critical_since(&self) -> Option<i64> {
+        self.critical_since
+    }
+
     /// When CPU went over the mark, while it is over.
     pub fn cpu_over_since(&self) -> Option<i64> {
         self.cpu_over_since
@@ -122,6 +130,11 @@ impl Watch {
         let m = self.marks;
         let mut out = Tick::default();
         let mem_hot = r.pressure.is_some_and(Pressure::is_hot);
+        self.critical_since = if r.pressure == Some(Pressure::Critical) {
+            Some(self.critical_since.unwrap_or(t))
+        } else {
+            None
+        };
         let cpu_over = r.cpu_pct.is_some_and(|c| c > m.cpu_hot_pct);
         self.cpu_over_since = if cpu_over {
             Some(self.cpu_over_since.unwrap_or(t))
@@ -250,6 +263,22 @@ impl CpuSpells {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_watch_says_when_memory_became_critical_and_forgets_it_when_it_eases() {
+        let mut w = Watch::new(Marks::default());
+        let at = |p| Reading {
+            pressure: Some(p),
+            cpu_pct: None,
+        };
+        w.tick(1_000, &at(Pressure::Warn));
+        assert_eq!(w.critical_since(), None);
+        w.tick(2_000, &at(Pressure::Critical));
+        w.tick(5_000, &at(Pressure::Critical));
+        assert_eq!(w.critical_since(), Some(2_000));
+        w.tick(6_000, &at(Pressure::Warn));
+        assert_eq!(w.critical_since(), None);
+    }
+
     use super::*;
 
     fn at(w: &mut Watch, t_s: i64, p: Option<Pressure>, c: Option<f64>) -> Tick {

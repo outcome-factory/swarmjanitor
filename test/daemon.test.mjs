@@ -119,6 +119,7 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	// Every rule off: the engine acts for real, and no walk may reach this Mac's real temp folders.
 	const { rules } = await loadRules(RULES_DIR, JUDGE_KINDS);
 	mkdirSync(join(home, ".swarmjanitor"));
+	writeFileSync(join(home, ".swarmjanitor", "settings.json"), JSON.stringify({ engine: "node" }));
 	writeFileSync(rulesFile(join(home, ".swarmjanitor")), JSON.stringify(Object.fromEntries(rules.map((r) => [r.name, { on: false }]))));
 	const first = spawn(process.execPath, [BIN, "run"], { env, stdio: ["ignore", "pipe", "pipe"] });
 	let out = "";
@@ -791,7 +792,7 @@ test("pass-removes-many: a pass that finds 250 folders to remove ends within its
 	// The pass ended within its time (with room for the removal that ran when it was up) and says why; the clearing went
 	// on from there: each folder was seen once, by the pass or by the clearing.
 	assert.equal(pass.candidates + clear.candidates, COUNT, JSON.stringify([pass, clear]));
-	assert.ok([...asked.values()].every((n) => n === 2), "each folder was asked when found and just before it went, never a third time");
+	assert.ok([...asked.values()].every((n) => n === 2 || n === 3), "each folder was asked when found and just before it went (a batched one once more, as it joins the batch), never a fourth time");
 	assert.ok(pass.ms < 3000, `the pass took ${pass.ms} ms`);
 	assert.ok(pass.rest === "time" && pass.left === undefined && pass.relief.acted < COUNT, JSON.stringify(pass));
 	assert.ok(lines.indexOf(pass) < lines.indexOf(clear));
@@ -1094,4 +1095,26 @@ test("full-pass-ends: a pass cut short by hot memory writes a line with whole fa
 	await runScene(scene, () => read().length >= 1, { marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [first] = read();
 	assert.deepEqual([first.whole, first.rest], [false, "memory hot"], JSON.stringify(first));
+});
+
+test("rust-cleans: with engine rust the Node engine runs no look or judge pass; with engine node it does", async () => {
+	const run = async (engine) => {
+		const dir = mkdtempSync(join(tmpdir(), "rust-idle-"));
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine }));
+		const lines = [];
+		const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards });
+		try {
+			// The watch ticks each second; the first tick of a node engine starts its fast loop, and a rust one stays idle.
+			await waitFor(() => lines.some((o) => o.loop === "fast") || (engine === "rust" && lines.some((o) => o.verdict)));
+			if (engine === "rust") await new Promise((r) => setTimeout(r, 1500));
+		} finally {
+			process.emit("SIGTERM");
+			await running;
+		}
+		return lines;
+	};
+	const idle = await run("rust");
+	assert.deepEqual(idle.filter((o) => o.loop === "fast" || o.loop === "slow"), []);
+	assert.ok((await run("node")).some((o) => o.loop === "fast"));
 });

@@ -22,7 +22,7 @@ import { listDir } from "./walk.mjs";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { UNKNOWN } from "./makers.mjs";
-import { readJson, writeAtomic, writeJson, writeText } from "./state-file.mjs";
+import { readJson, writeAtomic, writeJson } from "./state-file.mjs";
 import { jsonlLog } from "./jsonl-log.mjs";
 import { appendResult, readResults } from "./results.mjs";
 
@@ -108,7 +108,7 @@ const dayFile = (dir, day) => join(totalsDir(dir), `${day}.json.gz`);
 const dayCache = new Map();
 const DAY_CACHE_MAX = 40;
 
-/** A read caches the parsed file by its size, change time and inode: a rewrite (a new file renamed in) misses. */
+/** The only reader of the gzipped day file. A read caches the parsed file by its size, change time and inode: a rewrite (a new file renamed in) misses. */
 function readDayFile(dir, day) {
 	const path = dayFile(dir, day);
 	try {
@@ -355,50 +355,14 @@ export function checkSplits(dir, { now = Date.now() } = {}) {
 
 /** The act lines of the engine log and its older copy (oldest first) and the time of the first line, or null. */
 function readLogActs(dir) {
-	const lines = [];
-	let firstAt = null;
-	for (const name of ["engine.log.1", "engine.log"]) {
-		let text;
-		try {
-			text = readFileSync(join(dir, name), "utf8");
-		} catch {
-			continue;
-		}
-		let start = 0;
-		while (start < text.length) {
-			let end = text.indexOf("\n", start);
-			if (end < 0) end = text.length;
-			const raw = text.slice(start, end);
-			start = end + 1;
-			if (firstAt === null && raw.startsWith("{")) {
-				const at = Date.parse(/"at":"([^"]+)"/.exec(raw)?.[1]);
-				if (Number.isFinite(at)) firstAt = at;
-			}
-			if (!raw.includes('"act":{')) continue;
-			try {
-				lines.push(JSON.parse(raw));
-			} catch {}
-		}
-	}
-	return { lines, firstAt };
+	const all = jsonlLog(join(dir, "engine.log")).read();
+	const first = all.map((l) => Date.parse(l.at)).find(Number.isFinite);
+	return { lines: all.filter((l) => l.act && typeof l.act === "object"), firstAt: first ?? null };
 }
 
 /** The act lines of the kept act file from the hour `from` on (a line is `{ at, act }`, oldest first). */
 function readKeptActs(dir, from) {
-	let text;
-	try {
-		text = readFileSync(join(dir, "acts.jsonl"), "utf8");
-	} catch {
-		return [];
-	}
-	const lines = [];
-	for (const raw of text.split("\n")) {
-		if (!raw.startsWith('{"at":"') || raw.slice(7, 20) < from) continue;
-		try {
-			lines.push(JSON.parse(raw));
-		} catch {}
-	}
-	return lines;
+	return actsLog(dir).read().filter((l) => typeof l.at === "string" && l.at.slice(0, 13) >= from);
 }
 
 /**
@@ -413,8 +377,7 @@ function actsStart(dir, now) {
 	const before = firstAt === null ? kept : kept.filter((l) => Date.parse(l.at) < firstAt);
 	const at = firstAt ?? (kept.length ? Date.parse(kept[0].at) : now);
 	if (firstAt !== null) {
-		const text = [...before, ...lines.map((l) => ({ at: l.at, act: slimAct(l.act) }))].map((l) => `${JSON.stringify(l)}\n`).join("");
-		writeText(join(dir, "acts.jsonl"), text);
+		actsLog(dir).write(...before, ...lines.map((l) => ({ at: l.at, act: slimAct(l.act) })));
 	}
 	writeJson(startFile(dir), { at });
 	return at;
