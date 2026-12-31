@@ -45,10 +45,11 @@ test("outside check: each number has a node, rust and outside value, and a reaso
 	assert.equal(by["programs-stopped"].outside, 2);
 	assert.equal(by["programs-stopped"].rust, 3);
 	assert.equal(by["programs-stopped"].ok, false);
-	assert.equal(by["right"].outside, 3);
-	assert.equal(by["wrong"].outside, 2);
+	// Program 11 is ended again as 12 under the same rule and name (a return by the rule); 13 runs again by id.
+	assert.equal(by["right"].outside, 2);
+	assert.equal(by["wrong"].outside, 3);
 	assert.equal(by["disk-freed"].outside, 1000);
-	assert.equal(by["memory-cleared"].outside, 150);
+	assert.equal(by["memory-cleared"].outside, 50);
 	assert.equal(by["memory-used"].outside, 42);
 	assert.equal(by["processor-used"].outside, 10);
 	assert.equal(by["memory-used"].reason, "rust empty");

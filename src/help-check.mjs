@@ -18,8 +18,8 @@ export function plainNumbers(dir, from, to) {
 
 	// A removal of a folder that is removed again within a day won nothing; so does an ended process seen again within 10 minutes.
 	const done = all.filter((l) => l.act?.done);
-	// A process is the same one by rule, id and name (a new program of the same name is a new program); a folder by its path.
-	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${a.target}` : `folder:${a.target}`);
+	// A process is the same one by rule and name, without its pid; a folder by its path.
+	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}` : `folder:${a.target}`);
 	// The done lines of each kind of act and key, oldest first: a line looks only at the later ones of its own group (the whole log for each line cost 11 s of CPU in an hour line).
 	const groups = new Map();
 	for (const l of [...done].sort((x, y) => t(x) - t(y))) {

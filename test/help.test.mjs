@@ -140,13 +140,13 @@ test("help: the hourly step writes one line for each of the 5 cases and nothing 
 	assert.ok(empty.every((l) => l.ok === false));
 });
 
-test("help: a process of the same rule and name ended under two different pids within a day is two programs, in the panel and in the check", () => {
+test("help: a process of the same rule and name ended twice under different pids within a day counts once, in the panel and in the check", () => {
 	const dir = folder(false);
 	const end = (h, pid, mb) => JSON.stringify({ at: new Date(NOW - h * 3_600_000).toISOString(), act: { act: "end", subject: "process", rule: "idle-tool-servers", target: `${pid} (node land.mjs)`, done: true, freedMb: mb } });
 	const other = JSON.stringify({ at: new Date(NOW - 2 * 3_600_000).toISOString(), act: { act: "end", subject: "process", rule: "idle-tool-servers", target: "900 (node other.mjs)", done: true, freedMb: 7 } });
 	writeFileSync(join(dir, "engine.log"), `${[end(5, 301, 15), end(4, 302, 15), other].join("\n")}\n`);
 	const plain = plainNumbers(dir, NOW - 6 * 3_600_000, NOW).memory;
 	const shown = panel(dir, "6h").memory.mb;
-	assert.equal(shown, 37);
+	assert.equal(shown, 22);
 	assert.equal(plain, shown);
 });
