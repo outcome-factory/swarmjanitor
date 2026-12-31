@@ -249,6 +249,14 @@ function writeVerdict(dir, verdict) {
 	writeText(verdictFile(dir), `${verdict}\n`);
 }
 
+/** The file beside the verdict that names why the Mac is hot: "memory", "processor" or "both"; empty while cool. */
+export const causeFile = (dir) => join(dir, "verdict-cause");
+
+/** Writes the cause whole, before the verdict, so a reader that sees "hot" finds its cause. */
+function writeCause(dir, cause) {
+	writeText(causeFile(dir), cause ? `${cause}\n` : "");
+}
+
 /** The start time of process `pid` in ms, or null when it cannot be read. */
 function startOf(pid) {
 	try {
@@ -655,7 +663,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
 			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},
-		onVerdict: (verdict) => {
+		onVerdict: (verdict, cause) => {
+			writeCause(dir, cause);
 			writeVerdict(dir, verdict);
 			runNow.verdict(verdict);
 			const { memHot, cpuHot, reading } = engine.state;
