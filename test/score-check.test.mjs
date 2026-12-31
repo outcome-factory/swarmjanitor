@@ -192,3 +192,26 @@ test("score check: hot spells of the Rust log count, and a spell both logs hold 
 	assert.equal(r.app.hotTimes, 3);
 	assert.equal(r.lines.find((l) => l.case === "hot-times").ok, true);
 });
+
+test("score check: ends on a log of 500,000 lines and gives the same 11 numbers as a short log", () => {
+	const dir = folder();
+	const want = scoreCheck({ dir, now: NOW }).script;
+	// Old filler lines far outside the window, so the numbers stay the same.
+	const filler = JSON.stringify({ at: iso(NOW - 30 * 24 * HOUR), note: "x" });
+	appendFileSync(join(dir, "rust.log"), `${Array(250_000).fill(filler).join("\n")}\n`);
+	appendFileSync(join(dir, "engine.log"), `${Array(250_000).fill(filler).join("\n")}\n`);
+	const r = scoreCheck({ dir, now: NOW });
+	assert.deepEqual(r.script, want);
+	assert.deepEqual(r.lines.filter((l) => !l.ok), []);
+});
+
+test("score hour: a check that stops with an error writes one line that says so", () => {
+	const dir = folder();
+	// A time that is no date stops the scorecard read inside the check.
+	assert.throws(() => scoreHour({ dir, now: NaN }));
+	const saved = readResults(dir).filter((l) => l.check === "score");
+	assert.equal(saved.length, 1);
+	assert.equal(saved[0].case, "error");
+	assert.equal(saved[0].ok, false);
+	assert.match(saved[0].reason, /^stopped: /);
+});

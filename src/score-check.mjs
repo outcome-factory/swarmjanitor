@@ -27,7 +27,14 @@ function numbersFromLog(lines, status, from, to) {
 	const at = (l) => Date.parse(l.at);
 	const times = lines.map(at).filter(Number.isFinite);
 	const none = Object.fromEntries(CASES.map((c) => [c, null]));
-	if (!times.length || Math.min(...times) >= to || Math.max(...times) < from) return none;
+	// A loop, not Math.min(...times): a spread of 500,000 times overflows the call stack.
+	let first = Infinity;
+	let last = -Infinity;
+	for (const t of times) {
+		if (t < first) first = t;
+		if (t > last) last = t;
+	}
+	if (!times.length || first >= to || last < from) return none;
 	const inside = lines.filter((l) => at(l) >= from && at(l) < to);
 	const doneActs = (list) => list.filter((l) => l.act?.done);
 	const cleared = (l) => l.act.act === "remove" || l.act.act === "end";
@@ -84,7 +91,7 @@ function numbersFromLog(lines, status, from, to) {
 		missed: walked ? sum(rows.map((r) => r.counts?.clearable)) : null,
 		"left-alone": walked && allSized && sum(left.map((x) => x[1])) ? round(sum(left.map((x) => x[0])) / 1e9, 2) : null,
 		"disk-freed": sum(right.filter((l) => l.act.act === "remove").map((l) => l.act.freedBytes)),
-		"memory-used": peaks.length ? Math.max(...peaks) : null,
+		"memory-used": peaks.length ? peaks.reduce((m, x) => Math.max(m, x), -Infinity) : null,
 		"processor-used": cpus.length ? round(sum(cpus) / cpus.length, 2) : null,
 		"memory-cleared": sum(right.filter((l) => l.act.act === "end").map((l) => l.act.freedMb)),
 		"programs-stopped": ends.size,
@@ -135,6 +142,12 @@ export function scoreCheck({ dir, hours = 6, now = Date.now(), state = () => ({}
  */
 export function scoreHour({ dir, now = Date.now(), state } = {}) {
 	const last = readResults(dir).filter((r) => r.check === "score").map((r) => Date.parse(r.at)).filter(Number.isFinite);
-	if (last.length && now - Math.max(...last) < HOUR) return null;
-	return scoreCheck({ dir, hours: 24, now, state }).lines;
+	if (last.length && now - last.reduce((m, t) => Math.max(m, t), -Infinity) < HOUR) return null;
+	try {
+		return scoreCheck({ dir, hours: 24, now, state }).lines;
+	} catch (e) {
+		// A stop is written as one line, so a silent stop is seen; the caller still logs the throw.
+		appendResult(dir, { check: "score", case: "error", ok: false, reason: `stopped: ${String(e?.message ?? e).slice(0, 200)}` }, { now: () => (Number.isFinite(now) ? now : Date.now()) });
+		throw e;
+	}
 }
