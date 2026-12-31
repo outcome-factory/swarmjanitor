@@ -93,6 +93,7 @@ import { ensureOutsideCheckJob, outsideCheckAlarm, outsideCheckConfig } from "./
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
+import { repairMakers } from "./repair-makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -427,6 +428,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sizer = createSizer({ dir, store: folders, hot: () => stopped || engine.state.verdict === "hot", onEnd: () => packHeap?.() });
 	// The hourly totals (totals.mjs): the hours the log holds are filled first, then each act adds to its hour.
 	const totals = createTotals({ dir });
+	// Old act lines that hold an unknown maker are named once (src/repair-makers.mjs); a second run changes nothing.
+	try {
+		repairMakers(dir);
+	} catch {}
 	try {
 		checkHours(dir, { totals });
 	} catch {}
