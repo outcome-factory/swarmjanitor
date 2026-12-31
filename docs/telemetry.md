@@ -164,6 +164,8 @@ pass for 3 hours as the classes `error-tickets:NotLoaded`, `error-tickets:PassFa
 goes to PostHog like any other class, so the loop files its ticket, or the class stays unticketed where the
 maintainer's proof check counts it. A Mac with no `errorTickets` runs no part of this.
 
+The Rust program `errtickets` (`rust/src/errtickets.rs`, `rust/src/bin/errtickets.rs`) makes the same pass with no Node on the path: `errtickets run|install [--parent <issue>] [--posthog-key-ref <op ref>] [--linear-key-file <path>] [--dry-run]`. It reaches both hosts with `curl`, with its settings on standard input so a key is never in a process list, and it takes the classes, the cap of 5 tickets a pass and the retries of the Node job. One rule is new: it reads the parent's state first, and a parent that is completed or canceled gets no ticket; the pass prints `"parentClosed":true` and a note in its log line. With no `--parent` it files under the open nit outcome of Swarm Janitor. Its cases are in `rust/tests/errtickets.rs`. The Node job stays until the checks have all moved.
+
 ## Checking `hot_changes` against the system
 
 `node ops/pressure-compare.mjs sample --out <file> --hours 6` runs on a Mac and writes one line each second of memory pressure and CPU, read by its own `sysctl` and `ps` calls. `node ops/pressure-compare.mjs compare --samples <file> --log <engine log>` counts the hot spells in the samples by the engine's rule and the verdict lines the engine logged over the same hours, and says whether the two counts differ.
