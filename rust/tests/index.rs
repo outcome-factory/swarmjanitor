@@ -267,7 +267,7 @@ fn a_line_is_due_on_its_time_its_owner_its_folder_and_the_context() {
     assert!(!asked(&file, &path, long(2 * DAY + MAX_HOLD_MS / 2 - 1)));
     assert!(asked(&file, &path, long(2 * DAY + MAX_HOLD_MS)));
     // A file cut short holds nothing.
-    let text = fs::read_to_string(&file).unwrap();
+    let text = fs::read(&file).unwrap();
     for n in 0..text.len() - 1 {
         fs::write(&file, &text[..n]).unwrap();
         assert!(

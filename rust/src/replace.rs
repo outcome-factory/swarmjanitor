@@ -6,7 +6,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Writes `path` anew: `write` fills a buffered writer on a temporary file beside it, which is flushed and renamed
 /// over `path`. Gives what `write` gives. An error from `write`, the flush or the rename leaves no temporary file.
@@ -30,28 +30,55 @@ fn replace_with_mode<T>(
     mode: Option<u32>,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    let mut name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("no file name"))?
-        .to_os_string();
-    name.push(format!(".tmp-{}", std::process::id()));
-    let tmp = path.with_file_name(name);
-    let mut open = OpenOptions::new();
-    open.write(true).create(true).truncate(true);
-    if let Some(mode) = mode {
-        open.mode(mode);
+    let (draft, file) = Draft::open(path, &format!("tmp-{}", std::process::id()), mode)?;
+    let mut out = BufWriter::new(file);
+    let kept = write(&mut out)?;
+    out.flush()?;
+    draft.commit()?;
+    Ok(kept)
+}
+
+/// A new file beside a state file, renamed over it by `commit`; dropped without that, it is removed and the state file
+/// is as it was.
+pub struct Draft {
+    tmp: PathBuf,
+    path: PathBuf,
+}
+
+impl Draft {
+    /// The empty file `<name>.<suffix>` beside `path`, open to read and write.
+    pub fn open(path: &Path, suffix: &str, mode: Option<u32>) -> std::io::Result<(Draft, File)> {
+        let mut name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("no file name"))?
+            .to_os_string();
+        name.push(format!(".{suffix}"));
+        let tmp = path.with_file_name(name);
+        let mut open = OpenOptions::new();
+        open.read(true).write(true).create(true).truncate(true);
+        if let Some(mode) = mode {
+            open.mode(mode);
+        }
+        let file = open.open(&tmp)?;
+        let path = path.to_path_buf();
+        Ok((Draft { tmp, path }, file))
     }
-    let done = open.open(&tmp).and_then(|f| {
-        let mut out = BufWriter::new(f);
-        let kept = write(&mut out)?;
-        out.flush()?;
+
+    pub fn commit(mut self) -> std::io::Result<()> {
+        let (tmp, path) = (self.tmp.clone(), &self.path);
         fs::rename(&tmp, path)?;
-        Ok(kept)
-    });
-    if done.is_err() {
-        let _ = fs::remove_file(&tmp);
+        self.tmp = PathBuf::new();
+        Ok(())
     }
-    done
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        let tmp = std::mem::take(&mut self.tmp);
+        if !tmp.as_os_str().is_empty() {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
 }
 
 /// Moves the log `path` to `old`, replacing any file there, so the next append starts a new log. A failed move leaves

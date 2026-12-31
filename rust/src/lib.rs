@@ -56,6 +56,7 @@ pub mod json;
 pub mod judge;
 pub mod kernel;
 pub mod launchd;
+pub mod linetable;
 pub mod listeners;
 pub mod liveness;
 pub mod lock;

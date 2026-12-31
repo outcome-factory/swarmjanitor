@@ -22,22 +22,19 @@
 //! where the index would have answered otherwise.
 
 use crate::cache::aging_until;
+use crate::linetable::{Line, Table};
 use crate::run::{Go, Judge};
 use crate::types::Verdict;
-use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, Write};
+use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 /// The file of the settings folder that holds the lines.
 pub const INDEX_FILE: &str = "walk-index.list";
-/// The layout of the file, and of what a line means. A file of another format is not read.
-const HEAD: &str = "SJIX 2";
 /// The longest a keep is held. Each line is due between half of it and all of it, so they do not fall due together.
 pub const MAX_HOLD_MS: i64 = 24 * 60 * 60 * 1000;
 /// How often a walk asks everything and compares.
 pub const FULL_EVERY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-const MAX_LINES: usize = 200_000;
 /// Every keep that says a checkout could not be checked begins with this.
 const UNCHECKED: &str = "a git checkout that could not be checked";
 /// Past this many folders named by events between two walks, every such line is due.
@@ -137,116 +134,6 @@ pub trait Facts: Judge {
     fn owner_mark(&mut self, path: &str, rule: Option<&str>) -> u8;
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Line {
-    dev: u64,
-    ino: u64,
-    due: i64,
-    reason: u16,
-    owner: u8,
-    question: u8,
-    pause: bool,
-    /// `stamp` of the folder for a checkout that could not be checked; 0 for every other keep.
-    stamp: u64,
-    seen: bool,
-}
-
-#[derive(Default)]
-struct Held {
-    context: u64,
-    /// When a walk last asked everything.
-    full_at: i64,
-    lines: HashMap<u64, Line>,
-    reasons: Vec<String>,
-}
-
-impl Held {
-    fn reason(&mut self, why: &str) -> Option<u16> {
-        if let Some(i) = self.reasons.iter().position(|r| r == why) {
-            return Some(i as u16);
-        }
-        if why.contains(['\n', '\t']) || self.reasons.len() >= 1000 {
-            return None;
-        }
-        self.reasons.push(why.to_string());
-        Some(self.reasons.len() as u16 - 1)
-    }
-
-    /// The file at `path`; empty when there is none or any line of it does not parse.
-    fn load(path: &std::path::Path) -> Held {
-        Held::read(path).unwrap_or_default()
-    }
-
-    fn read(path: &std::path::Path) -> Option<Held> {
-        let mut lines = std::io::BufReader::new(std::fs::File::open(path).ok()?).lines();
-        let head = lines.next()?.ok()?;
-        let mut head = head.strip_prefix(HEAD)?.split_whitespace();
-        let mut held = Held {
-            context: head.next()?.parse().ok()?,
-            full_at: head.next()?.parse().ok()?,
-            ..Held::default()
-        };
-        for line in lines {
-            let line = line.ok()?;
-            if let Some(why) = line.strip_prefix("R\t") {
-                held.reasons.push(why.to_string());
-            } else if let Some(n) = line.strip_prefix("E\t") {
-                return (n.parse() == Ok(held.lines.len())).then_some(held);
-            } else {
-                let mut p = line.split(' ');
-                let mut next = || p.next()?.parse::<u64>().ok();
-                let key = next()?;
-                let l = Line {
-                    dev: next()?,
-                    ino: next()?,
-                    due: next()? as i64,
-                    reason: next()? as u16,
-                    owner: next()? as u8,
-                    question: next()? as u8,
-                    pause: next()? == 1,
-                    stamp: next()?,
-                    seen: false,
-                };
-                if usize::from(l.reason) >= held.reasons.len() || held.lines.len() >= MAX_LINES {
-                    return None;
-                }
-                held.lines.insert(key, l);
-            }
-        }
-        // No end line: the file was cut short.
-        None
-    }
-
-    /// Writes the lines this walk used, and the ones not yet due (a folder may be listed again).
-    fn save(&self, path: &std::path::Path, now: i64) -> std::io::Result<()> {
-        crate::replace::replace_private(path, |w| {
-            writeln!(w, "{HEAD} {} {}", self.context, self.full_at)?;
-            for r in &self.reasons {
-                writeln!(w, "R\t{r}")?;
-            }
-            let mut n = 0;
-            for (k, l) in &self.lines {
-                if l.seen || l.due > now {
-                    n += 1;
-                    writeln!(
-                        w,
-                        "{k} {} {} {} {} {} {} {} {}",
-                        l.dev,
-                        l.ino,
-                        l.due,
-                        l.reason,
-                        l.owner,
-                        l.question,
-                        u8::from(l.pause),
-                        l.stamp
-                    )?;
-                }
-            }
-            writeln!(w, "E\t{n}")
-        })
-    }
-}
-
 /// What one walk did with the index.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
@@ -261,7 +148,7 @@ pub struct Counts {
 pub struct Indexed<J: Facts> {
     inner: J,
     file: PathBuf,
-    open: Option<Held>,
+    open: Option<Table>,
     /// This walk asks everything.
     full: bool,
     pub counts: Counts,
@@ -301,13 +188,7 @@ impl<J: Facts> Indexed<J> {
         }
         let context = self.inner.context();
         let now = self.inner.now_ms();
-        let mut held = Held::load(&self.file);
-        if held.context != context {
-            held.lines.clear();
-            held.reasons.clear();
-            held.context = context;
-            held.full_at = now;
-        }
+        let mut held = Table::open(&self.file, context, now);
         self.full = now.saturating_sub(held.full_at) >= FULL_EVERY_MS;
         if self.full {
             held.full_at = now;
@@ -355,7 +236,7 @@ impl<J: Facts> Indexed<J> {
         let found = std::fs::symlink_metadata(path)
             .ok()
             .map(|m| (m.dev(), m.ino()));
-        let line = self.open.as_ref().and_then(|h| h.lines.get(&k).copied());
+        let line = self.open.as_ref().and_then(|h| h.get(k));
         let holds = match (line, found) {
             // A due time further off than a keep is ever held for is not one this code wrote.
             (Some(l), Some((dev, ino))) => {
@@ -370,10 +251,8 @@ impl<J: Facts> Indexed<J> {
         };
         if holds && !self.full {
             if let (Some(h), Some(l)) = (self.open.as_mut(), line) {
-                if let Some(why) = h.reasons.get(usize::from(l.reason)).cloned() {
-                    if let Some(kept) = h.lines.get_mut(&k) {
-                        kept.seen = true;
-                    }
+                if let Some(why) = h.reason(l.reason).cloned() {
+                    h.touch(k);
                     self.counts.held += 1;
                     let v = if l.pause {
                         Verdict::Pause(why)
@@ -393,7 +272,7 @@ impl<J: Facts> Indexed<J> {
         if holds && self.full {
             let same = self.open.as_ref().zip(line).is_some_and(|(h, l)| {
                 matches!(&answer.0, Verdict::Keep(w) | Verdict::Pause(w)
-                    if h.reasons.get(usize::from(l.reason)) == Some(w))
+                    if h.reason(l.reason) == Some(w))
             });
             self.counts.differed += u64::from(!same);
         }
@@ -411,7 +290,7 @@ impl<J: Facts> Indexed<J> {
                     dev,
                     ino,
                     due,
-                    reason: h.reason(why)?,
+                    reason: h.reason_of(why)?,
                     owner,
                     question: answer.1,
                     pause,
@@ -420,16 +299,11 @@ impl<J: Facts> Indexed<J> {
                     } else {
                         0
                     },
-                    seen: true,
                 })
             });
             match new {
-                Some(l) if h.lines.len() < MAX_LINES => {
-                    h.lines.insert(k, l);
-                }
-                _ => {
-                    h.lines.remove(&k);
-                }
+                Some(l) => h.insert(k, l, now),
+                None => h.remove(k),
             }
         }
         answer
@@ -441,8 +315,7 @@ impl<J: Facts> Indexed<J> {
         self.lost.clear();
         self.all_touched = false;
         self.replayed = false;
-        // A file that cannot be written leaves the old one: its lines are still keeps with their own due times.
-        let _ = held.save(&self.file, self.inner.now_ms());
+        held.commit();
         let c = self.counts;
         self.note = Some(format!(
             "{{\"at\":\"{}\",\"engine\":\"rust\",\"event\":\"index\",\"held\":{},\"asked\":{},\"full\":{},\"differed\":{}}}",
