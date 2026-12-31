@@ -42,7 +42,7 @@ pub fn walks(log: &str, results: &str) -> Vec<Walk> {
     let wall: Vec<f64> = log
         .lines()
         .filter(|l| l.contains("\"event\":\"walk\""))
-        .filter_map(|l| num(l, "wallMs"))
+        .filter_map(|l| num(l, "ms"))
         .collect();
     let passes: Vec<&str> = results
         .lines()
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn it_reads_walks_and_the_installed_arguments() {
-        let log = "{\"event\":\"walk\",\"cpuMs\":5,\"wallMs\":1200}\n{\"event\":\"walk\",\"cpuMs\":1,\"wallMs\":30}\n";
+        let log = "{\"event\":\"walk\",\"cpuMs\":5,\"ms\":1200}\n{\"event\":\"walk\",\"cpuMs\":1,\"ms\":30}\n";
         let res = "{\"check\":\"full-pass\",\"engine\":\"rust\",\"mb\":3.250,\"cpuMs\":900.5,\"cpuShare\":null,\"first\":true}\n{\"check\":\"full-pass\",\"engine\":\"node\",\"mb\":90.0,\"cpuMs\":5.0}\n{\"check\":\"full-pass\",\"engine\":\"rust\",\"mb\":3.5,\"cpuMs\":40.0,\"first\":false}\n";
         let w = walks(log, res);
         assert_eq!(w.len(), 2);

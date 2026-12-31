@@ -25,9 +25,9 @@
  * "backstop", "never", "kept", "reasons": [text], "why": { state: [index or null] } }] }`
  */
 
-import { closeSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { writeAtomic, writeJson } from "./state-file.mjs";
+import { readJson, writeAtomic, writeJson } from "./state-file.mjs";
 import { UNKNOWN, makerOf } from "./makers.mjs";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
@@ -205,8 +205,55 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 	};
 }
 
-/** Writes the status whole: the app never reads half a file. */
+/** The checks that write to `results.jsonl` every hour (the `check` value of their lines). */
+export const HOURLY_CHECKS = Object.freeze(["finds-finished", "outside", "score", "space-view", "help", "split", "history-hour"]);
+/** A check that wrote nothing for this long is named in `status.json` (`silent`). */
+const SILENT_AFTER_MS = 3 * 60 * 60_000;
+const TAIL_BYTES = 1024 * 1024;
+
+/** The hourly checks with no line in the last 3 hours of `results.jsonl` (read from its last megabyte), in the order of HOURLY_CHECKS. */
+export function silentChecks(dir, now = Date.now()) {
+	const seen = new Set();
+	let fd;
+	try {
+		fd = openSync(join(dir, "results.jsonl"), "r");
+		const size = fstatSync(fd).size;
+		const start = Math.max(0, size - TAIL_BYTES);
+		const buf = Buffer.alloc(size - start);
+		readSync(fd, buf, 0, buf.length, start);
+		const lines = buf.toString("utf8").split("\n");
+		if (start > 0) lines.shift();
+		for (const l of lines) {
+			if (!l.includes('"check"')) continue;
+			try {
+				const r = JSON.parse(l);
+				if (typeof r?.check === "string" && now - Date.parse(r.at) < SILENT_AFTER_MS) seen.add(r.check);
+			} catch {}
+		}
+	} catch {
+		// no results file: every check is silent
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+	return HOURLY_CHECKS.filter((c) => !seen.has(c));
+}
+
+/** The names `status.json` holds as silent now (an empty list when none, or no file). */
+const readSilent = (dir) => (Array.isArray(readJson(statusFile(dir))?.silent) ? readJson(statusFile(dir)).silent : []);
+
+/** Names the silent checks in `status.json` (`silent`, its last key), keeping the rest of the file. Writes only when the list changed; a missing or unreadable status is left alone. Gives the list. */
+export function markSilent(dir, now = Date.now()) {
+	const silent = silentChecks(dir, now);
+	const cur = readJson(statusFile(dir));
+	if (!cur || typeof cur !== "object" || !Array.isArray(cur.rows)) return silent;
+	const { silent: old, ...rest } = cur;
+	if (JSON.stringify(old ?? []) !== JSON.stringify(silent)) writeJson(statusFile(dir), silent.length ? { ...rest, silent } : rest);
+	return silent;
+}
+
+/** Writes the status whole: the app never reads half a file. The names of silent checks stay until the next look. */
 export function writeStatus(dir, rows, now = new Date()) {
 	const file = statusFile(dir);
-	writeJson(file, { at: now.toISOString(), rows });
+	const silent = readSilent(dir);
+	writeJson(file, { at: now.toISOString(), rows, ...(silent.length ? { silent } : {}) });
 }

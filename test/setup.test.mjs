@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
+import { claudeSettingsPath, ensurePrograms, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
 import { MARKS } from "../src/engine.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
@@ -966,4 +966,101 @@ test("update-no-rust-binary: an update with no cargo and no binary sets the Node
 	const r2 = up();
 	assert.ok(r2.problems.some((p) => p.startsWith("rust engine not built")));
 	assert.equal(json(join(dir2, "settings.json")).engine, undefined);
+});
+
+const noSigning = () => "";
+
+/** A copy of the code with a crate, the programs it names and a git that moves HEAD and the program list at a checkout. */
+function programsWorld(bins) {
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	write(join(root, "rust", "Cargo.toml"), "# made-up crate");
+	write(join(root, "rust", "programs.json"), { bins });
+	const built = [];
+	const cargo = ({ bins: wanted }) => {
+		built.push(wanted);
+		for (const b of wanted) write(join(root, "rust", "target", "release", b), `binary ${b}`);
+	};
+	const state = { head: "c1", release: "c2", diff: "rust/programs.json\0", tree: "t1" };
+	const base = fakeGit(state);
+	const git = (args) => base(args);
+	return { root, cargo, built, state, git, binary: (b) => join(root, "rust", "target", "release", b) };
+}
+
+test("update-new-program: an update from a version that lacks a program to one that needs it builds the program and loads its job in that update, from the new files", async () => {
+	const home = newHome();
+	const dir = join(home, ".swarmjanitor");
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const w = programsWorld(["swarmjanitor-rs"]);
+	w.cargo({ bins: ["swarmjanitor-rs"] });
+	w.built.length = 0;
+	runningOn(dir, "c1");
+	const ctl = fakeLaunchctl();
+	const order = [];
+	// The checkout brings the new list of programs, as it does on a Mac.
+	const git = (args) => {
+		if (args[2] === "checkout") {
+			order.push("checkout");
+			write(join(w.root, "rust", "programs.json"), { bins: ["swarmjanitor-rs", "checks"] });
+			w.state.tree = "t2";
+		}
+		return w.git(args);
+	};
+	let running;
+	const fresh = ({ root }) => {
+		// The stand-in for the new process: it reads the files that are on disk now.
+		order.push("fresh");
+		running = ensurePrograms({ home, dir, root, auto: true, git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501 });
+		return { changes: [], problems: [] };
+	};
+	assert.equal(existsSync(w.binary("checks")), false);
+	const r = update({ dir, root: w.root, auto: true, git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501, dry, swift: () => {}, fresh });
+	assert.deepEqual(order, ["checkout", "fresh"]);
+	assert.deepEqual(w.built, [["swarmjanitor-rs", "checks"]]);
+	assert.equal(existsSync(w.binary("checks")), true);
+	assert.deepEqual(r.problems, []);
+	const done = await running;
+	assert.deepEqual(done.problems, []);
+	assert.ok(ctl.loaded.has("io.github.swarmjanitor.rust"), "the job of the program is loaded");
+	// A second look finds nothing missing and builds nothing.
+	assert.deepEqual((await ensurePrograms({ home, dir, root: w.root, auto: true, git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501 })).changes, []);
+	assert.equal(w.built.length, 1);
+});
+
+test("ensure-programs-hourly: a program that was removed is built again at the next look, with one log line that names it", async () => {
+	const home = newHome();
+	const dir = join(home, ".swarmjanitor");
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const w = programsWorld(["swarmjanitor-rs", "checks", "errtickets"]);
+	const ctl = fakeLaunchctl();
+	const logs = [];
+	const look = () => ensurePrograms({ home, dir, root: w.root, git: w.git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501, log: (l) => logs.push(l) });
+	await look();
+	assert.equal(w.built.length, 1);
+	for (const b of ["swarmjanitor-rs", "checks", "errtickets"]) assert.equal(existsSync(w.binary(b)), true);
+	logs.length = 0;
+	assert.deepEqual((await look()).changes, []);
+	assert.equal(w.built.length, 1);
+	rmSync(w.binary("checks"));
+	const r = await look();
+	assert.equal(w.built.length, 2);
+	assert.equal(existsSync(w.binary("checks")), true);
+	assert.deepEqual(logs, [{ program: "checks", built: true }]);
+	assert.deepEqual(r.changes, ["built the program checks"]);
+});
+
+test("ensure-programs-failed-build: a build that fails is not tried again every hour for the same files", async () => {
+	const home = newHome();
+	const dir = join(home, ".swarmjanitor");
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const w = programsWorld(["swarmjanitor-rs", "checks"]);
+	let tries = 0;
+	const cargo = () => {
+		tries++;
+		throw new Error("made-up compile failure");
+	};
+	const look = () => ensurePrograms({ home, dir, root: w.root, git: w.git, cargo, signing: noSigning, launchctl: fakeLaunchctl().launchctl, uid: 501 });
+	assert.match((await look()).problems[0], /made-up compile failure/);
+	assert.deepEqual((await look()).problems, []);
+	assert.equal(tries, 1);
 });

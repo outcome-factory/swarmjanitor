@@ -747,6 +747,7 @@ pub fn trace(l: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the loop's parts, and the level it last read
 fn walk_once<W: Write>(
     log: &mut Log<W>,
     walker: &mut Walker,
@@ -755,9 +756,11 @@ fn walk_once<W: Write>(
     kept_at: &mut HashMap<u64, i64>,
     choice: &mut Choice,
     finds: Option<&mut crate::finds::FindCache>,
-) {
+    level_now: i32,
+) -> WalkEnd {
     let cpu0 = crate::cpu_ms();
-    let wall0 = std::time::Instant::now();
+    let started = std::time::Instant::now();
+    let acts0 = crate::report::acts_counted();
     // The walk's rest also runs the choice pass when its clock says so, so a long first walk never holds the facts.
     let mut rest_c = |wait: Duration| {
         (job.rest)(wait);
@@ -1264,6 +1267,7 @@ fn walk_once<W: Write>(
         status.write(dir, now_ms(), &crate::clean::tree_bytes);
     }
     let by_reason = render_reasons(&reasons);
+    let removed = crate::report::acts_counted().saturating_sub(acts0);
     let mut line = vec![
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
@@ -1291,9 +1295,38 @@ fn walk_once<W: Write>(
         ("recorded", Value::Int(recorded_own)),
         ("cacheWritten", Value::Bool(written)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
-        ("wallMs", Value::Int(wall0.elapsed().as_millis() as i64)),
+        ("ms", Value::Int(started.elapsed().as_millis() as i64)),
+        (
+            "peakBytes",
+            Value::Int(crate::report::Reading::take().peak as i64),
+        ),
+        ("memoryPressure", Value::Str(pressure_name(level_now))),
+        ("removed", Value::Int(removed as i64)),
+        ("build", Value::Str(VERSION)),
     ]);
     log.write(&line);
+    WalkEnd {
+        removed: removed as i64,
+        reasons: by_reason,
+    }
+}
+
+/// What a walk tells the loop when it ends.
+struct WalkEnd {
+    /// The acts the walk did (folders removed).
+    removed: i64,
+    /// The `keptByReason` text of the walk's line.
+    reasons: String,
+}
+
+/// The memory pressure level as the `walk` line names it.
+fn pressure_name(level: i32) -> &'static str {
+    match level {
+        1 => "normal",
+        2 => "warn",
+        4 => "critical",
+        _ => "unknown",
+    }
 }
 
 /// One turn between two walks, fed by the event stream: what it named goes to the list of repositories, the judge and
@@ -1480,12 +1513,22 @@ fn run_inner<W: Write>(
     report_file: Option<&Path>,
     mut watching: Option<WatchJob>,
 ) -> u64 {
+    // The loop removes for real only while `settings.json` names rust and a settings folder is known; the cleaner acts on
+    // the same reading, so the start line says what the engine does.
+    let preview = report_file
+        .and_then(Path::parent)
+        .is_none_or(|d| crate::engineswitch::read_engine(d) != crate::engineswitch::Engine::Rust);
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("start")),
         ("version", Value::Str(VERSION)),
-        ("preview", Value::Bool(true)),
+        ("preview", Value::Bool(preview)),
     ]);
+    // The notices that say the engine stopped cleaning. A run with a turn count (a test, a measure) gives none.
+    let mut alarms = report_file
+        .and_then(Path::parent)
+        .filter(|_| turns.is_none() && !crate::notify::under_test())
+        .map(|d| crate::alarms::Alarms::open(d, now_ms()));
     let mut done = 0;
     // The API socket (`api.rs`): the loop serves it in the wait of each turn, and a walk serves it in each rest.
     if let Some(dir) = report_file.and_then(Path::parent) {
@@ -1561,6 +1604,11 @@ fn run_inner<W: Write>(
                 log.write_object(&line);
             }
         }
+        if let Some(a) = alarms.as_mut() {
+            for n in a.turn(now_ms(), &crate::sys::disk_is_low) {
+                crate::notify::show(&n.title, &n.body);
+            }
+        }
         if self_clock.wants(now_ms()) {
             let r = crate::report::Reading::take();
             if let Some(line) = self_clock.due(now_ms(), r.footprint, r.peak, r.cpu_ms) {
@@ -1616,7 +1664,7 @@ fn run_inner<W: Write>(
                     .as_ref()
                     .and_then(|_| crate::replay::mark(&j.roots));
                 crate::api::note_pass(true);
-                walk_once(
+                let ended = walk_once(
                     log,
                     &mut walker,
                     j,
@@ -1624,8 +1672,15 @@ fn run_inner<W: Write>(
                     &mut kept_at,
                     &mut choice,
                     finds.as_mut(),
+                    last_level,
                 );
                 crate::api::note_pass(false);
+                if let Some(a) = alarms.as_mut() {
+                    let low = crate::sys::disk_is_low();
+                    for n in a.walk_ended(now_ms(), ended.removed, &ended.reasons, low) {
+                        crate::notify::show(&n.title, &n.body);
+                    }
+                }
                 if let (Some(file), Some(mark)) = (replay_file.as_deref(), mark) {
                     let _ = crate::replay::save(file, &mark);
                 }
@@ -2123,6 +2178,54 @@ mod tests {
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].contains("\"check\":\"full-pass\",\"engine\":\"rust\""));
         assert!(lines[0].contains("\"first\":true") && lines[1].contains("\"first\":false"));
+        // The walk line holds the time, the peak memory, the pressure level, the removals and the build.
+        let out = String::from_utf8(log.into_inner()).unwrap();
+        let walk = out
+            .lines()
+            .find(|l| l.contains("\"event\":\"walk\""))
+            .unwrap();
+        for key in [
+            "\"ms\":",
+            "\"peakBytes\":",
+            "\"memoryPressure\":\"normal\"",
+            "\"removed\":0",
+            "\"build\":",
+        ] {
+            assert!(walk.contains(key), "{key} missing in {walk}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_line_says_preview_false_while_the_setting_names_rust() {
+        let dir = std::env::temp_dir().join(format!("sj-run-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = dir.join("rust-report.json");
+        let start = |setting: Option<&str>| {
+            let file = dir.join(crate::settings::SETTINGS_FILE);
+            match setting {
+                Some(t) => std::fs::write(&file, t).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&file);
+                }
+            }
+            let mut log = Log::new(Vec::new());
+            run_jobs(
+                &mut log,
+                Some(1),
+                Duration::ZERO,
+                None,
+                None,
+                None,
+                Some(&report),
+                None,
+            );
+            String::from_utf8(log.into_inner()).unwrap()
+        };
+        assert!(start(Some("{\"engine\":\"rust\"}")).contains("\"preview\":false"));
+        assert!(start(None).contains("\"preview\":false"));
+        assert!(start(Some("{\"engine\":\"node\"}")).contains("\"preview\":true"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2199,6 +2302,7 @@ mod tests {
             &mut HashMap::new(),
             &mut choice,
             None,
+            1,
         );
         assert!(added.get() >= 2, "the walk rested {} times", added.get());
         let out = std::fs::read_to_string(dir.join(crate::choice::OUT)).unwrap();

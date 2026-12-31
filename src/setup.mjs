@@ -240,15 +240,26 @@ export const rustBinary = (root) => join(root, "rust", "target", "release", "swa
 export const checksBinary = (root) => join(root, "rust", "target", "release", "checks");
 export const errticketsBinary = (root) => join(root, "rust", "target", "release", "errtickets");
 export const CHECKS_LABEL = "dev.swarmjanitor.checks";
+/** The programs the build makes when `rust/programs.json` is missing (an old copy). */
+const LEGACY_PROGRAMS = ["swarmjanitor-rs"];
+/** The programs this copy of the code needs, from `rust/programs.json` of the copy itself (`{ "bins": [...] }`): the list comes with the version that is installed, never from the code that ran the update. */
+export function neededPrograms(root) {
+	const bins = readJsonChecked(join(root, "rust", "programs.json")).value?.bins;
+	const list = Array.isArray(bins) ? bins.filter((b) => typeof b === "string" && /^[a-z][a-z0-9-]*$/.test(b)) : [];
+	return list.length ? list : LEGACY_PROGRAMS;
+}
+const programFile = (root, name) => join(root, "rust", "target", "release", name);
+/** The programs of the copy whose binary is not there. */
+export const missingPrograms = (root) => neededPrograms(root).filter((n) => !existsSync(programFile(root, n)));
 /** Where a Mac keeps cargo; launchd's PATH holds none of them. */
 const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
 /** The build command: at the lowest priority (nice 19), from the locked dependencies only. */
-export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked", "--bin", "swarmjanitor-rs", "--bin", "checks", "--bin", "errtickets"] });
+export const rustBuildCommand = (cargo, bins = ["swarmjanitor-rs", "checks", "errtickets"]) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked", ...bins.flatMap((b) => ["--bin", b])] });
 /** The real build; throws "cargo not found" (code ENOCARGO) when no cargo is installed. */
-function defaultCargo({ cwd, home = homedir() }) {
+function defaultCargo({ cwd, bins, home = homedir() }) {
 	const cargo = cargoPaths(home).find((p) => existsSync(p));
 	if (!cargo) throw Object.assign(new Error("cargo not found"), { code: "ENOCARGO" });
-	const { file, args } = rustBuildCommand(cargo);
+	const { file, args } = rustBuildCommand(cargo, bins);
 	execFileSync(file, args, { cwd, stdio: "ignore", timeout: 30 * 60_000, env: { ...process.env, PATH: `${dirname(cargo)}:/usr/bin:/bin` } });
 }
 /** The self-made certificate a Mac may hold; signed with it and one identifier, every build is the same program to macOS. */
@@ -309,20 +320,23 @@ function buildRust({ root, dir, git, cargo = defaultCargo, signing = defaultSign
 		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", ...rustInputRevs().map((p) => `HEAD:${p}`)]).trim().split("\n").join(",");
 	} catch {}
 	const last = rustStatus(dir);
-	if (existsSync(rustBinary(root)) && last?.state === "built" && last.tree === tree) return {};
+	const bins = neededPrograms(root);
+	if (missingPrograms(root).length === 0 && last?.state === "built" && last.tree === tree) return {};
 	if (last && last.state !== "built" && last.tree === tree && tree !== null) return {};
 	const record = (state, why) => writeIfChanged(rustStatusFile(dir), jsonText({ state, why, tree, at: new Date(now).toISOString() }));
 	try {
-		cargo({ cwd: join(root, "rust") });
+		cargo({ cwd: join(root, "rust"), bins });
 	} catch (e) {
 		const no = e?.code === "ENOCARGO";
 		const why = no ? "cargo not found: the Node engine goes on" : `the build failed: ${String(e.message).split("\n")[0]}; the last good binary stays`;
 		record(no ? "no-cargo" : "failed", why);
 		return { problem: `rust engine not built: ${why}` };
 	}
-	if (!existsSync(rustBinary(root))) {
-		record("failed", "the build made no binary");
-		return { problem: "rust engine not built: the build made no binary" };
+	const gone = missingPrograms(root);
+	if (gone.length) {
+		const why = gone.includes("swarmjanitor-rs") && gone.length === 1 ? "the build made no binary" : `the build made no ${gone.join(", ")}`;
+		record("failed", why);
+		return { problem: `rust engine not built: ${why}` };
 	}
 	const unsigned = signRust(rustBinary(root), signing);
 	record("built", "built from the locked dependencies");
@@ -356,6 +370,66 @@ export async function ensureRustJob({ home, dir = settingsDir(home), root, auto 
 				problems.push(`${CHECKS_LABEL}: ${String(e?.message ?? e).split("\n")[0]}`);
 			}
 		}
+	}
+	return { changes, problems };
+}
+
+/** True when the agent file of `label` in the LaunchAgents folder names `binary`. */
+function agentNames(home, label, binary) {
+	try {
+		return readFileSync(labelPlistPath(home, label), "utf8").includes(`<string>${binary}</string>`);
+	} catch {
+		return false;
+	}
+}
+
+/** Loads the error-ticket agent of the `errtickets` program when it is built and its agent file does not name it yet. Gives a problem line or null. */
+function installErrtickets({ home, dir, root }) {
+	const tickets = errorTicketsConfig(dir);
+	const binary = errticketsBinary(root);
+	if (!tickets || tickets.error || !existsSync(binary)) return null;
+	if (agentNames(home, ERROR_TICKETS_LABEL, binary)) return null;
+	try {
+		execFileSync(binary, ["install", "--parent", tickets.parent, "--posthog-key-ref", tickets.posthogKeyRef, "--linear-key-file", tickets.linearKeyFile, ...(tickets.env ? ["--env", tickets.env] : [])], { stdio: "ignore", timeout: 30_000 });
+		return null;
+	} catch (e) {
+		return `${ERROR_TICKETS_LABEL}: ${String(e?.message ?? e).split("\n")[0]}`;
+	}
+}
+
+/**
+ * Makes what the installed copy needs: builds every program of its `rust/programs.json` that has no binary, and loads the jobs of the
+ * programs that hold the hourly checks and the error tickets. The list and the code are those of the copy on disk, so run it from the copy
+ * that was just installed (`swarmjanitor ensure-programs`), never from the code that ran the update. It logs one line, `{ program, built }`,
+ * for each program it built. Never throws.
+ */
+export async function ensurePrograms({ home, dir = settingsDir(home), root, auto = false, git = defaultGit, cargo, signing, launchctl, uid, wait, log = () => {}, now = Date.now() }) {
+	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
+	const missing = missingPrograms(root);
+	const changes = [];
+	const problems = [];
+	const rust = buildRust({ root, dir, git, cargo, signing, now });
+	if (rust.problem) problems.push(rust.problem);
+	if (rust.unsigned) problems.push(rust.unsigned);
+	if (rust.built) {
+		for (const name of missing) {
+			log({ program: name, built: true });
+			changes.push(`built the program ${name}`);
+		}
+		// A new engine binary starts under its own label; a program that was only missing needs no restart.
+		if (missing.includes("swarmjanitor-rs") || missing.length === 0) {
+			try {
+				kickstart(RUST_LABEL, { launchctl, uid, restart: true });
+			} catch {}
+		}
+	}
+	const job = await ensureRustJob({ home, dir, root, auto, launchctl, uid, wait });
+	changes.push(...job.changes);
+	problems.push(...job.problems);
+	for (const c of job.changes) log({ job: c.replace(/^loaded the job /, ""), loaded: true });
+	if (home === homedir() && readEngine(dir) === "rust" && existsSync(checksBinary(root))) {
+		const p = installErrtickets({ home, dir, root });
+		if (p) problems.push(p);
 	}
 	return { changes, problems };
 }
@@ -424,11 +498,8 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 	problems.push(...rustJob.problems);
 	const tickets = errorTicketsConfig(dir);
 	if (tickets && rustChecks && !tickets.error && existsSync(errticketsBinary(root))) {
-		try {
-			execFileSync(errticketsBinary(root), ["install", "--parent", tickets.parent, "--posthog-key-ref", tickets.posthogKeyRef, "--linear-key-file", tickets.linearKeyFile, ...(tickets.env ? ["--env", tickets.env] : [])], { stdio: "ignore", timeout: 30_000 });
-		} catch (e) {
-			problems.push(`${ERROR_TICKETS_LABEL}: ${String(e?.message ?? e).split("\n")[0]}`);
-		}
+		const p = installErrtickets({ home, dir, root });
+		if (p) problems.push(p);
 	} else if (tickets) {
 		const r = await ensureErrorTicketsJob({ home, root: dirname(dirname(scriptPath)), config: tickets, nodePath, ...opts });
 		if (r.error) problems.push(r.error);
@@ -553,6 +624,21 @@ export async function retire({ home, launchctl, uid, npm = defaultNpm, quitApp =
 /** The real git. */
 const defaultGit = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
+/**
+ * Runs `swarmjanitor ensure-programs` of the installed copy in a new process, so the build list and the jobs are those of the version just installed.
+ * Nothing runs when the copy has no script (a test folder). Gives `{ changes, problems }`.
+ */
+function defaultFresh({ root, auto }) {
+	const script = join(root, "bin", "swarmjanitor.mjs");
+	if (!existsSync(script)) return { changes: [], problems: [] };
+	try {
+		const text = execFileSync(process.execPath, [script, "ensure-programs", ...(auto ? ["--auto"] : [])], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 35 * 60_000 });
+		return { changes: text.split("\n").filter((l) => l && l !== "Nothing to change."), problems: [] };
+	} catch (e) {
+		return { changes: [], problems: [`the new version's programs not made: ${String(e?.message ?? e).split("\n")[0]}`] };
+	}
+}
+
 /** The version of the package installed at `root`. */
 const installedVersion = (root) => JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 
@@ -625,7 +711,7 @@ const logUpdateProblem = (dir) => (kind, error) => {
  * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
-export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, signing, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir) }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, signing, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir), fresh = defaultFresh }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
 	const state = { ...readJsonChecked(stateFile).value };
@@ -708,7 +794,9 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 				early.push(`engine not set to node: ${e.message}`);
 			}
 		}
-		return { changes, problems: [...early, ...r.problems, ...(rust.problem ? [rust.problem] : [])] };
+		// The programs and their jobs come from the code that is now on disk: a new process loads the new version, not the one that ran this update.
+		const next = moved && withRust ? fresh({ root, auto }) : { changes: [], problems: [] };
+		return { changes: [...changes, ...next.changes], problems: [...early, ...r.problems, ...(rust.problem ? [rust.problem] : []), ...next.problems] };
 	};
 	const running = engineCode(dir, alive);
 	if (running === installed) {

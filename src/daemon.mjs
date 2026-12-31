@@ -88,7 +88,7 @@ import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
 import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
-import { refreshUpdateJob } from "./setup.mjs";
+import { ensurePrograms, refreshUpdateJob } from "./setup.mjs";
 import { ensureFindsFinishedJob, findsFinishedAlarm, findsFinishedConfig } from "./finds-finished-job.mjs";
 import { ensureOutsideCheckJob, outsideCheckAlarm, outsideCheckConfig } from "./outside-check-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
@@ -112,7 +112,7 @@ import { createSettings, touchLease, withEngineLease } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells, passPrint } from "./spells.mjs";
 import { createSizer } from "./sizer.mjs";
-import { loadStore, saveStore, sizeStore, statusRows, writeStatus } from "./status.mjs";
+import { loadStore, markSilent, saveStore, sizeStore, statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
@@ -382,6 +382,9 @@ function outsideAlarmAtHome({ home, dir }) {
 	return config && !config.error ? outsideCheckAlarm({ dir }) : null;
 }
 
+/** The hourly look at the programs of the installed copy (the folder above src/): builds what is missing and loads its job. */
+const ensureProgramsAtHome = ({ home, dir, log }) => ensurePrograms({ home, dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
+
 /** Keeps the hourly outside-check job loaded on a checkout (src/outside-check-job.mjs) and runs it after an update. */
 async function ensureOutsideJobAtHome({ home, dir, commit }) {
 	if (home !== homedir()) return {};
@@ -394,7 +397,7 @@ async function ensureOutsideJobAtHome({ home, dir, commit }) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, findsAlarm = findsAlarmAtHome, outsideAlarm = outsideAlarmAtHome, outsideJob = ensureOutsideJobAtHome, heavy = process.env.SWARMJANITOR_NO_HEAVY_TRIAL !== "1" } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, findsAlarm = findsAlarmAtHome, outsideAlarm = outsideAlarmAtHome, outsideJob = ensureOutsideJobAtHome, programs = ensureProgramsAtHome, silent = markSilent, heavy = process.env.SWARMJANITOR_NO_HEAVY_TRIAL !== "1" } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -1074,6 +1077,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (claimed && !stopped) log({ claimHour: claimed });
 			rotateEngineLogs(dir);
 			removals.hour();
+			// The hourly look: a program or a job this version needs that is missing is built or loaded (one log line with its name), and a check with no line for 3 hours is named in status.json.
+			if (rustCleans()) await attempt("programsHour", () => programs({ home: dirname(dir), dir, log }));
+			await attempt("silentHour", () => silent(dir));
 			// While the setting names the Rust engine, the `checks` program (rust/src/bin/checks.rs) runs these five checks and the error-ticket program runs the tickets, each in its own process.
 			if (!rustCleans()) {
 				await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
