@@ -217,3 +217,36 @@ test("protected-list: a rule file may not take the name the rules config keeps f
 	assert.deepEqual(rules, []);
 	assert.deepEqual(refused, [{ file: "protected.mjs", why: "the rules config keeps this name for the protected list" }]);
 });
+
+test("protected-folders: a folder path in rules.json protects the folder, all inside it and a folder that holds it, and app names still work", async () => {
+	const home = homedir();
+	const root = join(home, "boards");
+	const at = (p) => join(root, p);
+	for (const p of ["kept/run-1", "slash/run-2", "tilde/run-3", "holds/inner/listed", "free/run-4", "kept-not/run-5"]) mkdirSync(at(p), { recursive: true });
+	const { registry, settings } = await registryWith({ "take-all.mjs": GREEDY_FOLDER_RULE, "end-all.mjs": GREEDY_PROCESS_RULE });
+	writeFileSync(settings, JSON.stringify({ protected: [at("kept"), `${at("slash")}/`, "~/boards/tilde", at("holds/inner/listed"), "Notes Plus"] }));
+	try {
+		const view = registry.current();
+		const keeps = [at("kept"), at("kept/run-1"), at("slash"), at("slash/run-2"), at("tilde/run-3"), at("holds"), at("kept").toUpperCase()];
+		for (const path of keeps) {
+			for (const kind of ["take-all", "no-rule-folder"]) {
+				const v = await judge(kind, { path, now: Date.now(), look: { cwds: [], openPaths: [], procs: [] } });
+				assert.match(v.keep ?? "", /^it is protected \(/, `${kind} ${path}`);
+			}
+		}
+		// Kinds judged by their own checks pass the same gate.
+		for (const kind of JUDGE_KINDS) {
+			const v = await judge(kind, { path: at("kept/run-1"), now: Date.now(), look: {} });
+			assert.match(v.keep ?? "", /^it is protected \(/, kind);
+		}
+		const free = [at("free/run-4"), at("kept-not/run-5")];
+		const r = await slowPass({ finders: folderFinders(view, { ctx: { paths: [at("kept/run-1"), at("holds"), ...free] }, look: () => ({ cwds: [], openPaths: [], procs: [] }) }), cache: openCache(scratchDir("settings")), openFiles: async () => [] });
+		assert.deepEqual(r.goes.map((g) => g.path).sort(), free.sort());
+		const app = { pid: 500, ppid: 1, uid: process.getuid(), command: "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus --headless" };
+		assert.equal(protectedBy(app, [], view.protected), "Notes Plus");
+		// A path entry names no other process.
+		assert.equal(protectedBy({ ...app, command: "/usr/bin/vim notes.txt" }, [], view.protected), null);
+	} finally {
+		useRules(null);
+	}
+});

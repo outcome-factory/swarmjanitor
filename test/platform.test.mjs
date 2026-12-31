@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, postJson, readJob, removeTree, removeTrees, rmTree, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
+import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, notify, plistPath, postJson, readJob, removeTree, removeTrees, rmTree, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
 import { createRelief } from "../src/relief.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
@@ -22,6 +22,26 @@ test("platform-choice: macOS gets its part, chosen from process.platform; any ot
 	assert.equal(choosePlatform("darwin").systemName, "macOS");
 	for (const other of ["linux", "win32", "freebsd"]) assert.deepEqual(choosePlatform(other), { supported: false, systemName: other });
 	assert.equal(platform, choosePlatform(systemKey()));
+});
+
+test("platform-notify: a test engine and the programs it starts cannot reach the real notification sender", async () => {
+	// The engine's default sender is this one, and this run carries both marks a test run is known by.
+	assert.equal(platform.notify, notify);
+	assert.ok(process.env.NODE_TEST_CONTEXT);
+	assert.equal(process.env.SWARMJANITOR_NO_REAL_NOTIFY, "1");
+	// A child whose execFile is stubbed first, so no broken guard can show anything: it says what would have been run.
+	const darwin = new URL("../src/platform/darwin.mjs", import.meta.url).href;
+	const script = `import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+cp.execFile = (file, ...rest) => { console.log("RUN " + file); rest.at(-1)(null, { stdout: "", stderr: "" }); };
+syncBuiltinESMExports();
+const { notify } = await import(${JSON.stringify(darwin)});
+console.log(await notify({ title: "t", body: "b" }));`;
+	const run = async (env) => (await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env: { PATH: "/usr/bin:/bin", ...env } })).stdout;
+	assert.equal(await run({ NODE_TEST_CONTEXT: "child-v8" }), "false\n");
+	assert.equal(await run({ SWARMJANITOR_NO_REAL_NOTIFY: "1" }), "false\n");
+	// Outside a test the sender runs.
+	assert.match(await run({}), /^RUN \/usr\/bin\/osascript/);
 });
 
 test("platform-override: SWARMJANITOR_PLATFORM picks the part, process.platform when it is unset or empty", () => {

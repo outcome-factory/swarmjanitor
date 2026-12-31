@@ -6,6 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use swarmjanitor::walk::{Pacer, Walker};
 
 const BIG: usize = 16 * 1024;
@@ -49,8 +50,8 @@ fn a_first_pass_allocates_about_the_bytes_its_tree_holds() {
         }
     }
     let r = root.to_str().unwrap().to_string();
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut pacer = Pacer::new(&mut hot, &mut rest);
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
+    let mut pacer = Pacer::new(&mut level, &mut rest);
     pacer.slice_ms = u64::MAX;
     let mut w = Walker::with_cap(100_000);
     BIG_BYTES.store(0, Ordering::Relaxed);

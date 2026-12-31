@@ -242,7 +242,7 @@
 			"marks": {}
 		},
 		"private-tmp-folders": {
-			"about": "an old folder of this user in the shared /private/tmp that nothing uses and no unpushed git work sits in",
+			"about": "an old folder or file of this user in the shared /private/tmp that nothing uses and no unpushed git work sits in",
 			"subject": "folder",
 			"owner": "none",
 			"act": "remove",

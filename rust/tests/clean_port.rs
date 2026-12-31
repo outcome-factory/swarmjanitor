@@ -79,12 +79,11 @@ fn run_loop(tag: &str, engine: &str) -> (PathBuf, PathBuf, Vec<String>) {
         Cleaner::new(&state, swarmjanitor::log::now_ms()),
     );
     judge.size = size_of;
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: Some(state.join("cache.json")),
-        hot: &mut hot,
         rest: &mut rest,
         level: &mut level,
         events: None,

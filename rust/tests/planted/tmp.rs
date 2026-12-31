@@ -101,7 +101,10 @@ fn the_planted_folder_of_a_finished_test_run_goes_and_the_one_of_a_live_run_is_k
         command: "node --test".into(),
         started_ms: 0,
     };
-    let l = look(Vec::new(), vec![me]);
+    let l = Look {
+        user_id: fs::metadata(&dir).unwrap().uid(),
+        ..look(Vec::new(), vec![me])
+    };
     let v = |p: &str| judge_test_folder(found.iter().find(|t| t.path == p).unwrap(), &l);
     let (fin, kept) = (v(&done), v(&live));
     let _ = fs::remove_dir_all(&dir);

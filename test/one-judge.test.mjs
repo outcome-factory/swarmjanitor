@@ -83,6 +83,18 @@ test("one-judge: each question keeps a folder, in order, with its reason", async
 	}
 });
 
+// Only a Mac's temp folder is a link (`/var/...` for `/private/var/...`).
+test("one-judge: a command line with the short path of a temp folder keeps it", { skip: process.platform !== "darwin" }, async () => {
+	withRules(folderRule("f"));
+	try {
+		const path = realpathSync(folder());
+		const named = look("yes", { procs: [{ pid: 7, command: `serve --dir ${path.replace(/^\/private/, "")}` }] });
+		assert.deepEqual(await ask("f", path, named), { keep: "a live process names it", question: 3 });
+	} finally {
+		useRules(null);
+	}
+});
+
 test("one-judge: waste goes on every run, a rebuildable thing only under pressure", async () => {
 	withRules(folderRule("f"), folderRule("build", { rebuildable: true }));
 	try {
@@ -256,6 +268,29 @@ test("one-judge-low-space: while space is low an unowned folder goes once unchan
 		const repo = folder();
 		execFileSync("git", ["init", "-q", join(repo, "copy")]);
 		assert.deepEqual(await ask("f", repo, unowned({ lowSpace: true }), Date.now() + 2 * DAY), { keep: "a git checkout with no remote", question: 4 });
+	} finally {
+		useRules(null);
+	}
+});
+
+test("one-judge-low-space: outside the temp folders, or with idle days the user set, low space shortens nothing", async () => {
+	const view = withRules(folderRule("f"));
+	try {
+		const path = realpathSync(folder());
+		const other = realpathSync(mkdtempSync(join(tmpdir(), "not-the-item-")));
+		const later = Date.now() + 2 * DAY;
+		const low = (tempRoots) => look("not mine", { lowSpace: true, tempRoots });
+		assert.equal((await ask("f", path, low([join(path, "..")]), later)).act, "remove");
+		// The folder is in none of the temp folders: it keeps the 7 days, and its keep says so.
+		const held = await ask("f", path, low([other]), later);
+		assert.equal(held.question, 7);
+		assert.equal(held.liftsAtLow, held.liftsAt);
+		// The temp folder itself is no item of one.
+		assert.equal((await ask("f", path, low([path]), later)).question, 7);
+		view.rules.get("f").idleSet = true;
+		assert.equal((await ask("f", path, low([join(path, "..")]), later)).question, 7);
+		// After the full idle days it goes wherever it sits.
+		assert.equal((await ask("f", path, low([other]), Date.now() + 8 * DAY)).act, "remove");
 	} finally {
 		useRules(null);
 	}

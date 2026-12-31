@@ -3,7 +3,7 @@
 //! A candidate that needs asking is returned in `asked`; the loop (`run.rs`) asks the judge about each one, and
 //! `record_judged` is how a keep worth caching is stored. Keeps found by a look, or held for a while, are reused only with the walk's look (`look !== null`
 //! in Node), which this port does not read yet, so they are asked again, which costs time and never removes anything.
-//! The walk rests while memory is hot and after each slice, through the same `Pacer` as the disk walk.
+//! It is paced by the memory pressure level through the same `Pacer` as the disk walk.
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
 
 use crate::cache::{

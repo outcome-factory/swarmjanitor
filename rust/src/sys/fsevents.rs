@@ -14,6 +14,8 @@ const UTF8: u32 = 0x0800_0100;
 const NO_DEFER: u32 = 0x02;
 /// `kFSEventStreamCreateFlagFileEvents`: name each file that changed, not only its folder.
 const FILE_EVENTS: u32 = 0x10;
+/// `kFSEventStreamCreateFlagWatchRoot`: say when a watched path, or a folder above it, is moved or removed.
+const WATCH_ROOT: u32 = 0x04;
 
 /// One folder the stream named.
 pub struct Event<'a> {
@@ -48,7 +50,12 @@ extern "C" {
         cb: *const u8,
     ) -> *const c_void;
     fn CFRelease(cf: *const c_void);
+    fn CFUUIDGetUUIDBytes(uuid: *const c_void) -> UuidBytes;
 }
+
+/// `CFUUIDBytes`: 16 bytes, returned by value.
+#[repr(C)]
+struct UuidBytes([u8; 16]);
 
 #[link(name = "CoreServices", kind = "framework")]
 extern "C" {
@@ -69,6 +76,29 @@ extern "C" {
     fn FSEventStreamGetLatestEventId(stream: *mut c_void) -> u64;
     fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;
     fn dispatch_release(obj: *mut c_void);
+    fn FSEventsGetCurrentEventId() -> u64;
+    fn FSEventsCopyUUIDForDevice(dev: i32) -> *const c_void;
+}
+
+/// The newest event id of the whole system.
+pub fn current_event_id() -> u64 {
+    // SAFETY: takes no argument and reads no memory of ours.
+    unsafe { FSEventsGetCurrentEventId() }
+}
+
+/// The UUID of the event history kept on the device `dev` (`st_dev`). `None` when the device keeps none, and then no
+/// stored event id may be replayed on it (FSEvents.h, `FSEventsCopyUUIDForDevice`).
+pub fn database_uuid(dev: i32) -> Option<[u8; 16]> {
+    // SAFETY: the call takes a number; a non-null result is ours to release (Copy rule), after its bytes are copied.
+    unsafe {
+        let uuid = FSEventsCopyUUIDForDevice(dev);
+        if uuid.is_null() {
+            return None;
+        }
+        let bytes = CFUUIDGetUUIDBytes(uuid);
+        CFRelease(uuid);
+        Some(bytes.0)
+    }
 }
 
 /// The stream holds one reference to the handler; these two keep it alive until the stream is released, so a
@@ -145,7 +175,28 @@ impl Stream {
         files: bool,
         handler: Handler,
     ) -> Option<Stream> {
-        let c = CString::new(root).ok()?;
+        let flags = NO_DEFER | if files { FILE_EVENTS } else { 0 };
+        Stream::open(&[root], since, latency, flags, handler)
+    }
+
+    /// One folder level stream over all of `roots` that replays the history since the event id `since`: the handler gets
+    /// the folders that changed, then one event with the flag `HistoryDone`. It also says when a root was moved.
+    pub fn replay(roots: &[&str], since: u64, latency: f64, handler: Handler) -> Option<Stream> {
+        Stream::open(roots, since, latency, NO_DEFER | WATCH_ROOT, handler)
+    }
+
+    fn open(
+        roots: &[&str],
+        since: u64,
+        latency: f64,
+        flags: u32,
+        handler: Handler,
+    ) -> Option<Stream> {
+        let c: Vec<CString> = roots
+            .iter()
+            .map(|r| CString::new(*r))
+            .collect::<Result<_, _>>()
+            .ok()?;
         let info = Arc::into_raw(Arc::new(Mutex::new(handler))) as *mut c_void;
         let mut ctx = StreamContext {
             version: 0,
@@ -154,12 +205,16 @@ impl Stream {
             release,
             copy_description: std::ptr::null(),
         };
-        // SAFETY: plain CoreFoundation and FSEvents calls. The path string and array are released after the stream
+        // SAFETY: plain CoreFoundation and FSEvents calls. The path strings and array are released after the stream
         // copies them; the stream owns the reference to `info` that `into_raw` made, and gives it back through
         // `release` when it is released; the queue is released in `drop`.
         unsafe {
-            let s = CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8);
-            let arr = CFArrayCreate(std::ptr::null(), &s, 1, &kCFTypeArrayCallBacks);
+            let s: Vec<*const c_void> = c
+                .iter()
+                .map(|c| CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8))
+                .collect();
+            let n = s.len() as isize;
+            let arr = CFArrayCreate(std::ptr::null(), s.as_ptr(), n, &kCFTypeArrayCallBacks);
             let stream = FSEventStreamCreate(
                 std::ptr::null(),
                 on_events,
@@ -167,10 +222,12 @@ impl Stream {
                 arr,
                 since,
                 latency,
-                NO_DEFER | if files { FILE_EVENTS } else { 0 },
+                flags,
             );
             CFRelease(arr);
-            CFRelease(s);
+            for s in s {
+                CFRelease(s);
+            }
             if stream.is_null() {
                 release(info);
                 return None;

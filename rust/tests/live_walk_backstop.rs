@@ -68,7 +68,7 @@ fn the_live_walk_removes_what_changed_before_the_restart_and_keeps_the_live_item
         .with_no_processes();
     let mut walking = CleaningJudge::shared(judging, cleaner.clone());
     walking.size = |_| Some(7);
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let path = |p: &str| base.join(p).to_string_lossy().into_owned();
     let job = WalkJob {
         roots: vec![path("repos")],
@@ -76,7 +76,6 @@ fn the_live_walk_removes_what_changed_before_the_restart_and_keeps_the_live_item
         cache_file: Some(state.join("cache.json")),
         owns_cache: true,
         look: Some(walk_look_spec(&state)),
-        hot: &mut hot,
         rest: &mut rest,
         level: &mut level,
         events: None,
@@ -86,6 +85,7 @@ fn the_live_walk_removes_what_changed_before_the_restart_and_keeps_the_live_item
         ask: None,
         scratch_root: Some(path("scratch")),
         temp_roots: Some(TempRoots {
+            scratch_root: None,
             user_temp: None,
             shared_temp: None,
             backstop: vec![path("code")],

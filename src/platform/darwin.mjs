@@ -60,11 +60,11 @@ export const headlessSessionsDir = join(homedir(), ".claude/sessions");
 export const playwrightRoot = join(homedir(), "Library/Caches/ms-playwright");
 /** Go's module cache: GOMODCACHE, else `pkg/mod` in the first GOPATH folder, else in ~/go. */
 export const goModCacheDir = (env = process.env) => env.GOMODCACHE || join(String(env.GOPATH ?? "").split(":")[0] || join(homedir(), "go"), "pkg", "mod");
-/** Caches that download or build again (the developer-cache rule). */
+/** Caches that download or build again (the developer-cache rule). Of Hugging Face only the hub: beside it is the login token. */
 export const devCacheDirs = [
 	...[".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build"].map((p) => join(homedir(), p)),
 	goModCacheDir(),
-	...["Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface"].map((p) => join(homedir(), p)),
+	...["Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface/hub", "Library/Caches/Homebrew"].map((p) => join(homedir(), p)),
 ];
 /** Where the Mac app may be installed. */
 export const appDirs = (home = homedir()) => ["/Applications", join(home, "Applications")];
@@ -381,8 +381,15 @@ export async function fseventsdMb({ execImpl = execFileP } = {}) {
 // The words arrive as arguments, never as script text: a folder name cannot run as AppleScript.
 const NOTIFY_SCRIPT = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
 
-/** Show one notification; false when it could not be shown. */
-export async function notify({ title, body }, { execImpl = execFileP } = {}) {
+/** True under a test run: `node --test` and every program it starts, or the flag of test/_lib/hermetic-env.mjs. */
+const underTest = () => Boolean(process.env.NODE_TEST_CONTEXT) || process.env.SWARMJANITOR_NO_REAL_NOTIFY === "1";
+
+/** Show one notification; false when it could not be shown. A test run shows none unless it passes its own `execImpl`. */
+export async function notify({ title, body }, { execImpl } = {}) {
+	if (!execImpl) {
+		if (underTest()) return false;
+		execImpl = execFileP;
+	}
 	try {
 		await execImpl(OSASCRIPT_BIN, [...NOTIFY_SCRIPT.flatMap((line) => ["-e", line]), title, body], { timeout: 10_000 });
 		return true;

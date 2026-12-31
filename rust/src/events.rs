@@ -51,7 +51,14 @@ pub struct Dirty {
     pub files_lost: bool,
     /// App session records (`.json`, file level stream only) that were written, made, removed or renamed, sorted, each once.
     pub records: Vec<String>,
+    /// The folders under which the stream says it lost events, at most `MAX_LOST`.
+    pub lost: Vec<String>,
+    /// Read from the history at a start: the folders changed while nothing listened (`replay.rs`).
+    pub replayed: bool,
 }
+
+/// Past this many places with lost events, the rest are not named.
+const MAX_LOST: usize = 64;
 
 /// Folders named by the stream and not yet taken.
 #[derive(Debug)]
@@ -62,6 +69,7 @@ pub struct Queue {
     files: BTreeSet<String>,
     files_lost: bool,
     records: BTreeSet<String>,
+    lost: BTreeSet<String>,
 }
 
 impl Default for Queue {
@@ -80,6 +88,7 @@ impl Queue {
             files: BTreeSet::new(),
             files_lost: false,
             records: BTreeSet::new(),
+            lost: BTreeSet::new(),
         }
     }
 
@@ -102,6 +111,9 @@ impl Queue {
         }
         if flags & (MUST_SCAN_SUB_DIRS | DROPPED) != 0 {
             self.rescan = true;
+            if self.lost.len() < MAX_LOST {
+                self.lost.insert(path.trim_end_matches('/').to_string());
+            }
         }
         if self.rescan {
             self.folders.clear();
@@ -145,6 +157,8 @@ impl Queue {
             files: std::mem::take(&mut self.files).into_iter().collect(),
             files_lost: std::mem::take(&mut self.files_lost),
             records: std::mem::take(&mut self.records).into_iter().collect(),
+            lost: std::mem::take(&mut self.lost).into_iter().collect(),
+            replayed: false,
         }
     }
 }

@@ -38,6 +38,38 @@ impl GitCli {
         c
     }
 
+    /// Nothing changed or untracked; `None` when git could not say.
+    pub fn clean(&self) -> Option<bool> {
+        self.text(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ])
+        .map(|t| t.is_empty())
+    }
+
+    /// `check-ignore` accepts `rel`.
+    pub fn ignored(&self, rel: &str) -> bool {
+        self.text(&["check-ignore", "-q", "--", rel]).is_some()
+    }
+
+    /// Git tracks a file at or under `rel`; `None` when git could not say.
+    pub fn tracked(&self, rel: &str) -> Option<bool> {
+        self.text(&["ls-files", "--", rel]).map(|t| !t.is_empty())
+    }
+
+    /// Every one of `files` is committed and unchanged.
+    pub fn committed(&self, files: &[&str]) -> bool {
+        files.iter().all(|f| {
+            self.text(&["ls-files", "--error-unmatch", "--", f])
+                .is_some()
+                && self
+                    .text(&["--no-optional-locks", "status", "--porcelain", "--", f])
+                    .is_some_and(|t| t.is_empty())
+        })
+    }
+
     fn text(&self, args: &[&str]) -> Option<String> {
         let o = self.cmd(args).output().ok()?;
         o.status

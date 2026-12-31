@@ -1,9 +1,10 @@
 //! The port of the disk walk and its cache (OSS-5004): the same candidates as Node over 50,000 folders, a repeat
-//! walk that opens nothing, a walk that rests while memory is hot, and the pure parts (git porcelain, live folders,
+//! walk that opens nothing, a walk that goes on at every memory pressure level, and the pure parts (git porcelain, live folders,
 //! cache reuse). The tree layout is the one of `test/rust-walk-parity.test.mjs`; both sides compare to one golden file.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use swarmjanitor::cache::*;
 use swarmjanitor::find::*;
 use swarmjanitor::gitq::*;
@@ -89,8 +90,11 @@ fn rel(root: &Path, list: &[String]) -> Vec<String> {
     v
 }
 
-fn calm<'a>(hot: &'a mut dyn FnMut() -> bool, rest: &'a mut dyn FnMut()) -> Pacer<'a> {
-    let mut p = Pacer::new(hot, rest);
+fn calm<'a>(
+    level: &'a mut dyn FnMut() -> Option<i32>,
+    rest: &'a mut dyn FnMut(Duration),
+) -> Pacer<'a> {
+    let mut p = Pacer::new(level, rest);
     p.slice_ms = u64::MAX;
     p
 }
@@ -104,12 +108,12 @@ fn rust_finds_the_same_candidates_as_node_over_50000_folders() {
     assert_eq!(rel(&root, &r.plain), golden("plain"));
     assert!(r.refused.is_empty());
     // The folder cache sees every one of the 50,000 folders, and a repeat pass opens none of them.
-    let (mut hot, mut rest) = (|| false, || {});
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
     let mut w = Walker::with_cap(100_000);
-    let first = w.pass(root.to_str().unwrap(), &mut calm(&mut hot, &mut rest));
+    let first = w.pass(root.to_str().unwrap(), &mut calm(&mut level, &mut rest));
     assert_eq!(first.folders, 50_000);
     assert_eq!(first.changed.len(), 50_000);
-    let again = w.pass(root.to_str().unwrap(), &mut calm(&mut hot, &mut rest));
+    let again = w.pass(root.to_str().unwrap(), &mut calm(&mut level, &mut rest));
     assert_eq!(
         (again.folders, again.opened, again.changed.len()),
         (50_000, 0, 0)
@@ -122,12 +126,12 @@ fn a_repeat_pass_opens_only_what_changed() {
     let root = temp("changed");
     fs::create_dir_all(root.join("a/b")).unwrap();
     fs::create_dir_all(root.join("c")).unwrap();
-    let (mut hot, mut rest) = (|| false, || {});
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
     let mut w = Walker::new();
     let r = root.to_str().unwrap();
-    assert_eq!(w.pass(r, &mut calm(&mut hot, &mut rest)).folders, 4);
+    assert_eq!(w.pass(r, &mut calm(&mut level, &mut rest)).folders, 4);
     fs::create_dir(root.join("a/b/new")).unwrap();
-    let p = w.pass(r, &mut calm(&mut hot, &mut rest));
+    let p = w.pass(r, &mut calm(&mut level, &mut rest));
     assert_eq!(p.folders, 5);
     let mut ch: Vec<&str> = p
         .changed
@@ -138,47 +142,51 @@ fn a_repeat_pass_opens_only_what_changed() {
     assert_eq!(ch, vec!["/a/b", "/a/b/new"]);
     assert_eq!(p.opened, 2);
     fs::remove_dir(root.join("c")).unwrap();
-    assert_eq!(w.pass(r, &mut calm(&mut hot, &mut rest)).folders, 4);
+    assert_eq!(w.pass(r, &mut calm(&mut level, &mut rest)).folders, 4);
     fs::remove_dir_all(&root).unwrap();
 }
 
-#[test]
-fn the_walk_rests_while_memory_is_hot_and_reads_nothing_meanwhile() {
-    let root = temp("hot");
+/// Walks two folders with a slice that is always spent, at one level, and gives the waits asked and the readings.
+fn waits_at(tag: &str, now: Option<i32>) -> (Vec<u128>, usize, usize) {
+    let root = temp(tag);
     fs::create_dir_all(root.join("a")).unwrap();
-    let rests = std::cell::Cell::new(0);
-    let hot = std::cell::Cell::new(true);
-    let late = root.join("late");
-    let mut is_hot = || hot.get();
-    // Each rest is one wait of the walk. On the third, memory cools and a folder appears. A walk that had read the
-    // root before it rested would miss that folder; one that rests first finds it.
-    let mut rest = || {
-        rests.set(rests.get() + 1);
-        if rests.get() == 3 {
-            fs::create_dir(&late).unwrap();
-            hot.set(false);
-        }
+    let mut waits = Vec::new();
+    let mut reads = 0;
+    let mut level = || {
+        reads += 1;
+        now
     };
-    let mut pacer = Pacer::new(&mut is_hot, &mut rest);
-    pacer.slice_ms = u64::MAX;
-    let p = Walker::new().pass(root.to_str().unwrap(), &mut pacer);
-    assert_eq!(rests.get(), 3);
-    assert_eq!(p.folders, 3, "the root, a and late");
-    assert!(p.changed.iter().any(|c| c.ends_with("/late")));
+    let mut rest = |d: Duration| waits.push(d.as_millis());
+    let mut pacer = Pacer::new(&mut level, &mut rest);
+    pacer.slice_ms = 0;
+    let folders = Walker::new()
+        .pass(root.to_str().unwrap(), &mut pacer)
+        .folders;
     fs::remove_dir_all(&root).unwrap();
+    (waits, reads, folders)
 }
 
 #[test]
-fn a_slice_of_work_ends_in_a_rest() {
-    let root = temp("slice");
-    fs::create_dir_all(root.join("a")).unwrap();
-    let rests = std::cell::Cell::new(0);
-    let mut hot = || false;
-    let mut rest = || rests.set(rests.get() + 1);
-    let mut pacer = Pacer::new(&mut hot, &mut rest);
-    pacer.slice_ms = 0;
+fn at_normal_pressure_a_slice_of_work_ends_with_no_sleep() {
+    assert_eq!(waits_at("normal", Some(1)), (vec![0], 1, 2));
+    assert_eq!(waits_at("unread", None), (vec![0], 1, 2));
+}
+
+#[test]
+fn at_warn_and_critical_pressure_the_walk_sleeps_after_each_slice_and_completes() {
+    assert_eq!(waits_at("warn", Some(2)), (vec![100], 1, 2));
+    assert_eq!(waits_at("critical", Some(4)), (vec![250], 1, 2));
+}
+
+#[test]
+fn the_level_is_read_once_for_a_slice_not_for_each_folder() {
+    let root = temp("once");
+    fs::create_dir_all(root.join("a/b/c")).unwrap();
+    let mut level = || panic!("no slice was spent");
+    let mut rest = |_: Duration| panic!("no slice was spent");
+    let mut pacer = Pacer::new(&mut level, &mut rest);
+    pacer.slice_ms = u64::MAX;
     Walker::new().pass(root.to_str().unwrap(), &mut pacer);
-    assert_eq!(rests.get(), 2, "one rest before each of the two folders");
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -300,8 +308,14 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
         question: 2 + 3,
         print: "p1".into(),
         until: 1_000,
-        ..Default::default()
+        extra: vec![("at".into(), "0".into())],
     };
+    // Past the longest a keep answers for without a new judgement, it is asked again.
+    let mut old = OwnKeep {
+        until: i64::MAX,
+        ..hit.clone()
+    };
+    assert_eq!(reuse_own("/x", &mut old, 3_600_001, || None), Reuse::Ask);
     // Before `until`: held with no look at the item.
     assert_eq!(
         reuse_own("/x", &mut hit, 500, || panic!(
@@ -371,12 +385,12 @@ fn a_pass_can_report_changes_without_holding_their_paths() {
     let root = temp("callback");
     fs::create_dir_all(root.join("a/b")).unwrap();
     fs::create_dir_all(root.join("c")).unwrap();
-    let (mut hot, mut rest) = (|| false, || {});
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
     let mut w = Walker::new();
     let mut seen = Vec::new();
     let p = w.pass_with(
         root.to_str().unwrap(),
-        &mut calm(&mut hot, &mut rest),
+        &mut calm(&mut level, &mut rest),
         &mut |f| seen.push(f.to_string_lossy().into_owned()),
     );
     // Four folders are new, each reaches the callback, and the pass itself keeps no path for any of them.
@@ -384,7 +398,7 @@ fn a_pass_can_report_changes_without_holding_their_paths() {
     assert!(p.changed.is_empty());
     let again = w.pass_with(
         root.to_str().unwrap(),
-        &mut calm(&mut hot, &mut rest),
+        &mut calm(&mut level, &mut rest),
         &mut |_| {},
     );
     assert_eq!((again.opened, again.changed_count), (0, 0));

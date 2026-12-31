@@ -37,6 +37,11 @@ pub struct Look {
     pub boot_ms: i64,
     pub idle_days: i64,
     pub low_space: bool,
+    /// The temp folders (the user's, `/private/tmp` and Claude's scratch root): low space shortens the idle time of
+    /// what sits inside one, and of no other folder. Empty: of none.
+    pub temp_roots: Vec<String>,
+    /// The user set `idleDays` for the rule asked: low space never shortens it.
+    pub idle_set: bool,
     pub user_id: u32,
     /// The session records could be read.
     pub owners_readable: bool,
@@ -86,6 +91,7 @@ pub(crate) fn keep(why: impl Into<String>) -> Out {
 }
 
 pub(crate) fn keep_until(why: &str, changed_at: i64, look: &Look) -> Out {
+    crate::due::note(changed_at, look.now_ms - idle_ms(look, look.low_space));
     Out {
         verdict: Verdict::keep(why),
         lifts_at: Some(changed_at + idle_ms(look, false)),
@@ -148,10 +154,27 @@ pub(crate) fn idle_ms(look: &Look, low: bool) -> i64 {
     }) * DAY_MS
 }
 
-/// What an item nothing proves or attributes must have been unchanged since.
-pub(crate) fn backstop(look: &Look) -> i64 {
+/// Whether the folder at `path` sits inside a temp folder. One that cannot be resolved does not.
+fn in_temp(path: &str, roots: &[String]) -> bool {
+    !roots.is_empty()
+        && fs::canonicalize(path)
+            .is_ok_and(|p| roots.iter().any(|r| p != Path::new(r) && p.starts_with(r)))
+}
+
+fn since(look: &Look, low: bool) -> i64 {
     look.boot_ms
-        .max(look.now_ms - idle_ms(look, look.low_space))
+        .max(look.now_ms - idle_ms(look, low && !look.idle_set))
+}
+
+/// What the folder at `path`, which nothing proves or attributes, must have been unchanged since. Low space brings it
+/// closer only inside a temp folder.
+pub(crate) fn backstop(look: &Look, path: &str) -> i64 {
+    since(look, look.low_space && in_temp(path, &look.temp_roots))
+}
+
+/// As `backstop`, for a rule with a low-space idle time of its own (a folder that can be rebuilt), wherever it sits.
+pub(crate) fn backstop_own(look: &Look) -> i64 {
+    since(look, look.low_space)
 }
 
 fn changed_ms(m: &fs::Metadata) -> i64 {
@@ -168,13 +191,18 @@ fn changed_at_top(path: &str, since: i64) -> Option<i64> {
 
 pub(crate) enum Change {
     Nothing,
-    At(i64),
+    At(i64, PathBuf),
     Unreadable,
 }
 
 /// The first change after `since` in the folder or anything inside it (`changeAfter`). No link is followed.
 pub(crate) fn change_after(path: &str, since: i64) -> Change {
     change_after_skip(path, since, None)
+}
+
+/// Whether the file at `path` itself changed after `since`; one that cannot be read did not.
+pub(crate) fn changed_since(path: &Path, since: i64) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| changed_ms(&m) > since)
 }
 
 /// `change_after`, leaving out the folder at `skip` (a full path) and everything inside it.
@@ -189,7 +217,8 @@ pub(crate) fn change_after_skip(path: &str, since: i64, skip: Option<&str>) -> C
         };
         let at = changed_ms(&m);
         if at > since {
-            return Change::At(at);
+            crate::due::note(at, since);
+            return Change::At(at, cur);
         }
         if m.is_dir() {
             let Ok(entries) = fs::read_dir(&cur) else {
@@ -274,7 +303,7 @@ const LOCKFILES: [&str; 6] = [
     "bun.lockb",
 ];
 
-fn lock_inside(path: &str) -> Result<Option<&'static str>, ()> {
+pub(crate) fn lock_inside(path: &str) -> Result<Option<&'static str>, ()> {
     let entries = fs::read_dir(path).map_err(|_| ())?;
     for e in entries {
         let name = e.map_err(|_| ())?.file_name().to_string_lossy().to_string();
@@ -305,6 +334,14 @@ pub(crate) fn in_use(path: &str, look: &Look) -> Option<&'static str> {
         }
         Err(_) => return Some("the folder could not be resolved"),
     }
+    // A command line names a temp folder by the short path of its link too (`/var/...` for `/private/var/...`).
+    let short: Vec<String> = roots
+        .iter()
+        .filter_map(|r| r.strip_prefix("/private"))
+        .filter(|r| r.starts_with("/var/") || r.starts_with("/tmp/"))
+        .map(String::from)
+        .collect();
+    roots.extend(short);
     if open.iter().any(|p| roots.iter().any(|r| within(p, r))) {
         return Some("a process has a file open inside");
     }
@@ -338,9 +375,17 @@ fn protects(entry: &str, path: Option<&str>, command: &str) -> bool {
         return false;
     }
     match path {
-        Some(p) => entry.starts_with('/') && (within(p, entry) || within(entry, p)),
+        Some(p) => entry.starts_with('/') && (within_folded(p, entry) || within_folded(entry, p)),
         None => command.contains(entry),
     }
+}
+
+/// `within`, with no case: macOS folders compare that way.
+fn within_folded(a: &str, root: &str) -> bool {
+    let (a, root) = (a.as_bytes(), root.as_bytes());
+    a.len() >= root.len()
+        && a[..root.len()].eq_ignore_ascii_case(root)
+        && (a.len() == root.len() || a[root.len()] == b'/')
 }
 
 pub(crate) fn protected_hit<'a>(
@@ -357,7 +402,7 @@ pub(crate) const COULD_NOT_FINISH: &str =
 
 fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
     let path = f.path.as_str();
-    let backstop = backstop(look);
+    let backstop = backstop(look, path);
     // What no rule touches, asked first: it costs no probe.
     if let Some(name) = never_reached(path, &look.never_reached) {
         return keep(format!("no rule reaches {name}"));
@@ -421,14 +466,19 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
     }
     // 6: the one walk of `inspect`: another user's file, another volume or an unreadable folder keeps it.
     let cutoff = if state == "over" { i64::MAX } else { backstop };
-    if let Err(why) = crate::copyrules::inspect(path, cutoff, look.user_id) {
-        return keep(why).q(6);
+    match crate::copyrules::inspect(path, cutoff, look.user_id) {
+        Err(why) => return keep(why).q(6),
+        // A bare repository has no `.git` for the scan above to find, and no git is asked here: it stays.
+        Ok(seen) if look.scan_when_asked && seen.bares > 0 => {
+            return keep("a git checkout that could not be checked").q(4)
+        }
+        Ok(_) => {}
     }
     // 7: idle.
     if state == "unknown" {
         match change_after(path, backstop) {
             Change::Nothing => {}
-            Change::At(at) => return keep_until(BACKSTOP_KEEP, at, look),
+            Change::At(at, _) => return keep_until(BACKSTOP_KEEP, at, look),
             Change::Unreadable => return keep(BACKSTOP_KEEP).q(7),
         }
     }

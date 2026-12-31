@@ -17,7 +17,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { makerOf } from "./makers.mjs";
 import { basename, dirname, join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
@@ -84,14 +84,29 @@ export async function endProcess({ pid, startKey }, { processes, kill = (p, s) =
 	return { ended: "forced" };
 }
 
-/** What changes when a folder is replaced or changed: its inode and times; null when it cannot be read. */
+/** How long one fresh read of the processes serves the removals of a batch. */
+export const FRESH_MS = 3000;
+
+/**
+ * What changes when a folder or a plain file is replaced or changed: its inode and times, for a file its device and
+ * size too. Null when it cannot be read, for a link, and for another user's file.
+ */
 export function folderPrint(path) {
 	try {
 		const st = lstatSync(path);
-		return st.isDirectory() ? `${st.ino}:${st.mtimeMs}:${st.ctimeMs}` : null;
+		if (st.isDirectory()) return `${st.ino}:${st.mtimeMs}:${st.ctimeMs}`;
+		return st.isFile() && st.uid === process.getuid?.() ? `file:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : null;
 	} catch {
 		return null;
 	}
+}
+
+const isFilePrint = (print) => print.startsWith("file:");
+
+/** Removes a plain file while it is still the one judged. `unlink` never follows a link and takes no folder. */
+function unlinkJudged(path, print) {
+	if (folderPrint(path) !== print) throw new Error("it changed while it was checked");
+	unlinkSync(path);
 }
 
 /**
@@ -105,7 +120,8 @@ export async function removeFolder(item, judged, { remove = platform.removeTree,
 	const ready = await mayRemove(item, judged, { size });
 	if (!ready.go) return ready.result;
 	const repo = linkedRepoOf(item.path);
-	await remove(item.path);
+	if (isFilePrint(ready.before)) unlinkJudged(item.path, ready.before);
+	else await remove(item.path);
 	if (repo) await prune(repo);
 	return ready.result;
 }
@@ -167,7 +183,8 @@ async function mayRemove(item, judged, { size = null } = {}) {
 	let bytes;
 	try {
 		// The check gives the rule's keep reason, or the judge's whole verdict (`{}` when it may go).
-		const said = await item.check();
+		// `recheck` reads the processes and open files again; `check` alone answers from the walk's own look.
+		const said = await (item.recheck ?? item.check)();
 		keep = typeof said === "string" ? said : (said?.keep ?? null);
 		if (Number.isFinite(said?.bytes)) bytes = said.bytes;
 	} catch (e) {
@@ -214,18 +231,33 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 		touch();
 		// A folder with a checkout inside goes right after its own check: a later check of the batch could take long enough
 		// for work to be saved in it that the top folder's print does not show.
-		if (ready[i].go && holdsCheckout(item.path)) {
+		// A plain file goes alone too, by unlink: `rm -rf` would take a folder swapped in at its name.
+		const file = ready[i].go && isFilePrint(ready[i].before);
+		if (ready[i].go && (file || holdsCheckout(item.path))) {
 			alone.add(i);
 			const repo = linkedRepoOf(item.path);
 			try {
-				await remove(item.path);
+				if (file) unlinkJudged(item.path, ready[i].before);
+				else await remove(item.path);
 				if (repo) pruneAfter.add(repo);
 			} catch (error) {
 				ready[i] = { go: false, error };
 			}
 		}
 	}
+	// Deleted as soon as the oldest check among them is FRESH_MS old: a slow batch does not delete on an old answer.
 	const going = [];
+	let since = 0;
+	const left = new Set();
+	// Each linked worktree's repository, read before its folder goes: pruned once, after the batch.
+	const repos = new Map();
+	const flush = async () => {
+		if (!going.length) return;
+		const paths = going.splice(0);
+		for (const p of paths) repos.set(p, linkedRepoOf(p));
+		for (const p of await removeMany(paths)) left.add(p);
+		touch();
+	};
 	for (const [i, r] of ready.entries()) {
 		if (!r.go || alone.has(i)) continue;
 		const path = entries[i].item.path;
@@ -233,17 +265,19 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 			ready[i] = { go: false, result: { removed: false, ...(existsNow(path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
 			continue;
 		}
+		if (going.length && performance.now() - since >= FRESH_MS) await flush();
 		// The first check may be long past: work written deep inside does not change the top folder's print, so the
 		// folder's own keep check runs again just before it joins the batch.
+		const started = performance.now();
 		const again = await mayRemove(entries[i].item, r.before);
 		touch();
-		if (again.go) going.push(path);
-		else ready[i] = again;
+		if (!again.go) ready[i] = again;
+		else {
+			if (!going.length) since = started;
+			going.push(path);
+		}
 	}
-	// Each linked worktree's repository, read before its folder goes: pruned once, after the batch.
-	const repos = new Map(going.map((p) => [p, linkedRepoOf(p)]));
-	const left = new Set(going.length ? await removeMany(going) : []);
-	touch();
+	await flush();
 	const out = [];
 	for (const [i, r] of ready.entries()) {
 		if (r.error) {

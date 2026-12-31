@@ -14,7 +14,9 @@ use crate::deepfolders as deep;
 use crate::foldrules::{not_plain_folder, LOCKFILES, OPEN_FILES_FAILED};
 use crate::gitq::{protected_branches, WorktreeRecord};
 use crate::json::{self, Json};
-use crate::judge::{backstop, change_after, change_after_skip, in_use, Change, Look};
+use crate::judge::{
+    backstop, backstop_own, change_after, change_after_skip, changed_since, in_use, Change, Look,
+};
 use crate::liveness::{dir_has_live_cwd, within};
 use crate::types::{GitAnswer, OwnerAnswer, Verdict};
 
@@ -388,7 +390,7 @@ pub struct Rebuildable {
 
 /// `rebuildableFolders`: the named folders at the top of each linked worktree (never the main checkout of a repository
 /// the app works in) of the visited repositories, and with `deep_kinds` the folders of those kinds at any depth of a
-/// linked worktree or of a separate clone (a repository found under the repo roots, which the app does not work in).
+/// linked worktree, of a separate clone (a repository found under the repo roots) and of a worked repository's main checkout.
 pub fn rebuildable_folders(scan: &Scan, names: &[&str], deep_kinds: &[&str]) -> Vec<Rebuildable> {
     let listed: HashSet<String> = scan
         .listed
@@ -406,7 +408,8 @@ pub fn rebuildable_folders(scan: &Scan, names: &[&str], deep_kinds: &[&str]) -> 
             };
             let wt = wt.to_string_lossy().to_string();
             let main = wt == repo.real_repo;
-            if (main && worked) || !done.insert(wt.clone()) {
+            // A repository the app works in: its main checkout is read for the deep kinds only.
+            if (main && worked && deep_kinds.is_empty()) || !done.insert(wt.clone()) {
                 continue;
             }
             let owned = scan.ok
@@ -431,7 +434,15 @@ pub fn rebuildable_folders(scan: &Scan, names: &[&str], deep_kinds: &[&str]) -> 
             }
             if !deep_kinds.is_empty() {
                 let skip: &[&str] = if main { &[] } else { names };
-                for f in deep::find_deep(&wt, skip, deep_kinds) {
+                // Another worktree inside this checkout is read as its own: its folders are not listed twice.
+                let nested: Vec<String> = repo
+                    .records
+                    .iter()
+                    .filter_map(|r| fs::canonicalize(&r.path).ok())
+                    .map(|p| format!("{}/", p.to_string_lossy()))
+                    .filter(|p| p.len() > wt.len() + 1 && p.starts_with(&format!("{wt}/")))
+                    .collect();
+                for f in deep::find_deep(&wt, skip, &nested, deep_kinds) {
                     out.push(mk(f.path, f.name, Some(f.kind.to_string())));
                 }
             }
@@ -535,7 +546,7 @@ fn session_over(owner: &OwnerAnswer, look: &Look) -> Result<bool, String> {
 fn unchanged_since(path: &str, since: i64) -> Option<bool> {
     match change_after(path, since) {
         Change::Nothing => Some(true),
-        Change::At(_) => Some(false),
+        Change::At(..) => Some(false),
         Change::Unreadable => None,
     }
 }
@@ -555,22 +566,34 @@ fn admin_dir(wt: &str) -> Option<PathBuf> {
     Some(Path::new(wt).join(g))
 }
 
+thread_local! {
+    /// One changed path for each checkout that was found not idle.
+    static CHANGED_AT: std::cell::RefCell<std::collections::HashMap<String, PathBuf>> = Default::default();
+}
+
 /// `worktreeChange` is null: nothing in the files (leaving out `skip`) or in the git HEAD and reflog changed after the
-/// backstop. `None` when that could not be read.
-fn worktree_idle(wt: &str, skip: Option<&str>, look: &Look) -> Option<bool> {
-    let since = backstop(look);
+/// backstop `since`. `None` when that could not be read.
+fn worktree_idle(wt: &str, skip: Option<&str>, since: i64) -> Option<bool> {
+    // A change already seen in this checkout answers again after one `lstat`: it is read afresh, so a stale one cannot
+    // make a checkout look busy, and "idle" is never remembered.
+    let seen = CHANGED_AT.with_borrow(|m| m.get(wt).cloned());
+    if let Some(p) = seen {
+        if !skip.is_some_and(|s| p.starts_with(s)) && changed_since(&p, since) {
+            return Some(false);
+        }
+    }
     let rd = fs::read_dir(wt).ok()?;
     for e in rd.flatten() {
         if skip.is_some_and(|s| e.path() == Path::new(s)) {
             continue;
         }
-        let at = match change_after_skip(&e.path().to_string_lossy(), since, skip) {
-            Change::Nothing => true,
-            Change::At(_) => false,
+        match change_after_skip(&e.path().to_string_lossy(), since, skip) {
+            Change::Nothing => {}
+            Change::At(_, p) => {
+                CHANGED_AT.with_borrow_mut(|m| m.insert(wt.to_string(), p));
+                return Some(false);
+            }
             Change::Unreadable => return None,
-        };
-        if !at {
-            return Some(false);
         }
     }
     let admin = admin_dir(wt)?;
@@ -626,7 +649,7 @@ pub fn judge_worktree(c: &LinkedCopy, owner: &OwnerAnswer, git: &GitFacts, look:
     if c.rec.detached && git.head_held != Some(true) {
         return keep("detached HEAD that no ref holds");
     }
-    if !over && worktree_idle(&c.path, None, look) != Some(true) {
+    if !over && worktree_idle(&c.path, None, backstop(look, &c.path)) != Some(true) {
         return keep("no session owns it, and it changed since the last restart and within the idle days, or that could not be checked");
     }
     if git.clean != Some(true) {
@@ -644,7 +667,12 @@ pub fn judge_worktree(c: &LinkedCopy, owner: &OwnerAnswer, git: &GitFacts, look:
 
 /// The `rebuildable` checks shared by rebuildable-folders and idle-node-modules. `Ok(idle)` says whether the checkout
 /// was on the idle branch; `Err` is the keep.
-fn rebuildable_checks(r: &Rebuildable, git: &GitFacts, look: &Look) -> Result<bool, String> {
+fn rebuildable_checks(
+    r: &Rebuildable,
+    git: &GitFacts,
+    look: &Look,
+    read: bool,
+) -> Result<bool, String> {
     let (Some(_), Some(open)) = (look.cwds.as_ref(), look.open_paths.as_ref()) else {
         return Err(OPEN_FILES_FAILED.into());
     };
@@ -666,8 +694,25 @@ fn rebuildable_checks(r: &Rebuildable, git: &GitFacts, look: &Look) -> Result<bo
     {
         return Err("in use".into());
     }
+    if look
+        .procs
+        .as_ref()
+        .is_some_and(|ps| ps.iter().any(|p| p.command.contains(r.wt.as_str())))
+    {
+        return Err("in use".into());
+    }
+    // A folder its owner builds or installs again within minutes: a change just now shows the owner still uses it.
+    if r.deep.is_none()
+        && look.now_ms > 0
+        && !matches!(
+            change_after(&r.path, look.now_ms - 600_000),
+            Change::Nothing
+        )
+    {
+        return Err("changed within the last 10 minutes, or that could not be checked".into());
+    }
     if let Some(kind) = r.deep.as_deref() {
-        return deep_checks(r, kind, git, look);
+        return deep_checks(r, kind, git, look, read);
     }
     let files: Vec<String> = if r.name == "node_modules" {
         let lock = LOCKFILES
@@ -680,7 +725,8 @@ fn rebuildable_checks(r: &Rebuildable, git: &GitFacts, look: &Look) -> Result<bo
         vec!["Package.swift".into(), "Package.resolved".into()]
     };
     // An idle checkout's folder goes even with unsaved work; the folder itself is left out of the walk.
-    let idle = look.now_ms > 0 && worktree_idle(&r.wt, Some(&r.path), look) == Some(true);
+    let idle =
+        look.now_ms > 0 && worktree_idle(&r.wt, Some(&r.path), backstop_own(look)) == Some(true);
     if idle {
         if !files.iter().all(|f| Path::new(&r.wt).join(f).exists()) {
             return Err("package file or lockfile missing".into());
@@ -704,7 +750,13 @@ fn rebuildable_checks(r: &Rebuildable, git: &GitFacts, look: &Look) -> Result<bo
 
 /// A folder found at any depth by its proof (`deepRebuildable`): it goes only while space is low, after its checkout was
 /// quiet for the low-space idle time, with its proof. `Ok(true)`: it goes (the checkout was idle); `Err` is the keep.
-fn deep_checks(r: &Rebuildable, kind: &str, git: &GitFacts, look: &Look) -> Result<bool, String> {
+fn deep_checks(
+    r: &Rebuildable,
+    kind: &str,
+    git: &GitFacts,
+    look: &Look,
+    read: bool,
+) -> Result<bool, String> {
     if !look.low_space {
         return Err("no owner and space is not low".into());
     }
@@ -720,7 +772,13 @@ fn deep_checks(r: &Rebuildable, kind: &str, git: &GitFacts, look: &Look) -> Resu
     if deep::setting_names(&deep::setting_files(look.home.as_deref(), &r.wt), &r.wt).is_some() {
         return Err("a background job or tool server setting names the checkout".into());
     }
-    if worktree_idle(&r.wt, Some(&r.path), look) != Some(true) {
+    if deep::is_python_env(&r.path) {
+        return Err("a Python environment".into());
+    }
+    if kind == "cachedir" && !deep::has_cache_tag(&r.path) {
+        return Err("its cache mark is not valid".into());
+    }
+    if worktree_idle(&r.wt, Some(&r.path), backstop_own(look)) != Some(true) {
         return Err("its checkout changed since the last restart or within the idle days".into());
     }
     if git.ignored != Some(true) {
@@ -729,14 +787,11 @@ fn deep_checks(r: &Rebuildable, kind: &str, git: &GitFacts, look: &Look) -> Resu
     if git.tracked != Some(false) {
         return Err("git tracks files in it".into());
     }
-    if deep::is_python_env(&r.path) {
-        return Err("a Python environment".into());
-    }
-    if kind == "cachedir" && !deep::has_cache_tag(&r.path) {
-        return Err("its cache mark is not valid".into());
-    }
     if kind != "cachedir" && git.files_committed != Some(true) {
         return Err("package file or lockfile not committed and unchanged".into());
+    }
+    if !read {
+        return Ok(true);
     }
     match deep::read_folder(&r.path) {
         deep::Walked::Unreadable | deep::Walked::TooBig => {
@@ -744,6 +799,12 @@ fn deep_checks(r: &Rebuildable, kind: &str, git: &GitFacts, look: &Look) -> Resu
         }
         deep::Walked::Seen { repo: true, .. } => Err("it holds a git repository".into()),
         deep::Walked::Seen { newest, .. } => {
+            // A build writes its output all the while: a change just now shows the owner still uses it.
+            if kind != "node_modules" && newest > (look.now_ms - 600_000) as f64 {
+                return Err(
+                    "changed within the last 10 minutes, or that could not be checked".into(),
+                );
+            }
             if kind == "node_modules" {
                 let Some(at) = deep::install_time(&r.path) else {
                     return Err("no install record".into());
@@ -759,10 +820,24 @@ fn deep_checks(r: &Rebuildable, kind: &str, git: &GitFacts, look: &Look) -> Resu
 
 /// rebuildable-folders: keeps an idle `node_modules`, which idle-node-modules decides.
 pub fn judge_rebuildable_folder(r: &Rebuildable, git: &GitFacts, look: &Look) -> Verdict {
+    rebuildable_folder(r, git, look, true)
+}
+
+/// Both rules short of the walk through a folder found deep: it only says whether the other checks keep the folder, so
+/// that the folder is read at most once, after git has answered. Its `Remove` is never acted on: the caller asks again.
+pub fn keeps_unread(r: &Rebuildable, git: &GitFacts, look: &Look, idle_rule: bool) -> Verdict {
+    if idle_rule {
+        idle_node_modules(r, git, look, false)
+    } else {
+        rebuildable_folder(r, git, look, false)
+    }
+}
+
+fn rebuildable_folder(r: &Rebuildable, git: &GitFacts, look: &Look, read: bool) -> Verdict {
     if !look.read {
         return keep(UNREAD);
     }
-    match rebuildable_checks(r, git, look) {
+    match rebuildable_checks(r, git, look, read) {
         Err(w) => keep(&w),
         Ok(true) if r.name == "node_modules" => keep("idle: idle-node-modules decides it"),
         Ok(_) => remove("rebuildable-folders", "it can be made again"),
@@ -771,10 +846,14 @@ pub fn judge_rebuildable_folder(r: &Rebuildable, git: &GitFacts, look: &Look) ->
 
 /// idle-node-modules: keeps what is not on the idle branch.
 pub fn judge_idle_node_modules(r: &Rebuildable, git: &GitFacts, look: &Look) -> Verdict {
+    idle_node_modules(r, git, look, true)
+}
+
+fn idle_node_modules(r: &Rebuildable, git: &GitFacts, look: &Look, read: bool) -> Verdict {
     if !look.read {
         return keep(UNREAD);
     }
-    match rebuildable_checks(r, git, look) {
+    match rebuildable_checks(r, git, look, read) {
         Err(w) => keep(&w),
         Ok(false) => keep("its checkout changed since the last restart or within the idle days"),
         Ok(true) => remove("idle-node-modules", "its checkout is idle"),
@@ -794,7 +873,7 @@ pub fn judge_scratch(s: &Scratch, owner: &OwnerAnswer, git: GitAnswer, look: &Lo
         Ok(o) => o,
         Err(w) => return keep(&w),
     };
-    if !over && unchanged_since(&s.path, backstop(look)) != Some(true) {
+    if !over && unchanged_since(&s.path, backstop(look, &s.path)) != Some(true) {
         return keep("it changed since the last restart or within the idle days, or that could not be checked");
     }
     if let Some(w) = in_use(&s.path, look) {
@@ -836,7 +915,7 @@ pub fn judge_plain_copy(
     if let Some(w) = in_use(&c.path, look) {
         return keep(w);
     }
-    if !over && unchanged_since(&c.path, backstop(look)) != Some(true) {
+    if !over && unchanged_since(&c.path, backstop(look, &c.path)) != Some(true) {
         return keep("it changed since the last restart or within the idle days, or that could not be checked");
     }
     if nested_or_link_out(&c.path).is_some() {

@@ -77,11 +77,11 @@ test("deep folders: space is not low keeps it, and a checkout changed within the
 	assert.match((await both(c, YOUNG))[nm], /changed since the last restart or within the idle days/);
 });
 
-test("deep folders: the main checkout of a repository the app works in keeps it", async () => {
+test("deep folders: the main checkout of a repository the app works in gives it up to the deep proof", async () => {
 	const c = clone();
 	const { nm } = c.pkg("a/b/c");
 	const worked = { ...c.ctx(QUIET), repos: c.repos().map((x) => ({ ...x, worked: true })) };
-	assert.equal(reasons(await sweep(idle, worked, look())).hasOwnProperty(nm), false);
+	assert.equal(reasons(await sweep(idle, worked, look()))[nm], "remove");
 });
 
 test("deep folders: no proof keeps it, even when git ignores it", async () => {
@@ -159,6 +159,8 @@ test("deep folders: a Swift .build folder with its package file committed goes; 
 	sh(c.repo, "commit", "-q", "-m", "swift");
 	writeFileSync(join(c.repo, "s/new", "Package.swift"), "// swift\n");
 	for (const d of ["s/ok", "s/new"]) writeFileSync(join(c.repo, d, ".build", "x", "o"), "x");
+	// Built days ago: a file written in the last 10 minutes would keep the folder.
+	for (const d of ["s/ok", "s/new"]) for (const f of ["x/o", "x", ""]) utimesSync(join(c.repo, d, ".build", f), OLD, OLD);
 	const v = reasons(await sweep(rebuildable, c.ctx(QUIET), look()));
 	assert.equal(v[join(c.repo, "s/ok/.build")], "remove");
 	assert.equal(v[join(c.repo, "s/new/.build")], "package file or lockfile not committed and unchanged");
@@ -170,6 +172,7 @@ test("deep folders: a folder with a valid cache mark goes", async () => {
 	mkdirSync(join(c.repo, "out-cache", "x"), { recursive: true });
 	writeFileSync(join(c.repo, "out-cache", "CACHEDIR.TAG"), `${CACHEDIR_SIGNATURE}\n# made by a tool\n`);
 	writeFileSync(join(c.repo, "out-cache", "x", "o"), "x");
+	for (const f of ["x/o", "x", "CACHEDIR.TAG", ""]) utimesSync(join(c.repo, "out-cache", f), OLD, OLD);
 	assert.equal((await both(c, QUIET))[join(c.repo, "out-cache")], "remove");
 });
 
@@ -198,4 +201,30 @@ test("deep folders: each folder belongs to one rule only", async () => {
 	const b = (await rebuildable.find(ctx, rebuildable.marks)).map((x) => x.path);
 	assert.deepEqual(a, [npm.nm]);
 	assert.deepEqual(b.sort(), [join(c.repo, "o/sw/.build"), join(c.repo, "tagged")].sort());
+});
+
+test("deep folders: a cache or Swift build written in the last 10 minutes keeps it", async () => {
+	const c = clone();
+	c.exclude("a/cache/");
+	c.exclude(".build/");
+	const cache = join(c.repo, "a", "cache");
+	mkdirSync(cache, { recursive: true });
+	writeFileSync(join(cache, "CACHEDIR.TAG"), CACHEDIR_SIGNATURE);
+	const swift = join(c.repo, "b");
+	mkdirSync(join(swift, ".build"), { recursive: true });
+	writeFileSync(join(swift, "Package.swift"), "");
+	sh(c.repo, "add", "b/Package.swift");
+	sh(c.repo, "commit", "-q", "-m", "swift");
+	writeFileSync(join(swift, ".build", "out"), "x");
+	for (const f of [join(cache, "CACHEDIR.TAG"), cache, join(swift, ".build", "out"), join(swift, ".build")]) utimesSync(f, OLD, OLD);
+	const built = [cache, join(swift, ".build")];
+	const quiet = reasons(await sweep(rebuildable, c.ctx(QUIET), look()));
+	assert.deepEqual(built.map((p) => quiet[p]), ["remove", "remove"]);
+	const lately = new Date(Date.now() - 60_000);
+	for (const p of built) {
+		writeFileSync(join(p, "new"), "x");
+		utimesSync(join(p, "new"), lately, lately);
+	}
+	const v = reasons(await sweep(rebuildable, c.ctx(QUIET), look()));
+	for (const p of built) assert.match(v[p], /last 10 minutes/);
 });

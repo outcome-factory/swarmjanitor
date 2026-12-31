@@ -13,11 +13,14 @@ use crate::rulejudge::rule;
 use crate::types::Verdict;
 use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
-/// The folder rules, from `src/facts.json`: every one has its finding code and checks ported here.
+/// Folder rules the loop does not ask, though their checks may be here: the engine keeps what only they would remove.
+pub const NOT_ASKED: [&str; 3] = ["claude-vm-images", "listed-run-folders", "temp-clones"];
+
+/// The folder rules of `src/facts.json` that the loop finds and judges here.
 pub fn folder_ported() -> Vec<&'static str> {
     crate::rulejudge::rules()
         .iter()
-        .filter(|r| r.folder)
+        .filter(|r| r.folder && !NOT_ASKED.contains(&r.name.as_str()))
         .map(|r| r.name.as_str())
         .collect()
 }
@@ -113,7 +116,7 @@ pub(crate) fn keep(why: &str) -> Verdict {
 
 /// A tool that makes its cache again as soon as it runs (`DEV_CACHE_MAKERS` of `src/judge.mjs`): a cache whose path ends in
 /// the tail stays while a process of one of the programs runs.
-const DEV_CACHE_MAKERS: [(&str, &[&str]); 8] = [
+const DEV_CACHE_MAKERS: [(&str, &[&str]); 9] = [
     (".npm/_cacache", &["npm", "npx"]),
     (".npm/_npx", &["npm", "npx"]),
     (".cache/pre-commit", &["pre-commit"]),
@@ -128,7 +131,14 @@ const DEV_CACHE_MAKERS: [(&str, &[&str]); 8] = [
         "Library/Developer/Xcode/DerivedData",
         &["xcodebuild", "swift-build"],
     ),
+    ("Library/Caches/Homebrew", &["brew", "brew.rb"]),
 ];
+
+fn runs_brew_script(command: &str) -> bool {
+    ["/Homebrew/brew.sh", "/Homebrew/brew.rb"]
+        .iter()
+        .any(|s| command.contains(s))
+}
 
 /// The program, or the script it runs (`node .../npm-cli.js`), is one of `names`.
 fn runs_one_of(command: &str, names: &[&str]) -> bool {
@@ -150,9 +160,11 @@ fn maker_runs(path: &str, look: &Look) -> Option<&'static str> {
         .find(|(tail, _)| path.ends_with(&format!("/{tail}")))?
         .1;
     let procs = look.procs.as_ref()?;
+    // brew runs as `bash -p .../Homebrew/brew.sh` and `ruby ... .../Homebrew/brew.rb`: its script is anywhere in the line.
+    let brew = path.ends_with("/Library/Caches/Homebrew");
     procs
         .iter()
-        .any(|p| runs_one_of(&p.command, makers))
+        .any(|p| runs_one_of(&p.command, makers) || (brew && runs_brew_script(&p.command)))
         .then_some("a program that makes it again is running")
 }
 
@@ -506,6 +518,13 @@ pub fn judge_test_folder(t: &TestFolder, look: &Look) -> Verdict {
     }
     if let Some(w) = unreadable_inside(look) {
         return keep(w);
+    }
+    match crate::copyrules::inspect(&t.path, i64::MAX, look.user_id) {
+        Err(why) => return keep(&why),
+        Ok(seen) if seen.checkouts > 0 || seen.bares > 0 => {
+            return keep("it holds a git repository")
+        }
+        Ok(_) => {}
     }
     gone("test-folders")
 }

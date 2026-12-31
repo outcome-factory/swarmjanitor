@@ -50,7 +50,7 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   Its verdict, `hot` while memory pressure is at warn or critical or CPU stays over 80 percent for 1 minute, else `cool`,
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
-- **Slow loop (disk):** a walk when free disk falls under 20 percent, 15 minutes after the last walk ended, and when a
+- **Slow loop (disk):** a walk when free disk falls under 30 percent, 15 minutes after the last walk ended, and when a
   session ends (at most once in 30 minutes after the last session end's walk ended, or after a restart the last walk began: a session that ends sooner waits for those 30
   minutes or for the 15-minute walk, whichever comes first); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
   back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. The 15-minute walk and a session end's walk rest 1 s after each 50 ms slice of work (`walkRestMs`); the rest is no part of the pass's time, so the pass keeps its 3.5 s of work while its CPU spreads over minutes. Open files are read only for
@@ -73,8 +73,9 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   (a change only makes a folder newer, so reusing it can only keep a folder longer), then asked again without an
   open-file list while it still holds; one that names the change it found (the backstop's keep, and that of a session
   scratch folder, a worktree, a plain copy or a temp entry no owner is known for) is held so until that change is the
-  idle days old, or the Mac restarts, or until low space can lift it (a day after its change) once space is low. Low
-  space is no part of the look's print: when free disk crosses the 20 percent mark, only the keeps low space can lift
+  idle days old, or the Mac restarts, or until low space can lift it (inside a temp folder, a day after its change) once
+  space is low. Low
+  space is no part of the look's print: when free disk crosses the 30 percent mark, only the keeps low space can lift
   are asked again (a recent change's, a rebuildable thing's, a developer cache's keep for space that is not low), and
   a keep found under low space holds with room too. A keep a failed check gave (git could not run in the folder) is held for 7.5 to 15 minutes, and
   twice as long each time the check fails again, up to a day. A live owner's keep is never cached. The file flags that
@@ -150,7 +151,7 @@ It keeps the code it started from until `swarmjanitor update` restarts it on a n
   hour as a percent of one core (the engine, the programs it started and reaped, and the probe, read by the kernel).
   `over` is true above 1 percent.
 - **Disk hour line, every hour:** `{"diskHour":{"freePct","minPct","lowSec","lowMarkPct"}}`, free disk now, its
-  lowest over the hour, and the seconds it spent under the low mark (20 percent), so the log alone shows whether free
+  lowest over the hour, and the seconds it spent under the low mark (30 percent), so the log alone shows whether free
   disk held through a day.
 - **Canary self-test, every hour, across restarts (the last plant is kept in `cache.json`):** it plants three canaries in `~/.swarmjanitor/canary/`: a folder with unsaved
   work, a folder in use (a file the engine holds open) and a process with a live owner (a `sleep` the engine started).
@@ -197,9 +198,18 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
   reader that fails never blocks memory relief.
 
 A record that vanished is never taken as over. A reader that cannot read its records keeps everything it would decide.
-A thing no reader knows goes only once it is unchanged since the last restart or for `idleDays` days (7); while free
-disk is under the low mark (20 percent) one day is enough, since a swarm leaves tens of gigabytes a day in the temp
-and scratch folders and a Mac seldom restarts. The backstop is asked before the walks of the in-use, unsaved-work and
+A thing no reader knows goes only once it is unchanged since the last restart or for `idleDays` days (7). While free
+disk is under the low mark (30 percent) one day is enough inside the temp folders (the user temp folder,
+`/private/tmp` and Claude's scratch root), since a swarm leaves tens of gigabytes a day there and a Mac seldom
+restarts, and for a folder that can be rebuilt. That second case reaches into your own checkouts: while disk is low,
+`node_modules`, `.build` and cache-tag folders there go after one day, because they can be rebuilt and have their own
+proofs. A folder anywhere else keeps its idle days, and an `idleDays` you set for a rule is never shortened; set on
+`temp-entries`, `private-tmp-folders` or `session-scratch`, it also holds for everything inside that rule's folder.
+
+A folder that only its age would remove is never taken whole when it holds a temp folder, the scratch root, a board's
+folder or a folder with rules of its own; the scratch root's group folders are never removed. A loose `*.lock` or
+`*.pid` file is kept. No rule reaches Claude's config folder (`~/.claude`, `CLAUDE_CONFIG_DIR`) as a whole, its
+session history, or a folder that holds either. The backstop is asked before the walks of the in-use, unsaved-work and
 safe-to-touch questions, and the file flags (one `find` each) only for a folder every other question lets go.
 
 ## Rules
@@ -309,10 +319,11 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
   again whenever it changes:
 
 ```json
-{ "protected": ["Notes Plus", "modelserver"] }
+{ "protected": ["Notes Plus", "modelserver", "~/boards/kept"] }
 ```
 
-  A name matches a program inside `<name>.app` or a program named `<name>`. The file only adds to the shipped list, so
+  A name matches a program inside `<name>.app` or a program named `<name>`. An entry that starts with `/` or `~/` is a
+  folder: it, all inside it and a folder that holds it are never removed, by any rule. The file only adds to the shipped list, so
   quitting the owner's own apps is never an act.
 
 ## The judge
@@ -346,7 +357,9 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 - **End a process:** by its id and its start time, so an id the system gave to another process since is never
   signalled. It is asked to stop; one still running as the same process after 10 seconds is force-ended.
 - **Remove a folder:** only while it is the folder that was judged (the same inode and times), and only when the
-  judge, asked again just before, still lets it go, its saved work checked by its kind (question 4).
+  judge, asked again just before, still lets it go, its saved work checked by its kind (question 4). The processes,
+  working folders, command lines and open files are read again for that last check; one read serves a batch for a few
+  seconds. A loose temp file goes the same way, only while it is this user's own and unchanged, and no link is followed.
 - **Pause, slow, lower, resume:** a process, by its id and its start time.
 
 ### Which engine cleans: the `engine` setting
@@ -365,6 +378,9 @@ engine removes something it should not, or stops, set it back to `node`: no buil
   `settings.json` with no `engine` key names the Rust engine; a value other than `rust` names the Node engine.
 - A Mac with no Rust and no Node can run the release binary `swarmjanitor-rs`: it links only system libraries, and the
   `mac` job of CI runs it with neither on the path.
+- macOS treats each new build as a new program and may ask again for folder access. When the keychain holds a
+  code-signing certificate named `Swarm Janitor local signing`, setup and update sign each Rust build with it under one
+  identifier, so the permission stays. A signing that fails is reported and the engine keeps running.
 
 ## Why, and what a run would do
 

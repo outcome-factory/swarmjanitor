@@ -6,9 +6,12 @@
 //! next read (`until`). Until then nothing of the item is read; after it the keep holds on while the print matches.
 
 use crate::consts::{AGING_MS, FAILED_MAX_MS};
+
+/// The longest a keep of the item's own answers without the item being judged again.
+const OWN_KEEP_MAX_MS: i64 = 60 * 60_000;
 use crate::json::Json;
 use crate::types::Verdict;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// A kept verdict of the item's own, as cached.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -38,6 +41,17 @@ pub enum Hit {
     Look(u32),
     Own(OwnKeep),
     Held(HeldKeep),
+}
+
+impl Hit {
+    /// The number of the look keep this verdict names, when it names one.
+    pub fn number_mut(&mut self) -> Option<&mut u32> {
+        match self {
+            Hit::Look(n) => Some(n),
+            Hit::Held(h) => Some(&mut h.number),
+            Hit::Own(_) => None,
+        }
+    }
 }
 
 /// When a keep found at `now` is next asked: `ms / 2` plus up to `ms / 2` more, spread over the paths by a hash of
@@ -142,6 +156,13 @@ pub fn reuse_own(
         || passing_keep(hit.question)
         || while_keep(&hit.keep, hit.question)
     {
+        return Reuse::Ask;
+    }
+    // A keep of the item's own can end with no change to the item (taken off the protected list, pushed to the remote):
+    // it is asked again within the hour of the answer.
+    let at = hit.extra.iter().find(|(k, _)| k == "at");
+    let at = at.and_then(|(_, v)| v.parse::<i64>().ok());
+    if at.is_none_or(|at| now >= aging_until(path, at, OWN_KEEP_MAX_MS)) {
         return Reuse::Ask;
     }
     let mut holds = hit.until > now;
@@ -359,34 +380,38 @@ impl LookKeeps {
         n
     }
 
-    /// After a whole walk: only the entries the verdicts name stay, numbered again in the order they are first named.
+    /// After a whole walk: only the entries the verdicts name stay, numbered again.
     pub fn compact(&mut self, verdicts: &mut Verdicts) {
-        let mut order: Vec<u32> = Vec::new();
-        let mut seen: HashMap<u32, u32> = HashMap::new();
-        let mut number = |n: u32| {
-            *seen.entry(n).or_insert_with(|| {
-                order.push(n);
-                (order.len() - 1) as u32
-            })
-        };
+        let mut used = BTreeSet::new();
         for (_, hit) in verdicts.iter_mut() {
-            match hit {
-                Hit::Look(n) => *n = number(*n),
-                Hit::Held(h) => h.number = number(h.number),
-                Hit::Own(_) => {}
+            used.extend(hit.number_mut().map(|n| *n));
+        }
+        let map = self.compact_numbers(&used);
+        for (_, hit) in verdicts.iter_mut() {
+            if let Some(n) = hit.number_mut() {
+                *n = map.get(n).copied().unwrap_or(*n);
             }
         }
+    }
+
+    /// As `compact`, for a caller that holds only the numbers in use: the entries of `used` stay, and the result names
+    /// the new number of each old one.
+    pub fn compact_numbers(&mut self, used: &BTreeSet<u32>) -> HashMap<u32, u32> {
         let old = std::mem::take(&mut self.list);
-        self.list = order
-            .iter()
-            .filter_map(|n| old.get(*n as usize).cloned())
-            .collect();
+        let mut map = HashMap::new();
         self.index.clear();
-        for (n, e) in self.list.iter().enumerate() {
+        for n in used {
+            let Some(e) = old.get(*n as usize) else {
+                continue;
+            };
+            let new = self.list.len() as u32;
             if let Some(id) = keep_id(e) {
-                self.index.entry(id).or_insert(n as u32);
+                self.index.entry(id).or_insert(new);
             }
+            self.list.push(e.clone());
+            map.insert(*n, new);
         }
+        map
     }
 
     /// The `keeps` field for the first line.
