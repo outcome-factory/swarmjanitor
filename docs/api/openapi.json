@@ -565,6 +565,7 @@
                         "wrong": null,
                         "missed": null,
                         "unclassifiedGb": null,
+                        "unclassifiedRule": null,
                         "diskFreedBytes": 52428800,
                         "memoryFreedMb": 512,
                         "cpuFreed": null,
@@ -592,6 +593,7 @@
                         "wrong": null,
                         "missed": null,
                         "unclassifiedGb": null,
+                        "unclassifiedRule": null,
                         "diskFreedBytes": 104857600,
                         "memoryFreedMb": 512,
                         "cpuFreed": null,
@@ -619,6 +621,7 @@
                         "wrong": null,
                         "missed": null,
                         "unclassifiedGb": null,
+                        "unclassifiedRule": null,
                         "diskFreedBytes": 157286400,
                         "memoryFreedMb": 512,
                         "cpuFreed": null,
@@ -646,6 +649,7 @@
                         "wrong": null,
                         "missed": null,
                         "unclassifiedGb": null,
+                        "unclassifiedRule": null,
                         "diskFreedBytes": 209715200,
                         "memoryFreedMb": 512,
                         "cpuFreed": null,
@@ -1935,6 +1939,7 @@
                     "wrong",
                     "missed",
                     "unclassifiedGb",
+                    "unclassifiedRule",
                     "diskFreedBytes",
                     "memoryFreedMb",
                     "cpuFreed",
@@ -1968,6 +1973,18 @@
                         "number",
                         "null"
                       ]
+                    },
+                    "unclassifiedRule": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "measured",
+                        "estimated",
+                        null
+                      ],
+                      "description": "How unclassifiedGb was got: measured when every left-alone folder is sized, estimated when only some are (the mean of the sized ones times the folders found)."
                     },
                     "diskFreedBytes": {
                       "type": [

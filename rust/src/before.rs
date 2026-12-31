@@ -8,14 +8,14 @@ use crate::log::{iso, json_string};
 use std::path::Path;
 
 pub const DAY_MS: f64 = 86_400_000.0;
-const HOUR_MS: f64 = 3_600_000.0;
-const WINDOW_DAYS: f64 = 7.0;
-const SLACK_MS: f64 = 3_600_000.0;
+pub const HOUR_MS: f64 = 3_600_000.0;
+pub const WINDOW_DAYS: f64 = 7.0;
+pub const SLACK_MS: f64 = 3_600_000.0;
 const GIB: f64 = 1_073_741_824.0;
-const UNKNOWN: &str = "unknown";
+pub const UNKNOWN: &str = "unknown";
 
 /// JavaScript `Math.round`.
-fn js_round(x: f64) -> f64 {
+pub fn js_round(x: f64) -> f64 {
     (x + 0.5).floor()
 }
 
@@ -425,7 +425,7 @@ pub fn stamp(ms: f64) -> String {
     format!("{} UTC", iso(ms as i64)[..16].replace('T', " "))
 }
 
-fn gb(b: f64) -> String {
+pub fn gb(b: f64) -> String {
     format!("{:.1} GB", b / GIB)
 }
 
@@ -440,7 +440,7 @@ fn duration(sec: f64) -> String {
     }
 }
 
-fn spells_line(s: &Option<Of>) -> String {
+pub fn spells_line(s: &Option<Of>) -> String {
     match s {
         None => UNKNOWN.into(),
         Some(o) if o.count == 0 => "0".into(),
@@ -452,11 +452,11 @@ fn spells_line(s: &Option<Of>) -> String {
     }
 }
 
-fn known<T>(v: &Option<T>, show: impl Fn(&T) -> String) -> String {
+pub fn known<T>(v: &Option<T>, show: impl Fn(&T) -> String) -> String {
     v.as_ref().map_or(UNKNOWN.into(), show)
 }
 
-fn no_history(what: &str, first_at: Option<f64>, to: f64, verb: &str) -> String {
+pub fn no_history(what: &str, first_at: Option<f64>, to: f64, verb: &str) -> String {
     let mut cap = what.chars();
     let cap: String = cap
         .next()
@@ -474,7 +474,7 @@ fn no_history(what: &str, first_at: Option<f64>, to: f64, verb: &str) -> String 
     }
 }
 
-fn coverage_text(days: f64, hours: usize, window_days: f64) -> String {
+pub fn coverage_text(days: f64, hours: usize, window_days: f64) -> String {
     if days > 0.0 || hours == 0 {
         format!("{} of {} days", num(days), num(window_days))
     } else {
