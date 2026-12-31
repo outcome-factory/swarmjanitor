@@ -9,9 +9,10 @@
  * manager, and a rename would leave its writer on a file that is gone: they are written in place, from the temp file.
  */
 
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIELDS, UNKNOWN, makerOf } from "./makers.mjs";
+import { writeInPlace, writeText } from "./state-file.mjs";
 
 const LOGS = ["engine.log.1", "rust.log.1", "engine.log", "rust.log"];
 
@@ -68,13 +69,7 @@ export function repairMakers(dir) {
 			const before = readFileSync(file, "utf8");
 			const after = repairText(before);
 			if (after === before) continue;
-			const tmp = `${file}.repair.tmp`;
-			writeFileSync(tmp, after);
-			if (name.endsWith(".1")) renameSync(tmp, file);
-			else {
-				writeFileSync(file, readFileSync(tmp));
-				unlinkSync(tmp);
-			}
+			(name.endsWith(".1") ? writeText : writeInPlace)(file, after);
 			changed++;
 		} catch {}
 	}
