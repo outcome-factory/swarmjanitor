@@ -313,10 +313,7 @@ fn a_lost_start_keeps_the_mark_before_its_walk_ends() {
     };
     let first = started(&file);
     assert_eq!(first.walk, "lost");
-    assert_eq!(
-        replay::keep_at_start(&file, &first, Some(&mark_of(&root, 50))).unwrap(),
-        true
-    );
+    assert!(replay::keep_at_start(&file, &first, Some(&mark_of(&root, 50))).unwrap());
     // The walk is cut off by a restart: the next start replays from the kept id.
     let again = started(&file);
     assert_eq!(again.walk, "replay");
