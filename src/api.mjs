@@ -15,6 +15,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { leftAloneOfRows } from "./left-alone.mjs";
 import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
 import { EXPLAIN, helpNumbers } from "./help.mjs";
 import { readHistory } from "./history.mjs";
@@ -33,7 +34,7 @@ const MINUTE_MS = 60_000;
 // The scorecard's windows, each ending now.
 const WINDOWS = [["6h", 6 * HOUR_MS], ["1d", 24 * HOUR_MS], ["1w", 7 * 24 * HOUR_MS], ["1mo", 30 * 24 * HOUR_MS]];
 // A number that was not measured is null, never zero: it stays null until the log or the last walk holds what it needs.
-const MEASURED = ["right", "wrong", "missed", "unclassifiedGb", "diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
+const MEASURED = ["right", "wrong", "missed", "unclassifiedGb", "unclassifiedRule", "diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
 const WHY = {
 	clearable: "the judge lets it go now",
 	backstop: "no owner is known and it changed lately: it goes once unchanged since the last restart or for the idle days",
@@ -47,22 +48,10 @@ const WHY = {
  */
 function walkNumbers(status) {
 	const rows = status?.rows ?? [];
-	const LEFT = STATES.filter((s) => s !== "clearable");
-	let missed = 0;
-	let bytes = 0;
-	let sized = 0;
-	let found = 0;
-	for (const row of rows) {
-		missed += row.counts?.clearable ?? 0;
-		for (const st of LEFT) {
-			bytes += num(row.bytes?.[st]) ?? 0;
-			sized += num(row.sized?.[st]) ?? 0;
-			// The walk lists only some of its folders and sizes only the listed ones: the sum is whole when every listed one has a size.
-			found += Array.isArray(row[st]) ? row[st].length : num(row.counts?.[st]) ?? 0;
-		}
-	}
-	// A sum over only the sized folders is a floor, not the number: one unsized left-alone folder makes it not measured.
-	return { missed, unclassifiedGb: sized && sized >= found ? Math.round((bytes / 1e9) * 100) / 100 : null };
+	const missed = rows.reduce((n, r) => n + (num(r.counts?.clearable) ?? 0), 0);
+	// Measured when every folder is sized, else a labelled estimate from the sized ones (src/left-alone.mjs).
+	const l = leftAloneOfRows(rows);
+	return { missed, unclassifiedGb: l.gb, unclassifiedRule: l.rule };
 }
 
 /** The periods of `counts`, newest window each: the last hour, the last 24 hours and the last 7 days. */

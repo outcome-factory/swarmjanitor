@@ -68,14 +68,21 @@ test("score check: all 11 numbers agree between the app and the script, and each
 	assert.deepEqual(Object.keys(saved[0]).sort(), ["at", "case", "check", "ok", "reason"]);
 });
 
-test("score check: left alone is null in the app and the script while any left-alone folder is unsized", () => {
+test("score check: left alone is an estimate in the app and the script while some left-alone folder is unsized", () => {
 	const dir = folder();
 	const status = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
 	status.rows[0].counts.kept = 5; // two more folders kept, with no size
 	writeFileSync(join(dir, "status.json"), JSON.stringify(status));
 	const r = scoreCheck({ dir, now: NOW });
-	assert.equal(r.app.unclassifiedGb, null);
-	assert.equal(r.script["left-alone"], null);
+	assert.ok(r.app.unclassifiedGb > 0);
+	assert.equal(r.app.unclassifiedRule, "estimated");
+	assert.equal(r.script["left-alone"], r.app.unclassifiedGb);
+	assert.equal(r.lines.find((l) => l.case === "left-alone").ok, true);
+});
+
+test("score check: left alone says measured when every folder is sized", () => {
+	const r = scoreCheck({ dir: folder(), now: NOW });
+	assert.equal(r.app.unclassifiedRule, "measured");
 });
 
 test("score check: a number the log cannot give is false in the line and null in the app; processor recovered is 0", () => {

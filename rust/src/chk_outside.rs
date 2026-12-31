@@ -841,7 +841,15 @@ fn walk_numbers(status: Option<&Json>) -> Result<(f64, Option<f64>), String> {
             };
         }
     }
-    let gb = (sized != 0.0 && sized >= found).then(|| js_round(bytes / 1e9 * 100.0) / 100.0);
+    // Measured when every folder is sized, else the mean of the sized times the folders found (src/left-alone.mjs).
+    let gb = (sized > 0.0 && found > 0.0).then(|| {
+        let total = if sized >= found {
+            bytes
+        } else {
+            bytes / sized * found
+        };
+        js_round(total / 1e9 * 100.0) / 100.0
+    });
     Ok((missed, gb))
 }
 
@@ -871,8 +879,16 @@ fn scorecard(dir: &Path, node: bool, to: i64, ms: i64) -> Result<Numbers, String
 pub struct Usage {
     pub rss_mb: f64,
     pub footprint_mb: f64,
+    /// The highest footprint the engine has held since it started (what its self line's `peakMb` holds); the footprint
+    /// itself when the system does not say.
+    pub peak_mb: f64,
     pub window_cpu_sec: f64,
     pub window_sec: f64,
+    /// The CPU time the engine used over its whole run and how long it has run: the mean of every minute of its self
+    /// lines, a window as long as the app's, where two readings a minute apart give one moment of it. Zero when `ps`
+    /// printed none.
+    pub life_cpu_sec: f64,
+    pub life_sec: f64,
 }
 
 /// The machine as `ps` and the file system show it. A test gives an invented one.
@@ -950,8 +966,17 @@ pub fn parse_programs(out: &str) -> HashMap<u64, String> {
 
 /// The physical footprint `footprint -p` prints, in MB.
 pub fn parse_footprint(out: &str) -> Option<f64> {
-    for (at, _) in out.match_indices("phys_footprint:") {
-        let rest = out[at + "phys_footprint:".len()..].trim_start_matches(js_space);
+    parse_footprint_key(out, "phys_footprint:")
+}
+
+/// The highest physical footprint `footprint -p` prints, in MB.
+pub fn parse_footprint_peak(out: &str) -> Option<f64> {
+    parse_footprint_key(out, "phys_footprint_peak:")
+}
+
+fn parse_footprint_key(out: &str, key: &str) -> Option<f64> {
+    for (at, _) in out.match_indices(key) {
+        let rest = out[at + key.len()..].trim_start_matches(js_space);
         let n = rest
             .bytes()
             .take_while(|b| b.is_ascii_digit() || *b == b'.')
@@ -1015,7 +1040,7 @@ pub fn engine_pid_from_ps(out: &str, dir: &str) -> Option<f64> {
     None
 }
 
-fn ps_once(pid: &str) -> Option<(f64, Option<f64>)> {
+fn ps_once(pid: &str) -> Option<(f64, Option<f64>, Option<f64>)> {
     let r = run_program(
         "ps",
         &["-o", "rss=,cputime=,etime=", "-p", pid],
@@ -1026,7 +1051,11 @@ fn ps_once(pid: &str) -> Option<(f64, Option<f64>)> {
     }
     let parts = split_ws(js_trim(&r.out));
     let rss = parts.first().map_or(f64::NAN, |s| js_number(s)) / 1024.0;
-    Some((rss, parts.get(1).and_then(|s| seconds(s))))
+    Some((
+        rss,
+        parts.get(1).and_then(|s| seconds(s)),
+        parts.get(2).and_then(|s| seconds(s)),
+    ))
 }
 
 impl Probes for SystemProbes {
@@ -1042,19 +1071,28 @@ impl Probes for SystemProbes {
     fn usage(&self, pid: f64) -> Option<Usage> {
         let id = num_str(pid);
         // A job at the lowest priority can lose one `ps` to a busy machine: each reading gets one more try.
-        let (_, first_cpu) = ps_once(&id).or_else(|| ps_once(&id))?;
+        let (_, first_cpu, _) = ps_once(&id).or_else(|| ps_once(&id))?;
         // Each time is taken when its `ps` has answered, so a slow start of a low-priority job leaves the window true.
         let t0 = Instant::now();
         std::thread::sleep(Duration::from_millis(SELF_WINDOW_MS));
-        let (rss_mb, last_cpu) = ps_once(&id).or_else(|| ps_once(&id))?;
+        let (rss_mb, last_cpu, up) = ps_once(&id).or_else(|| ps_once(&id))?;
         let window_sec = t0.elapsed().as_millis() as f64 / 1000.0;
-        let footprint_mb = run_program("footprint", &["-p", &id], PROGRAM_TIMEOUT)
-            .filter(|r| r.ok)
+        let seen = run_program("footprint", &["-p", &id], PROGRAM_TIMEOUT).filter(|r| r.ok);
+        let footprint_mb = seen
+            .as_ref()
             .and_then(|r| parse_footprint(&r.out))
             .unwrap_or(rss_mb);
+        let peak_mb = seen
+            .as_ref()
+            .and_then(|r| parse_footprint_peak(&r.out))
+            .unwrap_or(footprint_mb)
+            .max(footprint_mb);
         Some(Usage {
             rss_mb,
             footprint_mb,
+            peak_mb,
+            life_cpu_sec: last_cpu.unwrap_or(0.0),
+            life_sec: up.unwrap_or(0.0),
             // A time `ps` did not print counts as 0, as `null - null` does in JavaScript.
             window_cpu_sec: last_cpu.unwrap_or(0.0) - first_cpu.unwrap_or(0.0),
             window_sec,
@@ -1418,10 +1456,18 @@ fn outside_numbers(dir: &Path, from: f64, to: f64, probes: &dyn Probes) -> Resul
     n[DISK_FREED] = Some(sum_of(
         gone_folders.iter().map(|&i| get(act(i), "freedBytes")),
     ));
-    n[MEMORY_USED] = usage.map(|u| js_round(u.footprint_mb));
-    n[PROCESSOR_USED] = usage
-        .filter(|u| u.window_sec > 0.0)
-        .map(|u| js_round(u.window_cpu_sec / u.window_sec * 10_000.0) / 100.0);
+    // The app's memory-used is the highest `peakMb` of the window, so the outside reading is the highest footprint the
+    // engine has held; its processor-used is the mean of the minute shares over the window, so the outside reading is
+    // the share over the engine's whole run (two readings a window apart only when `ps` gave no run time).
+    n[MEMORY_USED] = usage.map(|u| js_round(u.peak_mb.max(u.footprint_mb)));
+    n[PROCESSOR_USED] = usage.and_then(|u| {
+        let (cpu, sec) = if u.life_sec > 0.0 {
+            (u.life_cpu_sec, u.life_sec)
+        } else {
+            (u.window_cpu_sec, u.window_sec)
+        };
+        (sec > 0.0).then(|| js_round(cpu / sec * 10_000.0) / 100.0)
+    });
     n[MEMORY_CLEARED] = Some(sum_of(gone_ends.iter().map(|&i| get(act(i), "freedMb"))));
     n[PROGRAMS_STOPPED] = Some(stopped as f64);
     n[PROCESSOR_RECOVERED] =
@@ -1668,8 +1714,11 @@ mod tests {
             usage: Some(Usage {
                 rss_mb: 90.0,
                 footprint_mb: 42.0,
+                peak_mb: 42.0,
                 window_cpu_sec: 6.0,
                 window_sec: 60.0,
+                life_cpu_sec: 0.0,
+                life_sec: 0.0,
             }),
             pid: Some(7.0),
             size: |_| 1_000_000.0,
@@ -2024,8 +2073,11 @@ mod tests {
             usage: Some(Usage {
                 rss_mb: 300.0,
                 footprint_mb: 55.0,
+                peak_mb: 55.0,
                 window_cpu_sec: 3.0,
                 window_sec: 60.0,
+                life_cpu_sec: 0.0,
+                life_sec: 0.0,
             }),
             ..fake()
         };
@@ -2093,11 +2145,11 @@ mod tests {
         assert_eq!(by(&r, "left-alone").rust, Some(3.07));
         assert_eq!(by(&r, "left-alone").outside, Some(3.07));
         assert!(by(&r, "left-alone").ok);
-        // One listed folder with no size keeps the app's reading empty, as before.
+        // One of the 2 listed folders sized: the app's reading is an estimate, the mean of the sized times the 2 found.
         let text = status_text(10, "[]", 0, "[\"/k/1\",\"/k/2\"]", 50_000, 1, 2_048_000_000);
         std::fs::write(dir.join("status.json"), text).unwrap();
         let r = check(&dir, &machine());
-        assert_eq!(by(&r, "left-alone").rust, None);
+        assert_eq!(by(&r, "left-alone").rust, Some(4.1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2198,8 +2250,11 @@ mod tests {
             usage: Some(Usage {
                 rss_mb: 80.0,
                 footprint_mb: 46.84,
+                peak_mb: 46.84,
                 window_cpu_sec: 3.624,
                 window_sec: 60.0,
+                life_cpu_sec: 0.0,
+                life_sec: 0.0,
             }),
             ..fake()
         };
@@ -2215,6 +2270,47 @@ mod tests {
         assert_eq!(by(&r, "memory-used").outside, None);
         assert_eq!(by(&r, "processor-used").outside, None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn memory_used_is_the_highest_footprint_and_processor_used_the_share_over_the_whole_run() {
+        // The app's number is the highest `peakMb` and the mean of the minute shares: a low footprint now (7) and one
+        // minute of CPU (2%) are not what it reads.
+        let dir = setup("peaklife");
+        let probes = Fake {
+            usage: Some(Usage {
+                rss_mb: 20.0,
+                footprint_mb: 7.0,
+                peak_mb: 46.84,
+                window_cpu_sec: 1.2,
+                window_sec: 60.0,
+                life_cpu_sec: 4_434.0,
+                life_sec: 60_000.0,
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "memory-used").outside, Some(47.0));
+        assert_eq!(by(&r, "processor-used").outside, Some(7.39));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_peak_line_of_the_footprint_tool_is_read_apart_from_the_footprint_line() {
+        let out = "x\nphys_footprint: 7.0 MB\nphys_footprint_peak: 46.8 MB\n";
+        assert_eq!(parse_footprint(out), Some(7.0));
+        assert_eq!(parse_footprint_peak(out), Some(46.8));
+        assert_eq!(parse_footprint_peak("phys_footprint: 7 MB"), None);
+    }
+
+    #[test]
+    fn a_left_alone_with_no_value_on_either_side_is_never_ok() {
+        assert!(!same(None, None, "left-alone"));
+        assert_eq!(outside_reason(None, None, None, false), "both empty");
+        assert_eq!(
+            outside_reason(Some(3.07), None, None, false),
+            "outside empty"
+        );
     }
 
     #[test]

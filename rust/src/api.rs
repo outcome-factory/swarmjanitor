@@ -1009,6 +1009,7 @@ impl Api {
                     "wrong",
                     "missed",
                     "unclassifiedGb",
+                    "unclassifiedRule",
                     "diskFreedBytes",
                     "memoryFreedMb",
                     "cpuFreed",
@@ -1040,7 +1041,13 @@ impl Api {
                     if walked.is_some_and(|t| t >= w.from && t <= w.to) {
                         let (missed, gb) = walk_numbers(&status);
                         set("missed", n(missed));
-                        set("unclassifiedGb", on(gb));
+                        set("unclassifiedGb", on(gb.map(|g| g.0)));
+                        set(
+                            "unclassifiedRule",
+                            gb.map_or(Json::Null, |g| {
+                                s(if g.1 { "measured" } else { "estimated" })
+                            }),
+                        );
                     }
                 }
                 let hot = if r.covered {
@@ -1229,8 +1236,9 @@ impl Api {
     }
 }
 
-/// `missed` and `unclassifiedGb` of the last walk (`walkNumbers`).
-fn walk_numbers(status: &Option<Json>) -> (f64, Option<f64>) {
+/// `missed` and `unclassifiedGb` of the last walk (`walkNumbers`): the gigabytes and whether they are measured (every
+/// folder sized) or an estimate (the mean of the sized folders times the folders found); none sized gives no number.
+fn walk_numbers(status: &Option<Json>) -> (f64, Option<(f64, bool)>) {
     let (mut missed, mut bytes, mut sized, mut found) = (0.0, 0.0, 0.0, 0.0);
     for row in rows(status) {
         missed += count_of(row, "counts", "clearable");
@@ -1240,11 +1248,16 @@ fn walk_numbers(status: &Option<Json>) -> (f64, Option<f64>) {
             found += count_of(row, "counts", st);
         }
     }
-    // A sum over only the sized folders is a floor, not the number: one unsized left-alone folder makes it not measured.
-    (
-        missed,
-        (sized > 0.0 && sized >= found).then(|| round(bytes / 1e9, 100.0)),
-    )
+    let gb = (sized > 0.0 && found > 0.0).then(|| {
+        let measured = sized >= found;
+        let total = if measured {
+            bytes
+        } else {
+            bytes / sized * found
+        };
+        (round(total / 1e9, 100.0), measured)
+    });
+    (missed, gb)
 }
 
 fn refuse(status: u16, code: &str, message: &str, allow: Option<&'static str>) -> Out {

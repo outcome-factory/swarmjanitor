@@ -152,7 +152,7 @@ test("outside check: missed scales the listed folders still on disk to the walk'
 	assert.equal(by.missed.ok, false);
 });
 
-test("outside check: left-alone is sized in batches over several runs and is empty until every folder has a size", () => {
+test("outside check: left-alone is sized in batches over several runs: empty with no size, an estimate with some, measured with all", () => {
 	const dir = scratchDir("outside-du");
 	const many = Array.from({ length: 29 }, (_, i) => `/k/${String(i).padStart(2, "0")}`);
 	const rows = [{ kept: many, never: ["/k/00/in", "/n/1"] }];
@@ -164,7 +164,8 @@ test("outside check: left-alone is sized in batches over several runs and is emp
 	// The clock reads 0 at the start and at the first batch, then 20 (over the budget of 10).
 	const clock = [0, 0, 20];
 	const first = leftAloneGb({ dir, rows, probes, budgetMs: 10, now: () => clock.shift() ?? 20 });
-	assert.equal(first, null);
+	// 25 of 30 sized at 1 GB each (1e6 kb): an estimate of the mean times the 30 folders, the same as the measured sum here.
+	assert.equal(first, 30.72);
 	assert.equal(asked.length, 1);
 	// The nested /k/00/in is inside /k/00 and left out; the first batch holds 25 of the 30 folders.
 	assert.equal(asked[0].length, 25);
@@ -218,5 +219,20 @@ test("outside check: left-alone agrees when the walk lists fewer folders than it
 	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
 	assert.equal(by["left-alone"].rust, 3);
 	assert.equal(by["left-alone"].outside, 3.07);
+	assert.equal(by["left-alone"].ok, true);
+});
+
+test("outside check: a walk and a du that sized only part of the folders both give an estimate, within BAND", async () => {
+	const dir = fullSetup();
+	// 30 left-alone folders listed; the walk sized 20 (40 GB, 2 GB each) and du sizes 25 (1 GB each in the probe).
+	const kept = Array.from({ length: 30 }, (_, i) => `/k/${String(i).padStart(2, "0")}`);
+	const row = { agent: "a", session: "s", kind: "k", counts: { clearable: 0, kept: 30, never: 0, backstop: 0 }, bytes: { kept: 20e9 }, sized: { kept: 20 }, clearable: [], kept };
+	writeFileSync(join(dir, "status.json"), JSON.stringify({ at: iso(NOW - 10 * 60_000), rows: [row] }));
+	// du cannot read the last 5 folders, so they stay unsized.
+	const probes = { ...machine, sizeKb: (paths) => new Map(paths.filter((p) => p < "/k/25").map((p) => [p, 1_000_000])) };
+	const r = await outsideCheck({ dir, now: NOW, probes, write: false });
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	assert.equal(by["left-alone"].rust, 30);
+	assert.ok(by["left-alone"].outside > 0);
 	assert.equal(by["left-alone"].ok, true);
 });
