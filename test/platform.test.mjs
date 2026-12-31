@@ -202,7 +202,7 @@ test("launchctl-error-text: a failed launchctl call carries launchctl's own erro
 	defaultLaunchctl(["print", "gui/501/x"], (_bin, _args, o) => {
 		seen = o.stdio;
 	});
-	assert.deepEqual(seen, ["ignore", "ignore", "pipe"]);
+	assert.deepEqual(seen, ["ignore", "pipe", "pipe"]);
 });
 
 test("post-by-curl: one POST goes out by a curl run with the body on its stdin, follows no redirect, and a failed one rejects", async (t) => {

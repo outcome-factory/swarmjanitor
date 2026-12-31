@@ -10,7 +10,8 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { jobLoaded, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
+import { jobElsewhere, jobLoaded, jobPrint, labelPlistPath, readJob, settingsDir, startJob } from "./platform/darwin.mjs";
+import { readResults } from "./results.mjs";
 import { readSetting } from "./settings.mjs";
 
 export const FINDS_FINISHED_LABEL = "dev.swarmjanitor.finds-finished";
@@ -62,8 +63,24 @@ export async function ensureFindsFinishedJob({ home, root, config, nodePath = pr
 	const file = labelPlistPath(home, FINDS_FINISHED_LABEL);
 	const old = readJob(file);
 	const loaded = jobLoaded({ label: FINDS_FINISHED_LABEL, ...opts });
-	if (old === text && loaded) return {};
+	// A loaded job of this label that came from another place (a test's folder, another checkout) is wrong: load the real one again.
+	if (old === text && loaded && !jobElsewhere({ label: FINDS_FINISHED_LABEL, file, program: script(root), ...opts })) return {};
 	const problem = await startJob({ file, text, old, label: FINDS_FINISHED_LABEL, ...opts });
 	if (problem) return { error: `${FINDS_FINISHED_LABEL}: ${problem}` };
 	return old === text ? { reloaded: true } : { changed: true };
+}
+
+const STALE_MS = 2 * 3600_000;
+
+/**
+ * The alarm text when the job's last exit is not 0, or its newest "finds-finished" line of results.jsonl is over 2 hours old; null when all is well
+ * (or when the job reports no exit, or no line was ever written).
+ */
+export function findsFinishedAlarm({ dir, launchctl, uid, now = Date.now() }) {
+	const said = jobPrint({ label: FINDS_FINISHED_LABEL, launchctl, uid });
+	const code = said?.match(/last exit code = (\d+)/)?.[1];
+	if (code !== undefined && code !== "0") return `${FINDS_FINISHED_LABEL}: its last run exited with ${code}`;
+	const last = readResults(dir).filter((r) => r?.check === "finds-finished" && r?.engine === "node").map((r) => Date.parse(r.at)).filter(Number.isFinite);
+	if (last.length && now - Math.max(...last) > STALE_MS) return `${FINDS_FINISHED_LABEL}: its newest result is ${Math.round((now - Math.max(...last)) / 3600_000)} hours old`;
+	return null;
 }
