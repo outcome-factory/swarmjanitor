@@ -234,6 +234,10 @@ The two scans of a candidate folder, for a git entry (`git_of_folder`) and for f
 
 Command lines are never read for every process each minute: that costs more than the CPU bar. A known process is read again about once an hour.
 
+### The backstop and the rule gate
+
+The loop's look takes the boot time from the kernel, so the backstop is the later of the last restart and the idle days, as in Node. A boot time left at 0 keeps every folder that changed within the idle days. The rule gate (`gate_folder`) lets the `no-rule-folder` verdict stand: it is no entry of `src/facts.json`, and the folder judge's own questions are its whole rule. The walk line's `keptByReason` names the rule beside each reason (`reason [rule]=count`).
+
 ### The walk's tree is capped
 
 The walker keeps a tree of at most 32,768 folders (`TREE_CAP`). Past that it lets the tree go and counts the rest folder by folder with no names kept; such a pass names every folder as changed, as a first pass does. A tree under the cap works as before.

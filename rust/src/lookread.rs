@@ -804,6 +804,10 @@ pub struct Judging {
     fresh: bool,
     /// The plain copies of this walk, by path, each with the known repository it copies.
     plain: HashMap<String, String>,
+    /// When the Mac started, in ms; 0 when the kernel does not say. The backstop is the later of this and the idle days.
+    boot_ms: i64,
+    /// A test's answer for the process list: no process runs and none is unreadable (Linux cannot read processes).
+    no_processes: bool,
 }
 
 impl Judging {
@@ -822,7 +826,21 @@ impl Judging {
             taken: None,
             fresh: false,
             plain: HashMap::new(),
+            boot_ms: crate::sys::boot_ms().unwrap_or(0),
+            no_processes: false,
         }
+    }
+
+    /// Plants an empty, readable process list in each look, for a test on a machine that cannot read processes.
+    pub fn with_no_processes(mut self) -> Judging {
+        self.no_processes = true;
+        self
+    }
+
+    /// Sets the boot time the look is taken with (a test plants one; the loop reads the kernel's).
+    pub fn with_boot_ms(mut self, boot_ms: i64) -> Judging {
+        self.boot_ms = boot_ms;
+        self
     }
 
     /// Makes every look ask the loop's transcript reader, so a running engine reads the history folders once and
@@ -852,7 +870,8 @@ impl Judging {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
-        // The boot time is left at 0: the backstop is then the idle days alone, which keeps at least as much.
+        // The backstop is the later of the last restart and the idle days, as in Node: a folder unchanged since the
+        // restart may go. A boot time left at 0 kept every folder that changed within the idle days.
         let conf = match self.dir.as_deref() {
             Some(dir) => read_conf(dir),
             None => LookConf {
@@ -870,7 +889,7 @@ impl Judging {
             &self.paths,
             &mut self.kept,
             now,
-            0,
+            self.boot_ms,
             self.uid,
             self.claude_config.as_deref(),
             &conf,
@@ -881,6 +900,12 @@ impl Judging {
     fn read_procs(&mut self) {
         if let Some(t) = self.taken.as_mut() {
             t.read_procs(self.uid, &mut self.kept);
+            if self.no_processes {
+                t.look.procs = Some(Vec::new());
+                t.look.cwds = Some(Default::default());
+                t.look.open_paths = Some(Default::default());
+                t.look.unreadable_may_be_in = false;
+            }
         }
     }
 }
