@@ -1651,9 +1651,15 @@ fn run_inner<W: Write>(
             let asked = crate::api::take_run();
             if asked || done % j.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
+                // Taken before the walk: what changes while it runs is replayed again after a restart.
+                let mark = replay_file
+                    .as_ref()
+                    .and_then(|_| crate::replay::mark(&j.roots));
                 // The first walk after a start takes what changed while the engine was off from the event history.
                 if let Some(file) = replay_file.as_deref().filter(|_| !passed) {
                     let s = crate::replay::start(file, &j.roots);
+                    // A start that lost the history keeps this walk's mark now, in case a restart cuts the walk off.
+                    let _ = crate::replay::keep_at_start(file, &s, mark.as_ref());
                     log.write(&[
                         ("engine", Value::Str("rust")),
                         ("event", Value::Str("replay")),
@@ -1673,10 +1679,6 @@ fn run_inner<W: Write>(
                         judge.note_events(&s.dirty);
                     }
                 }
-                // Taken before the walk: what changes while it runs is replayed again after a restart.
-                let mark = replay_file
-                    .as_ref()
-                    .and_then(|_| crate::replay::mark(&j.roots));
                 crate::api::note_pass(true);
                 let ended = walk_once(
                     log,
