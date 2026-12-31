@@ -12,5 +12,5 @@
   ],
   "project": ["bin/**", "src/**", "ops/**", "scripts/**", "test/**", ".github/scripts/**"],
   // These programs belong to the machine the engine runs on, not to this package: macOS tools and the 1Password command line.
-  "ignoreBinaries": ["op", "top", "swift", "chflags", "footprint"]
+  "ignoreBinaries": ["op", "top", "swift", "chflags", "footprint", "lsof"]
 }

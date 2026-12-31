@@ -79,10 +79,10 @@ function systemProbes() {
 				return null;
 			}
 		},
-		/** The id of the Rust engine, from its lock file's holder, else null. */
+		/** The id of the Rust engine: the program that holds its lock file open (`lsof`), else null. */
 		enginePid: (dir) => {
 			try {
-				const out = execFileSync("pgrep", ["-f", `swarmjanitor-rs.*--dir ${dir}`], { encoding: "utf8" }).trim().split("\n")[0];
+				const out = execFileSync("lsof", ["-t", join(dir, "rust.lock")], { encoding: "utf8" }).trim().split("\n")[0];
 				return out ? Number(out) : null;
 			} catch {
 				return null;
