@@ -949,18 +949,75 @@ fn result_line(now: i64, check: &str, case: &str, ok: bool) -> String {
     )
 }
 
-/// The act lines of the engine log and its older copy (oldest first) and the time of its first line.
+/// The key of an act for the merge: its time and its slim form (`slimKey`).
+fn slim_key(l: &Json) -> String {
+    let at = match l.get("at") {
+        Some(Json::Str(s)) => s.clone(),
+        _ => "undefined".to_string(),
+    };
+    let mut text = String::new();
+    if let Some(a) = l.get("act") {
+        slim_act(a).write(&mut text);
+    }
+    format!("{at}|{text}")
+}
+
+/// `mergeActs`: joins lists of act lines (oldest list first), an act that two lists hold counts once (the most any
+/// one list holds of it), then sorts by time with the order kept for equal times.
+pub fn merge_acts(lists: Vec<Vec<Json>>) -> Vec<Json> {
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen: Vec<(usize, Json, Vec<Json>)> = Vec::new();
+    for list in lists {
+        let mut mine: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for l in list {
+            let key = slim_key(&l);
+            let n = mine.entry(key.clone()).or_insert(0);
+            *n += 1;
+            let n = *n;
+            match index.get(&key) {
+                None => {
+                    index.insert(key, seen.len());
+                    seen.push((1, l, Vec::new()));
+                }
+                Some(&i) => {
+                    if n > seen[i].0 {
+                        seen[i].0 = n;
+                        seen[i].2.push(l);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (_, line, extra) in seen {
+        out.push(line);
+        out.extend(extra);
+    }
+    out.sort_by(|a, b| {
+        parse_at(a.get("at"))
+            .partial_cmp(&parse_at(b.get("at")))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+/// The act lines of both logs: `engine.log` and `rust.log`, each with its older copy (one act in both counts once),
+/// oldest first, and the time of the first line of either log.
 fn read_log_acts(dir: &Path) -> (Vec<Json>, Option<f64>) {
-    let all = read_jsonl(&dir.join("engine.log"));
-    let first = all
+    let node = read_jsonl(&dir.join("engine.log"));
+    let light = read_jsonl(&dir.join("rust.log"));
+    let first = node
         .iter()
+        .chain(light.iter())
         .map(|l| parse_at(l.get("at")))
-        .find(|t| t.is_finite());
-    let lines = all
-        .into_iter()
-        .filter(|l| l.get("act").is_some_and(Json::is_object))
-        .collect();
-    (lines, first)
+        .filter(|t| t.is_finite())
+        .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t))));
+    let acts = |v: Vec<Json>| -> Vec<Json> {
+        v.into_iter()
+            .filter(|l| l.get("act").is_some_and(Json::is_object))
+            .collect()
+    };
+    (merge_acts(vec![acts(node), acts(light)]), first)
 }
 
 /// `checkSplits`: one `split` line for each split, or none while the engine log holds no full hour.
@@ -1038,7 +1095,7 @@ pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
             }
         }
         let known = parts.iter().any(|(k, _)| k.is_some());
-        let ok = known && sum == want;
+        let ok = sum == want && (known || mine.is_empty());
         let line = result_line(now_ms, "split", split, ok);
         append_line(dir, &line);
         written.push(line);

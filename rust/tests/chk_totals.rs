@@ -335,8 +335,8 @@ fn splits_wait_for_a_full_hour_of_the_log() {
     assert!(run(&t.0, T0 + 2 * HOUR + 30 * 60_000, &args("splits")).is_empty());
     let got = run(&t.0, T0 + 3 * HOUR + 1, &args("splits"));
     assert_eq!(got.len(), 7);
-    // Nothing was cleared in hour 2: every split is all unknown, so false.
-    assert!(got.iter().all(|l| l.ends_with("\"ok\":false}\n")));
+    // Nothing was cleared in hour 2 and the log holds no act of it: both sides are 0, so true.
+    assert!(got.iter().all(|l| l.ends_with("\"ok\":true}\n")));
 }
 
 #[test]
@@ -366,4 +366,74 @@ fn bad_lines_and_a_broken_day_file_count_as_nothing() {
     let splits = run(&t.0, now, &args("splits"));
     assert_eq!(splits.len(), 7);
     assert!(splits.iter().all(|l| l.ends_with("\"ok\":true}\n")));
+}
+
+fn both() -> PathBuf {
+    fixture().parent().unwrap().join("chk_both")
+}
+
+/// Every line of `file` of the saved folder, as text.
+fn text_lines(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn splits_with_acts_only_in_the_light_log_are_seven_ok_lines() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    // Every act moves to rust.log (once); engine.log keeps its other lines.
+    let mut acts: Vec<String> = Vec::new();
+    let mut keep: Vec<String> = Vec::new();
+    for l in text_lines(&t.0.join("engine.log")) {
+        if l.contains("\"act\":{") {
+            acts.push(l);
+        } else {
+            keep.push(l);
+        }
+    }
+    for l in text_lines(&t.0.join("rust.log")) {
+        if !acts.contains(&l) {
+            acts.push(l);
+        }
+    }
+    fs::write(t.0.join("engine.log"), keep.join("\n") + "\n").unwrap();
+    fs::write(t.0.join("rust.log"), acts.join("\n") + "\n").unwrap();
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    hours(&t.0, now);
+    let lines = run(&t.0, now, &args("splits"));
+    assert_eq!(lines.len(), 7);
+    assert!(lines.iter().all(|l| l.contains("\"ok\":true")), "{lines:?}");
+}
+
+#[test]
+fn splits_with_nothing_cleared_are_seven_ok_lines() {
+    let t = tmp();
+    fs::write(
+        t.0.join("engine.log"),
+        "{\"at\":\"2026-12-20T05:01:00.000Z\",\"start\":1}\n",
+    )
+    .unwrap();
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    hours(&t.0, now);
+    let lines = run(&t.0, now, &args("splits"));
+    assert_eq!(lines.len(), 7);
+    assert!(lines.iter().all(|l| l.contains("\"ok\":true")), "{lines:?}");
+}
+
+#[test]
+fn both_logs_parity_split_lines_equal_the_node_lines() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    hours(&t.0, now);
+    let got: Vec<String> = run(&t.0, now, &args("splits"))
+        .iter()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    let want = text_lines(&both().join("expected.jsonl"));
+    assert_eq!(got, want[..7]);
 }

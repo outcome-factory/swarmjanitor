@@ -1,0 +1,18 @@
+{"at":"2026-12-20T05:01:00.000Z","start":1}
+{"at":"2026-12-20T05:50:00.000Z","disk":{"lowestBytes":70000000000}}
+{"at":"2026-12-20T05:00:00.000Z","act":{"act":"end","subject":"process","target":"902 (App2 helper)","rule":"dead-run","maker":{"app":"App2","company":"Co0","type":"t","source":"host/repo-2","agent":"agent-one","session":"s2"},"done":true,"freedMb":2}}
+{"at":"2026-12-20T05:10:00.000Z","act":{"act":"remove","subject":"folder","target":"/work/App3/run","rule":"test-folders","maker":{"app":"App0","company":"Co1","type":"t","source":"host/repo-0","agent":"agent-one","session":"s3"},"done":true,"freedBytes":3000}}
+{"at":"2026-12-20T05:20:00.000Z","act":{"act":"end","subject":"process","target":"904 (App4 helper)","rule":"idle-server","maker":{"app":"App1","company":"Co0","type":"t","source":"host/repo-1","agent":"agent-one","session":"s4"},"done":true,"freedMb":4}}
+{"at":"2026-12-20T05:30:00.000Z","act":{"act":"remove","subject":"folder","target":"/work/App5/run","rule":"dead-run","maker":{"app":"App2","company":"Co1","type":"t","source":"host/repo-2","agent":"agent-one","session":"s5"},"done":true,"freedBytes":5000}}
+{"at":"2026-12-20T06:50:00.000Z","disk":{"lowestBytes":66000000000}}
+{"at":"2026-12-20T06:00:00.000Z","act":{"act":"end","subject":"process","target":"906 (App6 helper)","rule":"test-folders","maker":{"app":"App0","company":"Co0","type":"t","source":"host/repo-0","agent":"agent-one","session":"s6"},"done":true,"freedMb":6}}
+{"at":"2026-12-20T06:10:00.000Z","act":{"act":"remove","subject":"folder","target":"/work/App7/run","rule":"idle-server","maker":{"app":"App1","company":"Co1","type":"t","source":"host/repo-1","agent":"agent-one","session":"s7"},"done":true,"freedBytes":7000}}
+{"at":"2026-12-20T06:20:00.000Z","act":{"act":"end","subject":"process","target":"908 (App8 helper)","rule":"dead-run","maker":{"app":"App2","company":"Co0","type":"t","source":"host/repo-2","agent":"agent-one","session":"s8"},"done":true,"freedMb":8}}
+{"at":"2026-12-20T06:30:00.000Z","act":{"act":"remove","subject":"folder","target":"/work/App9/run","rule":"test-folders","maker":{"app":"App0","company":"Co1","type":"t","source":"host/repo-0","agent":"agent-one","session":"s9"},"done":true,"freedBytes":9000}}
+{"at":"2026-12-20T07:50:00.000Z","disk":{"lowestBytes":62000000000}}
+{"at":"2026-12-20T07:00:00.000Z","act":{"act":"end","subject":"process","target":"910 (App10 helper)","rule":"idle-server","maker":{"app":"App1","company":"Co0","type":"t","source":"host/repo-1","agent":"agent-one","session":"s10"},"done":true,"freedMb":10}}
+{"at":"2026-12-20T07:10:00.000Z","act":{"act":"remove","subject":"folder","target":"/work/App11/run","rule":"dead-run","maker":{"app":"App2","company":"Co1","type":"t","source":"host/repo-2","agent":"agent-one","session":"s11"},"done":true,"freedBytes":11000}}
+{"at":"2026-12-20T07:20:00.000Z","act":{"act":"end","subject":"process","target":"912 (App12 helper)","rule":"test-folders","maker":{"app":"App0","company":"Co0","type":"t","source":"host/repo-0","agent":"agent-one","session":"s12"},"done":true,"freedMb":12}}
+{"at":"2026-12-20T07:30:00.000Z","act":{"act":"remove","subject":"folder","target":"/work/App13/run","rule":"idle-server","maker":{"app":"App1","company":"Co1","type":"t","source":"host/repo-1","agent":"agent-one","session":"s13"},"done":true,"freedBytes":13000}}
+{"at":"2026-12-20T08:50:00.000Z","disk":{"lowestBytes":58000000000}}
+{"at":"2026-12-20T09:50:00.000Z","disk":{"lowestBytes":54000000000}}
