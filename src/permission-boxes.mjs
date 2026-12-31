@@ -19,7 +19,12 @@ export function countBoxes(windows) {
 	return windows.filter((w) => w?.owner === BOX_OWNER && OURS.test(String(w.name ?? ""))).length;
 }
 
-const osascript = () => execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", SCRIPT], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
+// A test never starts the real window list (test/_lib/hermetic-env.mjs): it injects `run`.
+const osascript = () => {
+	if (process.env.SWARMJANITOR_NO_REAL_BOXES === "1") throw new Error("the real window list is refused under a test");
+	return listWindows();
+};
+const listWindows = () => execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", SCRIPT], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
 
 /** The number of boxes on screen now, or `null` when the window list cannot be read. */
 export function readBoxes({ run = osascript } = {}) {
