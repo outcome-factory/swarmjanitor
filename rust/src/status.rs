@@ -1,0 +1,312 @@
+//! The status file of a walk: `status.json` in the settings folder, in the format `src/status.mjs` writes, so the light
+//! app and the outside check (`src/outside-check.mjs`) read it as they read the Node file. One row for each agent,
+//! session and kind (the rule that found the folder) holds a count for each state and the first folders of each state.
+//!
+//! Memory is bounded, never by the number of folders: a row keeps counts and at most `LIST_MAX` paths of a state, the file
+//! lists at most `LIST_TOTAL` paths of a state over all rows, and at most `ROWS_MAX` rows hold a session (a later session
+//! is counted in the row of its agent and kind with no session). Each folder is added as the walk judges it and dropped.
+//! The file goes out through `replace`, one row at a time, never as one string.
+//!
+//! Only the engine the setting names writes it: the loop builds a `Status` only while `settings.json` says rust.
+
+use crate::log::{iso, json_string};
+use crate::types::Verdict;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+
+/// The file the app reads.
+pub const FILE: &str = "status.json";
+
+/// The most folders one state of one row lists; its count holds them all.
+pub const LIST_MAX: usize = 20;
+/// The most folders one state lists over all rows.
+pub const LIST_TOTAL: usize = 200;
+/// The most rows that name a session.
+pub const ROWS_MAX: usize = 200;
+/// The most time one status spends sizing the folders left alone.
+const SIZE_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The states of a folder, in the order the file writes them.
+const STATES: [&str; 4] = ["clearable", "backstop", "never", "kept"];
+
+/// The text of the Node judge's keep for a folder no owner knows and that changed lately (`BACKSTOP_KEEP`).
+const BACKSTOP_WORDS: &str = "no owner is known";
+
+type Key = (Option<String>, Option<String>, String);
+
+#[derive(Default)]
+struct Row {
+    counts: [u64; 4],
+    alive: u64,
+    lists: [Vec<String>; 4],
+    /// The bytes of the listed folders of a state that were sized, and how many were.
+    bytes: [u64; 4],
+    sized: [u64; 4],
+}
+
+/// The rows of one walk.
+#[derive(Default)]
+pub struct Status {
+    rows: BTreeMap<Key, Row>,
+    listed: [usize; 4],
+    sessions: usize,
+}
+
+/// The state of one verdict, as `stateOf` of `src/status.mjs`: questions 5 and 6 are never cleared, a keep of the
+/// question 7 that names no owner waits for the backstop, any other keep is kept, and no keep is clearable.
+fn state_of(verdict: &Verdict, question: u8) -> usize {
+    match verdict {
+        Verdict::Remove(_) => 0,
+        Verdict::Keep(why) | Verdict::Pause(why) => match question {
+            7 if why.starts_with(BACKSTOP_WORDS) => 1,
+            5 | 6 => 2,
+            _ => 3,
+        },
+    }
+}
+
+impl Status {
+    /// Adds one folder the judge answered. `owner` is the agent and session the owner reader named; a folder of no rule is
+    /// no one's and is left out, as in Node.
+    pub fn seen(
+        &mut self,
+        path: &str,
+        rule: Option<&str>,
+        owner: Option<(String, String)>,
+        verdict: &Verdict,
+        question: u8,
+    ) {
+        let state = state_of(verdict, question);
+        self.add(path, rule, owner, state, state == 3 && question == 2);
+    }
+
+    /// Adds one folder the cache answered with a keep, which no judge was asked about this walk: it is kept.
+    pub fn held(&mut self, path: &str, rule: Option<&str>) {
+        self.add(path, rule, None, 3, false);
+    }
+
+    fn add(
+        &mut self,
+        path: &str,
+        rule: Option<&str>,
+        owner: Option<(String, String)>,
+        state: usize,
+        alive: bool,
+    ) {
+        let Some(rule) = rule else { return };
+        let (agent, session) = match owner {
+            Some((a, s)) => (Some(a), Some(s)),
+            None => (None, None),
+        };
+        let mut key = (agent.clone(), session, rule.to_string());
+        if !self.rows.contains_key(&key) {
+            if self.sessions >= ROWS_MAX {
+                key = (agent, None, rule.to_string());
+            } else {
+                self.sessions += 1;
+            }
+        }
+        let row = self.rows.entry(key).or_default();
+        row.counts[state] += 1;
+        row.alive += u64::from(alive);
+        if row.lists[state].len() < LIST_MAX && self.listed[state] < LIST_TOTAL {
+            row.lists[state].push(path.to_string());
+            self.listed[state] += 1;
+        }
+    }
+
+    /// Sizes the listed folders left alone (every state but clearable) with `size`, as `du` counts, for at most `SIZE_BUDGET`
+    /// in all: a folder inside another listed one counts once, in the outer one, and counts as sized. A folder past the
+    /// budget stays unsized, so the sum is then no whole number: the readers give none until every folder has a size.
+    fn size_left(&mut self, size: &dyn Fn(&Path) -> Option<u64>) {
+        let start = std::time::Instant::now();
+        let left: std::collections::BTreeSet<String> = self
+            .rows
+            .values()
+            .flat_map(|r| r.lists[1..].iter().flatten().cloned())
+            .collect();
+        let inside = |p: &str| {
+            let mut end = p.len();
+            while let Some(i) = p[..end].rfind('/') {
+                if i > 0 && left.contains(&p[..i]) {
+                    return true;
+                }
+                end = i;
+            }
+            false
+        };
+        for row in self.rows.values_mut() {
+            for state in 1..4 {
+                for p in &row.lists[state] {
+                    if inside(p) {
+                        row.sized[state] += 1;
+                    } else if start.elapsed() < SIZE_BUDGET {
+                        if let Some(n) = size(Path::new(p)) {
+                            row.bytes[state] += n;
+                            row.sized[state] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes `status.json` whole in `dir`, with `at` the time in milliseconds. A file that cannot be written is left as it was.
+    pub fn write(
+        &mut self,
+        dir: &Path,
+        at_ms: i64,
+        size: &dyn Fn(&Path) -> Option<u64>,
+    ) -> std::io::Result<()> {
+        self.size_left(size);
+        crate::replace::replace(&dir.join(FILE), |out| {
+            write!(out, "{{\"at\":\"{}\",\"rows\":[", iso(at_ms))?;
+            for (i, (key, row)) in self.rows.iter().enumerate() {
+                let mut line = String::new();
+                if i > 0 {
+                    line.push(',');
+                }
+                row_json(key, row, &mut line);
+                out.write_all(line.as_bytes())?;
+            }
+            out.write_all(b"]}\n")
+        })
+    }
+}
+
+fn opt(v: &Option<String>, out: &mut String) {
+    match v {
+        Some(s) => json_string(s, out),
+        None => out.push_str("null"),
+    }
+}
+
+fn row_json(key: &Key, row: &Row, out: &mut String) {
+    out.push_str("{\"agent\":");
+    opt(&key.0, out);
+    out.push_str(",\"session\":");
+    opt(&key.1, out);
+    out.push_str(",\"kind\":");
+    json_string(&key.2, out);
+    let pairs = |n: &[u64; 4]| {
+        STATES
+            .iter()
+            .zip(n)
+            .map(|(s, n)| format!("\"{s}\":{n}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    out.push_str(",\"counts\":{");
+    out.push_str(
+        &STATES
+            .iter()
+            .zip(row.counts)
+            .map(|(s, n)| format!("\"{s}\":{n}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    out.push_str(&format!(
+        "}},\"alive\":{},\"bytes\":{{{}}},\"sized\":{{{}}}",
+        row.alive,
+        pairs(&row.bytes),
+        pairs(&row.sized)
+    ));
+    for (s, list) in STATES.iter().zip(&row.lists) {
+        out.push_str(&format!(",\"{s}\":["));
+        for (i, p) in list.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            json_string(p, out);
+        }
+        out.push(']');
+    }
+    out.push_str(",\"reasons\":[],\"why\":{");
+    for (i, (s, list)) in STATES.iter().zip(&row.lists).enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let nulls = vec!["null"; list.len()].join(",");
+        out.push_str(&format!("\"{s}\":[{nulls}]"));
+    }
+    out.push_str("}}");
+}
+
+/// A shared handle on the walk's `Status`, so the walk's several steps add to one. Off (the default) it holds nothing and
+/// every call does nothing: a walk of an engine the setting does not name keeps no status.
+#[derive(Clone, Default)]
+pub struct Sink(Option<std::rc::Rc<std::cell::RefCell<Status>>>);
+
+impl Sink {
+    pub fn on() -> Sink {
+        Sink(Some(Default::default()))
+    }
+
+    pub fn seen(
+        &self,
+        path: &str,
+        rule: Option<&str>,
+        owner: Option<(String, String)>,
+        verdict: &Verdict,
+        question: u8,
+    ) {
+        if let Some(s) = &self.0 {
+            s.borrow_mut().seen(path, rule, owner, verdict, question);
+        }
+    }
+
+    pub fn held(&self, path: &str, rule: Option<&str>) {
+        if let Some(s) = &self.0 {
+            s.borrow_mut().held(path, rule);
+        }
+    }
+
+    /// Writes the file when the sink is on.
+    pub fn write(&self, dir: &Path, at_ms: i64, size: &dyn Fn(&Path) -> Option<u64>) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|s| s.borrow_mut().write(dir, at_ms, size).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remove_is_clearable_and_a_keep_is_by_its_question() {
+        assert_eq!(state_of(&Verdict::Remove("x".into()), 0), 0);
+        assert_eq!(
+            state_of(&Verdict::keep("no owner is known and it changed"), 7),
+            1
+        );
+        assert_eq!(state_of(&Verdict::keep("protected"), 5), 2);
+        assert_eq!(state_of(&Verdict::keep("alive"), 2), 3);
+    }
+
+    #[test]
+    fn lists_and_rows_stay_bounded() {
+        let mut s = Status::default();
+        for i in 0..1000 {
+            s.seen(
+                &format!("/p/{i}"),
+                Some("r"),
+                Some(("a".into(), format!("s{i}"))),
+                &Verdict::Remove("x".into()),
+                0,
+            );
+        }
+        assert!(s.rows.len() <= ROWS_MAX + 1);
+        assert!(s.listed[0] <= LIST_TOTAL);
+        let total: u64 = s.rows.values().map(|r| r.counts[0]).sum();
+        assert_eq!(total, 1000);
+    }
+
+    #[test]
+    fn a_folder_of_no_rule_is_left_out() {
+        let mut s = Status::default();
+        s.seen("/p", None, None, &Verdict::Remove("x".into()), 0);
+        assert!(s.rows.is_empty());
+    }
+}

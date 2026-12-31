@@ -17,7 +17,7 @@ use crate::readings::Pressure;
 use crate::readings::Source;
 use crate::report::Report;
 use crate::slow::{
-    record_judged as record_checked, slow_pass_with, Candidate, Look as SlowLook, SlowPass,
+    record_judged as record_checked, slow_pass_noting, Candidate, Look as SlowLook, SlowPass,
 };
 use crate::spellfile;
 use crate::spells::{MemorySpells, Seen};
@@ -408,6 +408,8 @@ struct Tally {
     reused: i64,
     /// The folders kept, by the reason the judge gave.
     reasons: BTreeMap<String, i64>,
+    /// The status of this walk, when the engine the setting names writes it.
+    status: crate::status::Sink,
 }
 
 /// The reason of a keep as a short group name: the judge's words up to the first `:` or `(`, so folders kept for the
@@ -471,6 +473,7 @@ impl Tally {
                     "kept by an earlier walk",
                     rule_of(path).as_deref(),
                 );
+                self.status.held(path, rule_of(path).as_deref());
                 continue;
             }
             if !self.begun {
@@ -481,7 +484,9 @@ impl Tally {
             pacer.before_folder();
             self.judged += 1;
             let rule = rule_of(path);
-            let answer = j.ask_rule(path, rule.as_deref()).0;
+            let (answer, question) = j.ask_rule(path, rule.as_deref());
+            self.status
+                .seen(path, rule.as_deref(), j.owner_of(path), &answer, question);
             if let Some(node) = part.node_keeps.get(path) {
                 report.compare(path, node, &answer, folder_print(path).as_deref());
             }
@@ -705,6 +710,20 @@ fn walk_once<W: Write>(
         rule_of: &rule_of,
     });
     let mut slow = SlowPass::default();
+    // The status file is the walk's, written by the engine the setting names (read again where it is written).
+    let status_dir = job
+        .cache_file
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(std::path::Path::to_path_buf);
+    let status = if status_dir
+        .as_deref()
+        .is_some_and(|d| crate::engineswitch::read_engine(d) == crate::engineswitch::Engine::Rust)
+    {
+        crate::status::Sink::on()
+    } else {
+        crate::status::Sink::default()
+    };
     trace("pre-judge");
     let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own, mut reused) =
         (0i64, 0i64, 0i64, 0i64, 0i64);
@@ -719,6 +738,7 @@ fn walk_once<W: Write>(
         let mut tally = Tally {
             record: job.cache_file.is_some(),
             kept_at: std::mem::take(kept_at),
+            status: status.clone(),
             ..Tally::default()
         };
         let file = job.cache_file.clone();
@@ -742,7 +762,14 @@ fn walk_once<W: Write>(
                 }
                 let candidates = named.into_iter().map(candidate);
                 let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
-                let part = slow_pass_with(candidates, &mut kept, now, &mut pacer, look.as_ref());
+                let part = slow_pass_noting(
+                    candidates,
+                    &mut kept,
+                    now,
+                    &mut pacer,
+                    look.as_ref(),
+                    &mut |p| status.held(p, rule_of(p).as_deref()),
+                );
                 tally.take(
                     (&mut job.judge, &mut *job.hot, &mut rest_c),
                     part,
@@ -762,12 +789,13 @@ fn walk_once<W: Write>(
             }
             let candidates = std::mem::take(batch).into_iter().map(candidate);
             let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
-            let part = slow_pass_with(
+            let part = slow_pass_noting(
                 candidates,
                 &mut Verdicts::default(),
                 now,
                 &mut pacer,
                 look.as_ref(),
+                &mut |p| status.held(p, rule_of(p).as_deref()),
             );
             tally.take(
                 (&mut job.judge, &mut *job.hot, &mut rest_c),
@@ -815,12 +843,13 @@ fn walk_once<W: Write>(
             &mut |p| all_paths.push(p),
         );
         let mut pacer = Pacer::new(&mut *job.hot, &mut rest_c);
-        slow = slow_pass_with(
+        slow = slow_pass_noting(
             all_paths.into_iter().map(candidate),
             &mut verdicts,
             now,
             &mut pacer,
             look.as_ref(),
+            &mut |p| status.held(p, rule_of(p).as_deref()),
         );
         // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
         // the look cannot be read). A folder let go is removed by the judge's act, which logs one act line.
@@ -835,6 +864,7 @@ fn walk_once<W: Write>(
                 let before = owns.then(|| folder_print(path)).flatten();
                 let rule = rule_of(path);
                 let answer = j.ask_rule(path, rule.as_deref());
+                status.seen(path, rule.as_deref(), j.owner_of(path), &answer.0, answer.1);
                 if let Some(node) = slow.node_keeps.get(path) {
                     report.compare(path, node, &answer.0, folder_print(path).as_deref());
                 }
@@ -925,6 +955,12 @@ fn walk_once<W: Write>(
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
+    // A switch to Node during the walk leaves the file to Node.
+    if let Some(dir) = status_dir.as_deref().filter(|d| {
+        any_found && crate::engineswitch::read_engine(d) == crate::engineswitch::Engine::Rust
+    }) {
+        status.write(dir, now_ms(), &crate::clean::tree_bytes);
+    }
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
