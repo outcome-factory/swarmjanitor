@@ -118,6 +118,7 @@ and `_peak` values are the highest in that time). Every value is a count or a ti
 | `hot_spells_ended` | times the verdict went from hot to cool |
 | `agents_run` | acts done on items an agent left (a count only: never the app, source, session or path) |
 | `fleet_size_max` | the most processes the engine read in one fast run |
+| `gb_freed` | the disk space the removals freed in that time, in whole gigabytes (rounded down; 0 when nothing was freed); a size only: never a path, name or file list |
 
 #### `$exception`
 
