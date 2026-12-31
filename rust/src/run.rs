@@ -1631,6 +1631,20 @@ fn run_inner<W: Write>(
                 hot_since = false;
             }
         }
+        // The second look at each removal and stop (`removalcheck.rs`), only while this engine is the one that cleans.
+        if let Some(c) = procs
+            .as_ref()
+            .and_then(|p| p.look.as_ref())
+            .and_then(|l| l.cleaner.as_ref())
+            .filter(|_| !preview)
+        {
+            c.borrow_mut().second_look(now_ms(), &mut || {
+                let uid = crate::current_uid();
+                let mut list = crate::readings::processes_where(&|_| true);
+                crate::readings::command_lines_where(&mut list, &|p| p.uid == uid);
+                list
+            });
+        }
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             // A pass the app asked for (`POST /v1/run`) is one normal pass now, as the turn that comes every `every_turns`.
