@@ -72,6 +72,15 @@
 		{ "match": "(^|/)gh( |$)|/gh/", "app": "GitHub CLI", "company": "GitHub" },
 		{ "match": "/\\.docker|docker\\.app|(^|/)docker( |$)", "app": "Docker", "company": "Docker" },
 		{ "match": "(^|/)(vitest|jest)( |$)", "app": "Node test runner", "company": "OpenJS Foundation" },
+		{ "match": "/\\.outcome-factory(/|$)", "app": "Outcome Factory", "company": "Outcome Factory", "fallback": true },
+		{ "match": "(^|/)bash( |$)", "app": "Bash", "company": "GNU Project" },
+		{ "match": "^/(usr/)?bin/(sleep|tee)( |$)", "app": "macOS command", "company": "Apple" },
+		{ "match": "(^|/)limactl( |$)", "app": "Lima", "company": "Lima" },
+		{ "match": "(^|/)(postgres|postmaster)( |$)", "app": "PostgreSQL", "company": "PostgreSQL Global Development Group" },
+		{ "match": "/1password|(^|/)op( |$)", "app": "1Password", "company": "1Password" },
+		{ "match": "(^|/)ssh(-agent)?( |$)", "app": "OpenSSH", "company": "OpenBSD Project" },
+		{ "match": "tailscale|ipnextension", "app": "Tailscale", "company": "Tailscale" },
+		{ "match": "(^|/)monit( |$)", "app": "Monit", "company": "Tildeslash" },
 		{ "match": "(^|/)node( |$)", "app": "Node", "company": "OpenJS Foundation" },
 		{ "match": "(^|/)python[0-9.]*( |$)", "app": "Python", "company": "Python Software Foundation" }
 	]

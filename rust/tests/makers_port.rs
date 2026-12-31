@@ -29,6 +29,22 @@ fn each_planted_folder_has_the_maker_node_gives() {
 }
 
 #[test]
+fn each_planted_process_has_the_maker_node_gives() {
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/maker-process-expected.json"),
+    )
+    .unwrap();
+    let cases = json::parse(&text).unwrap();
+    assert!(cases.arr().len() > 5);
+    for c in cases.arr() {
+        let s = |k: &str| c.get(k).and_then(Json::as_str).unwrap().to_string();
+        let (rule, command) = (s("rule"), s("command"));
+        let got = maker_of(true, &command, &rule, |_| "unknown".to_string()).render();
+        assert_eq!(got, c.get("maker").unwrap().render(), "{command}");
+    }
+}
+
+#[test]
 fn the_source_is_the_origin_remote_of_a_checkout_or_a_linked_worktree() {
     let root = std::env::temp_dir().join(format!("sj-maker-src-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
