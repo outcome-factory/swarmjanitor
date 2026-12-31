@@ -747,6 +747,7 @@ pub fn trace(l: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the loop's parts, and the level it last read
 fn walk_once<W: Write>(
     log: &mut Log<W>,
     walker: &mut Walker,
@@ -755,6 +756,7 @@ fn walk_once<W: Write>(
     kept_at: &mut HashMap<u64, i64>,
     choice: &mut Choice,
     finds: Option<&mut crate::finds::FindCache>,
+    level_now: i32,
 ) -> WalkEnd {
     let cpu0 = crate::cpu_ms();
     let started = std::time::Instant::now();
@@ -1298,7 +1300,7 @@ fn walk_once<W: Write>(
             "peakBytes",
             Value::Int(crate::report::Reading::take().peak as i64),
         ),
-        ("pressure", Value::Str(pressure_name((pacer.level)()))),
+        ("memoryPressure", Value::Str(pressure_name(level_now))),
         ("removed", Value::Int(removed as i64)),
         ("build", Value::Str(VERSION)),
     ]);
@@ -1318,11 +1320,11 @@ struct WalkEnd {
 }
 
 /// The memory pressure level as the `walk` line names it.
-fn pressure_name(level: Option<i32>) -> &'static str {
+fn pressure_name(level: i32) -> &'static str {
     match level {
-        Some(1) => "normal",
-        Some(2) => "warn",
-        Some(4) => "critical",
+        1 => "normal",
+        2 => "warn",
+        4 => "critical",
         _ => "unknown",
     }
 }
@@ -1670,6 +1672,7 @@ fn run_inner<W: Write>(
                     &mut kept_at,
                     &mut choice,
                     finds.as_mut(),
+                    last_level,
                 );
                 crate::api::note_pass(false);
                 if let Some(a) = alarms.as_mut() {
@@ -2184,7 +2187,7 @@ mod tests {
         for key in [
             "\"ms\":",
             "\"peakBytes\":",
-            "\"pressure\":\"unknown\"",
+            "\"memoryPressure\":\"normal\"",
             "\"removed\":0",
             "\"build\":",
         ] {
@@ -2299,6 +2302,7 @@ mod tests {
             &mut HashMap::new(),
             &mut choice,
             None,
+            1,
         );
         assert!(added.get() >= 2, "the walk rested {} times", added.get());
         let out = std::fs::read_to_string(dir.join(crate::choice::OUT)).unwrap();
