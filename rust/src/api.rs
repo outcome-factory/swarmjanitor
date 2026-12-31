@@ -1032,8 +1032,8 @@ impl Api {
                     set("diskFreedBytes", n(r.freed_bytes));
                     set("memoryFreedMb", n(r.freed_mb));
                     set("cpuFreed", n(r.freed_cpu));
-                    set("ownMemoryMb", on(r.peak_mb));
-                    set("ownCpuPct", on(r.mean_cpu));
+                    set("ownMemoryMb", on(r.median_mb));
+                    set("ownCpuPct", on(r.median_cpu));
                     set("processesStopped", n(r.ended));
                     set("stepIns", n(r.ended + r.paused + r.removed));
                     set("hotTimes", n(r.spells));
