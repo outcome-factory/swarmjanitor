@@ -834,7 +834,11 @@ fn walk_numbers(status: Option<&Json>) -> Result<(f64, Option<f64>), String> {
         for st in ["backstop", "never", "kept"] {
             bytes += finite(get(field(row, "bytes"), st)).unwrap_or(0.0);
             sized += finite(get(field(row, "sized"), st)).unwrap_or(0.0);
-            found += finite(get(field(row, "counts"), st)).unwrap_or(0.0);
+            // The walk sizes only the folders it lists: the sum is whole when every listed one has a size.
+            found += match field(row, st) {
+                Some(Json::Arr(a)) => a.len() as f64,
+                _ => finite(get(field(row, "counts"), st)).unwrap_or(0.0),
+            };
         }
     }
     let gb = (sized != 0.0 && sized >= found).then(|| js_round(bytes / 1e9 * 100.0) / 100.0);
@@ -889,7 +893,6 @@ pub trait Probes {
 /// What a command printed, and whether it ended well; `None` when it did not start.
 struct Ran {
     ok: bool,
-    code: Option<i32>,
     out: String,
 }
 
@@ -923,7 +926,6 @@ fn run_program(bin: &str, args: &[&str], timeout: Duration) -> Option<Ran> {
     let out = reader.join().unwrap_or_default();
     Some(Ran {
         ok: status.is_some_and(|s| s.success()),
-        code: status.and_then(|s| s.code()),
         out,
     })
 }
@@ -991,6 +993,25 @@ pub fn parse_du(out: &str) -> HashMap<String, f64> {
 pub struct SystemProbes;
 
 const PROGRAM_TIMEOUT: Duration = Duration::from_secs(30);
+const LSOF_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The id of the Rust engine in `ps -axo pid=,command=` lines: the program named `swarmjanitor-rs` that was started
+/// with `--dir <dir>`.
+pub fn engine_pid_from_ps(out: &str, dir: &str) -> Option<f64> {
+    let want = format!("--dir {dir}");
+    for l in out.split('\n') {
+        let t = l.trim_start_matches(js_space);
+        let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+        let rest = t[digits..].trim_start_matches(js_space);
+        let program = rest.split(' ').next().unwrap_or("");
+        let named = program.rsplit('/').next() == Some("swarmjanitor-rs");
+        let args = rest[program.len()..].trim_start_matches(' ');
+        if digits > 0 && named && (args == want || args.starts_with(&format!("{want} "))) {
+            return Some(js_number(&t[..digits]));
+        }
+    }
+    None
+}
 
 fn ps_once(pid: &str) -> Option<(f64, Option<f64>)> {
     let r = run_program(
@@ -1019,9 +1040,11 @@ impl Probes for SystemProbes {
     fn usage(&self, pid: f64) -> Option<Usage> {
         let id = num_str(pid);
         let (_, first_cpu) = ps_once(&id)?;
+        // Each time is taken when its `ps` has answered, so a slow start of a low-priority job leaves the window true.
         let t0 = Instant::now();
         std::thread::sleep(Duration::from_millis(SELF_WINDOW_MS));
         let (rss_mb, last_cpu) = ps_once(&id)?;
+        let window_sec = t0.elapsed().as_millis() as f64 / 1000.0;
         let footprint_mb = run_program("footprint", &["-p", &id], PROGRAM_TIMEOUT)
             .filter(|r| r.ok)
             .and_then(|r| parse_footprint(&r.out))
@@ -1031,7 +1054,7 @@ impl Probes for SystemProbes {
             footprint_mb,
             // A time `ps` did not print counts as 0, as `null - null` does in JavaScript.
             window_cpu_sec: last_cpu.unwrap_or(0.0) - first_cpu.unwrap_or(0.0),
-            window_sec: t0.elapsed().as_millis() as f64 / 1000.0,
+            window_sec,
         })
     }
     fn size_kb(&self, paths: &[String]) -> HashMap<String, f64> {
@@ -1043,17 +1066,23 @@ impl Probes for SystemProbes {
     fn engine_pid(&self, dir: &Path) -> Option<f64> {
         let lock = dir.join("rust.lock");
         let lock = lock.to_str()?;
-        let r = run_program(
-            "/usr/sbin/lsof",
-            &["-n", "-P", "-w", "-t", lock],
-            Duration::from_secs(20),
-        )?;
-        // lsof exits 1 with no output when no program holds the file.
-        if !r.ok && r.out.is_empty() && r.code != Some(1) {
-            return None;
+        // A job at the lowest priority can be slow to start a program, so `lsof` gets a long time and one more try.
+        for _ in 0..2 {
+            let r = run_program(
+                "/usr/sbin/lsof",
+                &["-n", "-P", "-w", "-t", lock],
+                LSOF_TIMEOUT,
+            );
+            if let Some(r) = r {
+                let pid = js_number(r.out.split('\n').next().unwrap_or(""));
+                if pid > 0.0 {
+                    return Some(pid);
+                }
+            }
         }
-        let pid = js_number(r.out.split('\n').next().unwrap_or(""));
-        (pid > 0.0).then_some(pid)
+        // `lsof` named no program: the engine is the one program of its name that was given this folder.
+        let r = run_program("ps", &["-axo", "pid=,command="], PROGRAM_TIMEOUT)?;
+        engine_pid_from_ps(&r.out, dir.to_str()?)
     }
     fn now(&self) -> i64 {
         std::time::SystemTime::now()
@@ -1343,8 +1372,23 @@ fn outside_numbers(dir: &Path, from: f64, to: f64, probes: &dyn Probes) -> Resul
     let counted = rows.iter().fold(0.0, |n, r| {
         n + finite(get(field(r, "counts"), "clearable")).unwrap_or(0.0)
     });
-    let still_there = listed.iter().filter(|p| exists(Some(p))).count();
     let at = date_parse(get(status.as_ref(), "at"));
+    // A listed folder the engine removed after the walk was missed by the walk too: it counts with the folders still
+    // there, so both sides count the folders the walk found.
+    let removed_since: HashSet<&str> = removes
+        .iter()
+        .filter(|&&n| t_of(n) >= at)
+        .filter_map(|&n| match get(act(n), "target") {
+            Some(Json::Str(p)) => Some(p.as_str()),
+            _ => None,
+        })
+        .collect();
+    let still_there = listed
+        .iter()
+        .filter(|p| {
+            exists(Some(p)) || matches!(p, Json::Str(s) if removed_since.contains(s.as_str()))
+        })
+        .count();
     let walked = at >= from && at <= to;
     let usage = probes.engine_pid(dir).and_then(|pid| probes.usage(pid));
 
@@ -1665,6 +1709,13 @@ mod tests {
         format!(
             "{{\"at\":\"{}\",\"act\":{{\"done\":true,{a}}}}}",
             iso(NOW - h * H)
+        )
+    }
+
+    fn act_at(at_ms: i64, a: &str) -> String {
+        format!(
+            "{{\"at\":\"{}\",\"act\":{{\"done\":true,{a}}}}}",
+            iso(at_ms)
         )
     }
 
@@ -2005,6 +2056,117 @@ mod tests {
         assert_eq!(by(&r, "left-alone").outside, Some(3.07));
         assert_eq!(by(&r, "left-alone").rust, Some(3.07));
         assert!(by(&r, "left-alone").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn status_text(
+        at_min: i64,
+        clearable: &str,
+        counts_clear: u32,
+        kept: &str,
+        counts_kept: u32,
+        sized_kept: u32,
+        bytes_kept: u64,
+    ) -> String {
+        format!("{{\"at\":\"{}\",\"rows\":[{{\"agent\":null,\"session\":null,\"kind\":\"temp-entries\",\"counts\":{{\"clearable\":{counts_clear},\"backstop\":0,\"never\":0,\"kept\":{counts_kept}}},\"alive\":0,\"bytes\":{{\"clearable\":0,\"backstop\":0,\"never\":0,\"kept\":{bytes_kept}}},\"sized\":{{\"clearable\":0,\"backstop\":0,\"never\":0,\"kept\":{sized_kept}}},\"clearable\":{clearable},\"backstop\":[],\"never\":[],\"kept\":{kept},\"reasons\":[],\"why\":{{}}}}]}}\n", iso(NOW - at_min * 60_000))
+    }
+
+    #[test]
+    fn left_alone_has_a_value_on_both_sides_when_the_walk_lists_fewer_folders_than_it_counts() {
+        // The walk counts 50,000 kept folders, lists 2 and sizes the 2 it lists: both sides read those 2.
+        let dir = full_setup("leftlist");
+        let text = status_text(10, "[]", 0, "[\"/k/1\",\"/k/2\"]", 50_000, 2, 3_072_000_000);
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let r = check(&dir, &machine());
+        assert_eq!(by(&r, "left-alone").rust, Some(3.07));
+        assert_eq!(by(&r, "left-alone").outside, Some(3.07));
+        assert!(by(&r, "left-alone").ok);
+        // One listed folder with no size keeps the app's reading empty, as before.
+        let text = status_text(10, "[]", 0, "[\"/k/1\",\"/k/2\"]", 50_000, 1, 2_048_000_000);
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let r = check(&dir, &machine());
+        assert_eq!(by(&r, "left-alone").rust, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missed_counts_a_listed_folder_the_engine_removed_after_the_walk_as_a_folder_the_walk_found()
+    {
+        // The walk found 166 and listed 4; 2 of the 4 were removed after the walk, 1 more went by other means.
+        let dir = full_setup("missedsince");
+        add_lines(
+            &dir,
+            "rust.log",
+            &[
+                act_at(NOW - 5 * 60_000, "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/c/1\",\"freedBytes\":1"),
+                act_at(NOW - 4 * 60_000, "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/c/2\",\"freedBytes\":1"),
+            ],
+        );
+        let text = status_text(
+            10,
+            "[\"/c/1\",\"/c/2\",\"/c/3\",\"/c/4\"]",
+            166,
+            "[]",
+            0,
+            0,
+            0,
+        );
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let probes = Fake {
+            exists: |p| p == "/c/3",
+            ..machine()
+        };
+        let r = check(&dir, &probes);
+        // 3 of 4 listed were there at the walk: 3 / 4 of 166, rounded.
+        assert_eq!(by(&r, "missed").outside, Some(125.0));
+        assert_eq!(by(&r, "missed").rust, Some(166.0));
+        // A folder removed before the walk does not count as found by it.
+        let text = status_text(
+            2,
+            "[\"/c/1\",\"/c/2\",\"/c/3\",\"/c/4\"]",
+            166,
+            "[]",
+            0,
+            0,
+            0,
+        );
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "missed").outside, Some(42.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_engine_is_found_by_its_name_and_folder_when_lsof_names_no_program() {
+        let out = "  501 /sbin/launchd\n 29388 /x/rust/target/release/swarmjanitor-rs --dir /h/.sj --roots-from-cache yes\n 29390 /x/swarmjanitor-rs --dir /h/other\n 29391 grep swarmjanitor-rs --dir /h/.sj\n";
+        assert_eq!(engine_pid_from_ps(out, "/h/.sj"), Some(29388.0));
+        assert_eq!(engine_pid_from_ps(out, "/h/none"), None);
+        assert_eq!(engine_pid_from_ps("", "/h/.sj"), None);
+    }
+
+    #[test]
+    fn memory_and_processor_are_read_from_one_reading_of_the_engine_by_id() {
+        let dir = setup("usage");
+        let probes = Fake {
+            usage: Some(Usage {
+                rss_mb: 80.0,
+                footprint_mb: 46.84,
+                window_cpu_sec: 3.624,
+                window_sec: 60.0,
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "memory-used").outside, Some(47.0));
+        assert_eq!(by(&r, "processor-used").outside, Some(6.04));
+        // With no engine to read, the outside side is empty and never copies the app's own number.
+        let gone = Fake {
+            pid: None,
+            ..fake()
+        };
+        let r = check(&dir, &gone);
+        assert_eq!(by(&r, "memory-used").outside, None);
+        assert_eq!(by(&r, "processor-used").outside, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
