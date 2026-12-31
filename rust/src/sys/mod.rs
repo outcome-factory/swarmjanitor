@@ -859,6 +859,7 @@ extern "C" {
     fn getuid() -> u32;
     fn getppid() -> i32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
+    fn proc_reset_footprint_interval(pid: i32) -> i32;
     fn getpid() -> i32;
     fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
 }
@@ -1156,6 +1157,32 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
     // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
     let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
     (rc == 0).then(|| (buf[2 + 7], buf[2 + 28]))
+}
+
+/// Starts a new footprint interval: the highest footprint `interval_peak_bytes` gives is then the highest since this call.
+#[cfg(target_os = "macos")]
+pub fn reset_footprint_interval() {
+    // SAFETY: the call takes only the process id and writes nothing of ours.
+    unsafe { proc_reset_footprint_interval(getpid()) };
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn reset_footprint_interval() {}
+
+/// The highest physical footprint of this process since the last `reset_footprint_interval` (`ri_interval_max_phys_footprint`,
+/// field 33 of `rusage_info_v4` after the uuid). `None` when it cannot be read, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn interval_peak_bytes() -> Option<u64> {
+    const RUSAGE_INFO_V4: i32 = 4;
+    let mut buf = [0u64; 64];
+    // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
+    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
+    (rc == 0).then(|| buf[2 + 33].max(buf[2 + 7]))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn interval_peak_bytes() -> Option<u64> {
+    None
 }
 
 #[cfg(not(target_os = "macos"))]

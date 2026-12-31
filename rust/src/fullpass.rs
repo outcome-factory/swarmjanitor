@@ -24,6 +24,40 @@ pub struct Pass {
     pub fault: bool,
 }
 
+/// Where a pass reads its own highest footprint from.
+pub trait PeakSource {
+    /// Starts counting the highest footprint again from now.
+    fn reset(&mut self);
+    /// The highest footprint since the last `reset`, in bytes.
+    fn peak_since_reset(&mut self) -> u64;
+}
+
+/// The process itself: on a Mac the footprint interval the kernel keeps (reset at the start of a pass), anywhere else
+/// the highest resident size since the start (a Linux number, never a Mac one).
+pub struct Own;
+
+impl PeakSource for Own {
+    fn reset(&mut self) {
+        crate::sys::reset_footprint_interval();
+    }
+    fn peak_since_reset(&mut self) -> u64 {
+        crate::sys::interval_peak_bytes().unwrap_or_else(|| crate::peak_rss_bytes().max(0) as u64)
+    }
+}
+
+/// The `mb` of a `full-pass` line is the highest footprint of that pass only, never of the whole run: the pass starts a
+/// new interval and the line reads it, so a pass after a larger one reads lower.
+pub struct PassPeak<S: PeakSource>(pub S);
+
+impl<S: PeakSource> PassPeak<S> {
+    pub fn begin(&mut self) {
+        self.0.reset();
+    }
+    pub fn end(&mut self) -> u64 {
+        self.0.peak_since_reset()
+    }
+}
+
 /// The mean processor time of the 63 whole passes of the Node engine kept from before the switch, in ms: the fixed base of
 /// `cpuShare`. The one-hundredth bar is a hundredth of it.
 pub const NODE_MEAN_CPU_MS: f64 = 29_651.0;
@@ -88,6 +122,49 @@ pub fn append_line(dir: &Path, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A source whose highest footprint is the largest of the sizes held since its last reset.
+    struct Fake {
+        now: u64,
+        peak: u64,
+    }
+    impl Fake {
+        fn hold(&mut self, bytes: u64) {
+            self.now = bytes;
+            self.peak = self.peak.max(bytes);
+        }
+    }
+    impl PeakSource for Fake {
+        fn reset(&mut self) {
+            self.peak = self.now;
+        }
+        fn peak_since_reset(&mut self) -> u64 {
+            self.peak
+        }
+    }
+
+    #[test]
+    fn a_pass_after_a_larger_one_reads_lower() {
+        let mut meter = PassPeak(Fake { now: 1, peak: 1 });
+        meter.begin();
+        meter.0.hold(150_000_000);
+        meter.0.hold(2_000_000);
+        assert_eq!(meter.end(), 150_000_000);
+        meter.begin();
+        meter.0.hold(3_000_000);
+        let second = meter.end();
+        assert_eq!(second, 3_000_000);
+        let line = render(
+            0,
+            &Pass {
+                peak_bytes: second,
+                cpu_ms: 1.0,
+                first: false,
+                fault: false,
+            },
+        );
+        assert!(line.contains("\"mb\":2.861,"), "{line}");
+    }
 
     const PASS: Pass = Pass {
         peak_bytes: 2_621_440,

@@ -31,6 +31,8 @@ pub struct SlowPass {
     pub asked: Vec<String>,
     /// With `lean`: the place of each asked candidate in the order the pass saw them, in place of its path.
     pub asked_at: Vec<u32>,
+    /// Without `lean`: for each path of `asked`, whether the cache held a verdict for it (it counts in `differs`).
+    pub asked_had: Vec<bool>,
     /// Candidates the Node engine's cache held a verdict for and this pass could not reproduce (so it asked again).
     pub differs: usize,
     /// The Node keep (its reason and the print stored with it) of each asked candidate that had one of its own, by path:
@@ -138,6 +140,7 @@ pub fn slow_pass_in<'a>(
                 if lean {
                     out.asked_at.push((out.candidates - 1) as u32);
                 } else {
+                    out.asked_had.push(had_verdict);
                     out.asked.push(c.path);
                 }
             }
