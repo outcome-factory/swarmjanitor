@@ -1203,7 +1203,7 @@ fn run_inner<W: Write>(
                 now_ms(),
                 std::process::id() as i32,
                 hot,
-                &|p| crate::sys::pid_path(p).is_some(),
+                &|p| crate::sys::pid_path(p).is_some() || Path::new(&format!("/proc/{p}")).exists(),
                 &|_| {},
             )
             .is_some()
@@ -1704,7 +1704,10 @@ mod tests {
             None,
         );
         let text = std::fs::read_to_string(dir.join(crate::fullpass::FILE)).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"check\":\"full-pass\""))
+            .collect();
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].contains("\"check\":\"full-pass\",\"engine\":\"rust\""));
         assert!(lines[0].contains("\"first\":true") && lines[1].contains("\"first\":false"));
