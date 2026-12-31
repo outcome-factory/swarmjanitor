@@ -35,6 +35,7 @@ const fn c(name: &'static str, usage: &'static str, description: &'static str) -
 pub const COMMANDS: &[Command] = &[
     c("run", "run", "run the background engine (launchd starts it)"),
     c("load-check", "load-check", "load the engine modules and start nothing (update tries a copy)"),
+    c("ensure-programs", "ensure-programs [--auto]", "build the programs this copy needs and load their jobs"),
     c("session-end", "session-end --pid <pid>", "tell the engine a session is ending"),
     c("metrics", "metrics [on|off]", "show or set the anonymous metrics"),
     c("report", "report --before|--since <date> [--from|--to <date>] [--json]", "print the numbers for a window (a date alone is midnight UTC, a date-time alone is local time)"),
