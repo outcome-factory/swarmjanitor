@@ -174,3 +174,20 @@ test("outside check: left-alone is sized in batches over several runs and is emp
 	assert.equal(asked.length, 2, "the next run sizes only the 5 left");
 	assert.equal(asked[1].length, 5);
 });
+
+test("outside check: a status.json in the Rust writer's format gives missed and left-alone on both sides", async () => {
+	const dir = fullSetup();
+	// The file as rust/src/status.rs writes it: null agent and session, the sized folders left alone, nulls in `why`, an empty `reasons`.
+	const bytes = '{"clearable":0,"backstop":0,"never":0,"kept":3072000000}';
+	const sized = '{"clearable":0,"backstop":0,"never":0,"kept":2}';
+	const text = `{"at":"${iso(NOW - 10 * 60_000)}","rows":[{"agent":null,"session":null,"kind":"session-scratch","counts":{"clearable":3,"backstop":0,"never":0,"kept":2},"alive":1,"bytes":${bytes},"sized":${sized},"clearable":["/c/1","/c/2","/c/3"],"backstop":[],"never":[],"kept":["/k/1","/k/2"],"reasons":[],"why":{"clearable":[null,null,null],"backstop":[],"never":[],"kept":[null,null]}}]}\n`;
+	writeFileSync(join(dir, "status.json"), text);
+	const r = await outsideCheck({ dir, now: NOW, probes: machine, write: false });
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	for (const c of ["missed", "left-alone"]) assert.ok(by[c].rust !== null && by[c].outside !== null, `${c}: ${JSON.stringify(by[c])}`);
+	assert.equal(by.missed.rust, 3);
+	assert.equal(by.missed.outside, 3);
+	assert.equal(by["left-alone"].outside, 3.07);
+	assert.equal(by["left-alone"].rust, 3.07);
+	assert.equal(by["left-alone"].ok, true);
+});
