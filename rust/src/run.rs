@@ -1166,6 +1166,8 @@ fn run_inner<W: Write>(
         cpu_ms: 0.0,
         now: now_ms,
     };
+    // Whether the Mac was hot since the last `planted-kept` line.
+    let mut hot_since = false;
     while turns.is_none_or(|n| done < n) {
         // The saved choice facts are judged on their own clock, before the walk, so a long first walk does not hold them.
         choice_turn(log, &mut choice);
@@ -1182,6 +1184,7 @@ fn run_inner<W: Write>(
                 }
             }
             let tick = watch.tick(t, &reading);
+            hot_since |= watch.mem_hot() || watch.cpu_hot();
             for line in &tick.lines {
                 log.write_object(line);
             }
@@ -1190,6 +1193,22 @@ fn run_inner<W: Write>(
             }
             if let Some(line) = cpu_spells.tick(t, watch.cpu_hot(), watch.cpu_over_since()) {
                 log.write_object(&line);
+            }
+        }
+        // The hourly `planted-kept` check (`plantedkept.rs`): due at most once an hour, kept across restarts.
+        if let Some(dir) = report_file.and_then(Path::parent) {
+            let hot = hot_since;
+            if crate::plantedkept::check(
+                dir,
+                now_ms(),
+                std::process::id() as i32,
+                hot,
+                &|p| crate::sys::pid_path(p).is_some(),
+                &|_| {},
+            )
+            .is_some()
+            {
+                hot_since = false;
             }
         }
         if let Some(j) = job.as_mut() {

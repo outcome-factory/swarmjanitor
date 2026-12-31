@@ -1098,12 +1098,16 @@ test("full-pass-ends: a pass cut short by hot memory writes a line with whole fa
 });
 
 test("rust-cleans: with engine rust the Node engine runs no look or judge pass; with engine node it does", async () => {
+	const planted = { asked: 0, dir: null };
 	const run = async (engine) => {
 		const dir = mkdtempSync(join(tmpdir(), "rust-idle-"));
 		writeFileSync(join(dir, "settings.json"), JSON.stringify({ engine }));
 		const lines = [];
 		const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards });
+		// The canary is asked every second; the count of asks that said "plant" must stay 0 while Rust cleans.
+		const canary = { tick: () => (planted.asked++, false), halted: () => false, stop() {} };
+		planted.dir = dir;
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards, canary });
 		try {
 			// The watch ticks each second; the first tick of a node engine starts its fast loop, and a rust one stays idle.
 			await waitFor(() => lines.some((o) => o.loop === "fast") || (engine === "rust" && lines.some((o) => o.verdict)));
@@ -1116,5 +1120,10 @@ test("rust-cleans: with engine rust the Node engine runs no look or judge pass; 
 	};
 	const idle = await run("rust");
 	assert.deepEqual(idle.filter((o) => o.loop === "fast" || o.loop === "slow"), []);
+	// The Node canary is not even asked, so it writes no planted-kept line.
+	assert.equal(planted.asked, 0);
+	assert.equal(existsSync(join(planted.dir, "results.jsonl")) && readFileSync(join(planted.dir, "results.jsonl"), "utf8").includes("planted-kept"), false);
 	assert.ok((await run("node")).some((o) => o.loop === "fast"));
+	// With the setting on node the same canary is asked, so the zero above is the idle, not a missing ask.
+	assert.ok(planted.asked > 0);
 });
