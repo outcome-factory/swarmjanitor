@@ -150,3 +150,34 @@ test("help: a process of the same rule and name ended twice under different pids
 	assert.equal(shown, 22);
 	assert.equal(plain, shown);
 });
+
+// Acts in only one of the two logs, and in both: the panel and the separate reading give the planted totals.
+test("help: the acts of the light version's log count, alone and beside the engine log", () => {
+	const at = (h, m = 0) => new Date(Date.UTC(2026, 11, 24, h, m)).toISOString();
+	const remove = (h, target, bytes) => ({ at: at(h), act: { act: "remove", subject: "folder", rule: "test-folders", target, done: true, freedBytes: bytes, maker: { company: "Gamma Co", source: "host/team/gamma" } } });
+	const end = (h, pid, mb) => ({ at: at(h), act: { act: "end", subject: "process", rule: "stale-servers", target: `${pid} (srv-${pid})`, done: true, freedMb: mb } });
+	const write = (dir, name, lines) => writeFileSync(join(dir, name), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const nodeLines = [{ at: at(2), disk: { lowestBytes: 50 * GB } }, remove(3, "/w/n1", 2 * GB), end(4, 101, 300)];
+	const lightLines = [remove(5, "/w/l1", 4 * GB), end(6, 202, 500), { at: at(7), disk: { lowestBytes: 1 } }];
+	const run = (nodeIn, lightIn) => {
+		const dir = mkdtempSync(join(tmpdir(), "help-"));
+		if (nodeIn.length) write(dir, "engine.log", nodeIn);
+		if (lightIn.length) write(dir, "rust.log", lightIn);
+		const results = compareHelp({ dir, now: NOW, window: "1w" });
+		return { dir, results, plain: plainNumbers(dir, NOW - 7 * 86_400_000, NOW), w: panel(dir) };
+	};
+	// only the light version's log holds acts
+	const only = run([], lightLines);
+	assert.equal(only.plain.space, 4 * GB);
+	assert.equal(only.plain.memory, 500);
+	assert.equal(only.w.space.bytes, 4 * GB);
+	assert.equal(only.w.memory.mb, 500);
+	for (const r of only.results.filter((x) => x.case === "space" || x.case === "memory")) assert.equal(r.ok, true, r.case);
+	// acts in both logs add up
+	const both = run(nodeLines, lightLines);
+	assert.equal(both.plain.space, 6 * GB);
+	assert.equal(both.plain.memory, 800);
+	assert.equal(both.w.space.bytes, 6 * GB);
+	assert.equal(both.w.memory.mb, 800);
+	for (const r of both.results.filter((x) => x.case === "space" || x.case === "memory")) assert.equal(r.ok, true, r.case);
+});

@@ -1,7 +1,7 @@
 // The help check (src/help.mjs, GET /v1/help): works the five numbers out again from the raw engine log with plain sums
 // of its own (nothing of src/help.mjs or src/after.mjs is used for them), asks the API code for the panel's numbers over
 // the same window and compares. `scripts/help-check.mjs` runs it by hand; the engine runs `checkHelp` each hour.
-import { jsonlLog } from "./jsonl-log.mjs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApi } from "./api.mjs";
 import { caseValues, HELP_CASES } from "./help.mjs";
@@ -9,9 +9,29 @@ import { appendResult, readResults } from "./results.mjs";
 const DAY = 86_400_000;
 const WINDOWS = { "6h": 6 * 3_600_000, "1d": DAY, "1w": 7 * DAY, "1mo": 30 * DAY };
 
-/** The five numbers worked out from the raw engine log, in the shape `caseValues` gives (null when empty). */
+// The lines of one log file and its older copy, parsed here with nothing of the panel's readers (src/jsonl-log.mjs, src/after.mjs).
+const rawLines = (file) =>
+	[`${file}.1`, file].flatMap((f) => {
+		if (!existsSync(f)) return [];
+		const out = [];
+		for (const row of readFileSync(f, "utf8").split("\n")) {
+			try {
+				const l = JSON.parse(row);
+				if (l && typeof l === "object" && Number.isFinite(Date.parse(l.at))) out.push(l);
+			} catch {}
+		}
+		return out;
+	});
+
+/** The lines of both logs, oldest first: the Node engine's `engine.log`, and the act, spell and `self` lines of the light version's `rust.log`. */
+function bothLogs(dir) {
+	const light = rawLines(join(dir, "rust.log")).filter((l) => l.act || l.memorySpell || l.cpuSpell || l.self);
+	return [...rawLines(join(dir, "engine.log")), ...light].map((l, i) => [l, i]).sort((a, b) => Date.parse(a[0].at) - Date.parse(b[0].at) || a[1] - b[1]).map(([l]) => l);
+}
+
+/** The five numbers worked out from the raw lines of both logs, in the shape `caseValues` gives (null when empty). */
 export function plainNumbers(dir, from, to) {
-	const all = [...jsonlLog(join(dir, "engine.log")).read()];
+	const all = bothLogs(dir);
 	const t = (l) => Date.parse(l.at);
 	const inside = all.filter((l) => t(l) >= from && t(l) < to);
 	if (!inside.length) return Object.fromEntries(HELP_CASES.map((c) => [c, null]));
