@@ -20,7 +20,7 @@ test("each cause is published while hot and cleared when cool", async () => {
 		processes: async () => [],
 		onFast: async () => {},
 		onSlow: async () => {},
-		onVerdict: (verdict, cause) => seen.push([verdict, cause]),
+		onCause: (cause) => seen.push(cause),
 	});
 	const run = async (seconds, r) => {
 		reading = r;
@@ -37,6 +37,5 @@ test("each cause is published while hot and cleared when cool", async () => {
 	await run(3, mem);
 	await run(61, cpu);
 	await run(3, cool);
-	const changes = seen.filter((s, i) => i === 0 || s.join() !== seen[i - 1].join());
-	assert.deepEqual(changes, [["cool", null], ["hot", "memory"], ["hot", "both"], ["hot", "memory"], ["cool", null], ["hot", "processor"], ["cool", null]]);
+	assert.deepEqual(seen, [null, "memory", "both", "memory", null, "processor", null]);
 });

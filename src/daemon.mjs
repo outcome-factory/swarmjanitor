@@ -663,8 +663,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
 			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},
-		onVerdict: (verdict, cause) => {
-			writeCause(dir, cause);
+		onCause: (cause) => writeCause(dir, cause),
+		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);
 			runNow.verdict(verdict);
 			const { memHot, cpuHot, reading } = engine.state;
