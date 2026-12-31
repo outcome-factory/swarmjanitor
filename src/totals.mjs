@@ -321,10 +321,12 @@ export function clearedLines(dir, { period = "7d", now = Date.now() } = {}) {
  * differ. Gives the lines written; nothing is written while the log holds no full hour.
  */
 export function checkSplits(dir, { now = Date.now() } = {}) {
-	const { lines, firstAt } = readLogActs(dir);
+	const { lines, firstAt, firstActs } = readLogActs(dir);
 	if (firstAt === null) return [];
 	const logged = foldActs(lines);
-	const from = hourOf(hourStart(hourOf(firstAt)) + HOUR_MS);
+	// Every log that holds acts must cover the window: it starts at the first full hour after the latest first act of them.
+	const anchor = firstActs.length ? Math.max(...firstActs) : firstAt;
+	const from = hourOf(hourStart(hourOf(anchor)) + HOUR_MS);
 	const to = hourOf(now - HOUR_MS);
 	if (from > to) return [];
 	const want = { count: 0, bytes: 0, mb: 0 };
@@ -345,6 +347,8 @@ export function checkSplits(dir, { now = Date.now() } = {}) {
 		const known = [...parts.keys()].some((k) => k !== null);
 		const ok = (known || mine.length === 0) && sum.count === want.count && sum.bytes === want.bytes && sum.mb === want.mb;
 		const line = { check: "split", case: split, ok };
+		// A line whose sums differ names both totals (count, bytes, mb), so a later failure shows its numbers.
+		if (sum.count !== want.count || sum.bytes !== want.bytes || sum.mb !== want.mb) Object.assign(line, { sum: [sum.count, sum.bytes, sum.mb], log: [want.count, want.bytes, want.mb] });
 		appendResult(dir, line, { now: () => now });
 		written.push(line);
 	}
@@ -353,7 +357,8 @@ export function checkSplits(dir, { now = Date.now() } = {}) {
 
 // --- the check against the log ---------------------------------------------------------------------------------
 
-const slimKey = (at, act) => `${at}|${JSON.stringify(slimAct(act))}`;
+// The time counts to the second: the log stamps a line a few ms after the kept act file stamped the same act.
+const slimKey = (at, act) => `${typeof at === "string" ? at.slice(0, 19) : at}|${JSON.stringify(slimAct(act))}`;
 
 /**
  * Joins lists of `{ at, act }` lines (oldest list first) into one list, oldest line first. An act that two lists hold is
@@ -409,7 +414,16 @@ function readLogActs(dir) {
 		const t = Date.parse(l.at);
 		if (Number.isFinite(t)) count.set(hourOf(t), (count.get(hourOf(t)) ?? 0) + 1);
 	}
-	return { lines: mergeActs(node.filter(isAct), lightActs), firstAt, light: count, held };
+	const firstActs = [];
+	for (const v of [node.filter(isAct), lightActs]) {
+		let first = Infinity;
+		for (const l of v) {
+			const t = Date.parse(l.at);
+			if (Number.isFinite(t) && t < first) first = t;
+		}
+		if (first !== Infinity && v.length) firstActs.push(first);
+	}
+	return { lines: mergeActs(node.filter(isAct), lightActs), firstAt, firstActs, light: count, held };
 }
 
 /** The act lines of the kept act file from the hour `from` on (a line is `{ at, act }`, oldest first). */
