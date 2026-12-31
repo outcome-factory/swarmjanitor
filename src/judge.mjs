@@ -246,7 +246,7 @@ const realOr = (p) => {
  * The temp folders: the user's, `/private/tmp` and Claude's scratch root (`temp_places` of the Rust engine). Low space
  * shortens the idle time only inside them.
  */
-export const lowTempRoots = () => [platform.userTempDir?.() ?? (process.platform === "darwin" ? null : tmpdir()), "/tmp", platform.scratchRoot?.()].map((p) => p && realOr(p)).filter(Boolean);
+const lowTempRoots = () => [platform.userTempDir?.() ?? (process.platform === "darwin" ? null : tmpdir()), "/tmp", platform.scratchRoot?.()].map((p) => p && realOr(p)).filter(Boolean);
 
 /** The rules that take a folder whole for its age alone. */
 const WHOLE_BY_AGE = new Set(["no-rule-folder", "temp-entries", "private-tmp-folders"]);
