@@ -28,7 +28,7 @@ pub const ROWS_MAX: usize = 200;
 const SIZE_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
 /// How long the size of a listed folder is kept for the next walks: a walk that runs out of its budget goes on from the
 /// sizes the walks before it took, so the listed folders are all sized after a few walks.
-const SIZE_KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const SIZE_KEEP: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
 type SizeMemo = std::collections::HashMap<String, (u64, std::time::Instant)>;
 
@@ -93,8 +93,9 @@ impl Status {
     }
 
     /// Adds one folder the cache answered with a keep, which no judge was asked about this walk: it is kept.
-    pub fn held(&mut self, path: &str, rule: Option<&str>) {
-        self.add(path, rule, None, 3, false);
+    /// `owner` is what the owner reader names for it, as for `seen`.
+    pub fn held(&mut self, path: &str, rule: Option<&str>, owner: Option<(String, String)>) {
+        self.add(path, rule, owner, 3, false);
     }
 
     fn add(
@@ -131,6 +132,14 @@ impl Status {
     /// in all: a folder inside another listed one counts once, in the outer one, and counts as sized. A folder past the
     /// budget stays unsized, so the sum is then no whole number: the readers give none until every folder has a size.
     fn size_left(&mut self, size: &dyn Fn(&Path) -> Option<u64>) {
+        self.size_left_within(size, SIZE_BUDGET);
+    }
+
+    fn size_left_within(
+        &mut self,
+        size: &dyn Fn(&Path) -> Option<u64>,
+        budget: std::time::Duration,
+    ) {
         let start = std::time::Instant::now();
         let left: std::collections::BTreeSet<String> = self
             .rows
@@ -160,7 +169,7 @@ impl Status {
                     } else if let Some((n, _)) = kept.get(p) {
                         row.bytes[state] += n;
                         row.sized[state] += 1;
-                    } else if start.elapsed() < SIZE_BUDGET {
+                    } else if start.elapsed() < budget {
                         if let Some(n) = size(Path::new(p)) {
                             kept.insert(p.clone(), (n, std::time::Instant::now()));
                             row.bytes[state] += n;
@@ -299,9 +308,15 @@ impl Sink {
         }
     }
 
-    pub fn held(&self, path: &str, rule: Option<&str>) {
-        if let Some(s) = &self.0 {
-            s.borrow_mut().held(path, rule);
+    /// `owner` is asked only when the sink is on and the folder has a rule.
+    pub fn held(
+        &self,
+        path: &str,
+        rule: Option<&str>,
+        owner: impl FnOnce() -> Option<(String, String)>,
+    ) {
+        if let (Some(s), Some(_)) = (&self.0, rule) {
+            s.borrow_mut().held(path, rule, owner());
         }
     }
 
@@ -412,5 +427,69 @@ mod tests {
         let mut next = walk();
         next.size_left(&|_| None);
         assert_eq!(sized_of(&next), (5, 1));
+    }
+
+    #[test]
+    fn every_listed_folder_is_sized_after_a_few_walks_and_the_three_space_views_pass() {
+        let dir = std::env::temp_dir().join(format!("sj-status-sz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folders: Vec<String> = (0..12)
+            .map(|i| {
+                let f = dir.join(format!("f{i}"));
+                std::fs::create_dir_all(&f).unwrap();
+                std::fs::write(f.join("x"), vec![1u8; 1000 + i]).unwrap();
+                f.to_string_lossy().into_owned()
+            })
+            .collect();
+        let slow = |p: &Path| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            crate::clean::tree_bytes(p)
+        };
+        // A walk sizes about 2 folders in its budget, so 12 folders take at most 12 walks, and the sizes carry over.
+        let mut walks = 0;
+        loop {
+            walks += 1;
+            let mut s = Status::default();
+            for p in &folders {
+                s.held(
+                    p,
+                    Some("session-scratch"),
+                    Some(("agent-q".into(), "sess-q".into())),
+                );
+            }
+            s.size_left_within(&slow, std::time::Duration::from_millis(8));
+            let (_, n) = sized_of(&s);
+            if n == 12 {
+                // The write of the next walk takes every size from the walks before.
+                let mut last = Status::default();
+                for p in &folders {
+                    last.held(
+                        p,
+                        Some("session-scratch"),
+                        Some(("agent-q".into(), "sess-q".into())),
+                    );
+                }
+                last.write(&dir, 1_767_000_000_000, &|_| None).unwrap();
+                break;
+            }
+            assert!(walks < 12, "still {n} sized after {walks} walks");
+        }
+        assert!(
+            walks > 1,
+            "the budget never ran out, the test shows nothing"
+        );
+        let got = crate::chk_scores::space_check(
+            &dir,
+            1_767_000_060_000,
+            &mut |p| crate::clean::tree_bytes(Path::new(p)).map(|b| b as f64),
+            &mut |_, _| false,
+        )
+        .expect("a status that reads");
+        assert_eq!(got.0.len(), 3);
+        for r in &got.0 {
+            assert!(r.ok, "{}: {} of {}", r.case, r.view_bytes, r.measured_bytes);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
