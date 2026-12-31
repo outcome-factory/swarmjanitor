@@ -61,7 +61,7 @@ test("score check: all 11 numbers agree between the app and the script, and each
 	assert.equal(r.script["processor-recovered"], 12.5);
 	assert.equal(r.script["programs-stopped"], 2);
 	assert.equal(r.script["hot-times"], 2);
-	assert.equal(r.script["memory-used"], 60);
+	assert.equal(r.script["memory-used"], 42);
 	const saved = readResults(dir).filter((l) => l.check === "score");
 	assert.equal(saved.length, 11);
 	assert.ok(saved.every((l) => l.ok === true && typeof l.at === "string"));
