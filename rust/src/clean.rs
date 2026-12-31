@@ -68,6 +68,8 @@ pub struct Cleaner {
     unmatched_folders: Vec<String>,
     /// The processes of the last look no rule matched: pid, name and memory in MB.
     unmatched_procs: Vec<(i32, String, i64)>,
+    /// The removals and stops that wait for their second look, ten minutes on (`removalcheck.rs`).
+    watch: crate::removalcheck::Watch,
 }
 
 /// Why the last removal was refused, as the relief lists read it.
@@ -181,7 +183,14 @@ impl Cleaner {
             refusal: None,
             unmatched_folders: Vec::new(),
             unmatched_procs: Vec::new(),
+            watch: crate::removalcheck::Watch::open(dir, now),
         }
+    }
+
+    /// The second look at each removal and stop whose ten minutes are over, and the hourly `removals` line.
+    pub fn second_look(&mut self, now: i64, processes: &mut dyn FnMut() -> Vec<Process>) {
+        self.watch
+            .look(now, processes, &crate::removalcheck::folder_back);
     }
 
     /// Holds the folders of a walk no rule matched, for the day line.
@@ -278,6 +287,7 @@ impl Cleaner {
         let rec = match &result {
             Removal::Removed { bytes } => {
                 crate::report::count_act();
+                self.watch.add(false, path, rule, crate::log::now_ms());
                 let mut o = head.raw("done", "true");
                 let mut listed = None;
                 let mut freed = *bytes;
@@ -380,6 +390,9 @@ impl Cleaner {
         };
         if done {
             crate::report::count_act();
+            if act == "end" {
+                self.watch.add(true, &p.command, rule, crate::log::now_ms());
+            }
             match act {
                 "lower" => {
                     self.lowered.insert(key);

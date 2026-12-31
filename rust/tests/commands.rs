@@ -100,8 +100,6 @@ fn a_command_not_ported_says_so_and_an_unknown_one_is_refused() {
         "retire",
         "update",
         "api-standin",
-        "load-check",
-        "space-check",
     ] {
         let (code, out, err) = go(&[name], &c);
         assert_eq!((code, out.as_str()), (69, ""), "{name}");
@@ -256,4 +254,23 @@ fn the_engine_command_shows_and_sets_the_setting_and_keeps_the_other_settings() 
     assert_eq!(code, 64);
     assert!(err.contains("node, rust or nothing"));
     assert!(!d.join("act.lease").exists());
+}
+
+#[test]
+fn load_check_and_space_check_are_answered_here() {
+    let d = temp("loadspace");
+    let c = ctx(&d, 1_700_000_000_000);
+    assert_eq!(
+        go(&["load-check"], &c),
+        (0, "loaded\n".into(), String::new())
+    );
+    // With no walk saved, each view is not ok with nothing unknown, as the Node command prints.
+    let (code, out, _) = go(&["space-check"], &c);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "agent: not ok, 0 percent unknown\nsession: not ok, 0 percent unknown\nkind: not ok, 0 percent unknown\n"
+    );
+    let lines = fs::read_to_string(d.join("results.jsonl")).unwrap();
+    assert_eq!(lines.lines().count(), 3, "{lines}");
 }

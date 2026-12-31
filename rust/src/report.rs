@@ -32,6 +32,11 @@ pub fn count_act() {
     ACTS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The acts counted so far by this process.
+pub fn acts_counted() -> u64 {
+    ACTS.load(Ordering::Relaxed)
+}
+
 /// Counts one program the engine started (git, through `gitcli.rs`).
 pub fn count_program() {
     PROGRAMS.fetch_add(1, Ordering::Relaxed);
