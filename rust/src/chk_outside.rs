@@ -707,6 +707,41 @@ fn js_max(xs: &[f64]) -> f64 {
         .unwrap_or(f64::NAN)
 }
 
+/// The app's memory-used and processor-used over the log lines `inside` (indexes): the highest `peakMb` and the mean
+/// of the minute shares of the engine's own `self` lines. The engine that cleans reads its own lines: when the Rust
+/// engine wrote any in the set, they stand.
+fn own_usage(lines: &[Json], inside: &[usize]) -> (Option<f64>, Option<f64>) {
+    let self_lines: Vec<&Json> = inside
+        .iter()
+        .map(|&i| &lines[i])
+        .filter(|l| truthy(field(l, "self")))
+        .collect();
+    let rust_self = self_lines
+        .iter()
+        .any(|l| is_str(field(l, "engine"), "rust"));
+    let selves: Vec<Option<&Json>> = self_lines
+        .iter()
+        .filter(|l| !rust_self || is_str(field(l, "engine"), "rust"))
+        .map(|l| field(l, "self"))
+        .collect();
+    let mem: Vec<f64> = selves
+        .iter()
+        .filter_map(|s| finite(nullish(get(*s, "peakMb")).or_else(|| get(*s, "rssMb"))))
+        .collect();
+    let cpu_pct: Vec<f64> = selves
+        .iter()
+        .filter_map(|s| finite(get(*s, "cpuPct")))
+        .collect();
+    if mem.is_empty() {
+        (None, None)
+    } else {
+        let mean = (!cpu_pct.is_empty()).then(|| {
+            js_round(cpu_pct.iter().fold(0.0, |n, p| n + p) / cpu_pct.len() as f64 * 100.0) / 100.0
+        });
+        (Some(js_max(&mem)), mean)
+    }
+}
+
 /// The app's numbers of one log for the window [from, to); all `None` when the log does not reach into it.
 fn after_numbers(lines: &[Json], from: f64, to: f64) -> Option<Numbers> {
     let memory = spell_points(lines, "memory", from, to);
@@ -749,36 +784,7 @@ fn after_numbers(lines: &[Json], from: f64, to: f64) -> Option<Numbers> {
     let won_once = ended_won.len() + won_removes.len();
     let cleared_all = ended_once.len() + removes;
 
-    // The engine that cleans reads its own lines: when the Rust engine wrote any in the window, they stand.
-    let self_lines: Vec<&Json> = inside
-        .iter()
-        .map(|&i| &lines[i])
-        .filter(|l| truthy(field(l, "self")))
-        .collect();
-    let rust_self = self_lines
-        .iter()
-        .any(|l| is_str(field(l, "engine"), "rust"));
-    let selves: Vec<Option<&Json>> = self_lines
-        .iter()
-        .filter(|l| !rust_self || is_str(field(l, "engine"), "rust"))
-        .map(|l| field(l, "self"))
-        .collect();
-    let mem: Vec<f64> = selves
-        .iter()
-        .filter_map(|s| finite(nullish(get(*s, "peakMb")).or_else(|| get(*s, "rssMb"))))
-        .collect();
-    let cpu_pct: Vec<f64> = selves
-        .iter()
-        .filter_map(|s| finite(get(*s, "cpuPct")))
-        .collect();
-    let (own_mb, own_cpu) = if mem.is_empty() {
-        (None, None)
-    } else {
-        let mean = (!cpu_pct.is_empty()).then(|| {
-            js_round(cpu_pct.iter().fold(0.0, |n, p| n + p) / cpu_pct.len() as f64 * 100.0) / 100.0
-        });
-        (Some(js_max(&mem)), mean)
-    };
+    let (own_mb, own_cpu) = own_usage(lines, &inside);
 
     let mut n: Numbers = [None; 11];
     n[RIGHT] = Some(won_once as f64);
@@ -1321,7 +1327,14 @@ fn first_15(s: &str) -> String {
 }
 
 /// The outside reading of each number, from the raw Rust log and the machine.
-fn outside_numbers(dir: &Path, from: f64, to: f64, probes: &dyn Probes) -> Result<Numbers, String> {
+/// The outside numbers of the window, and how long the engine has run (`None` when it was not read or `ps` gave no run
+/// time).
+fn outside_numbers(
+    dir: &Path,
+    from: f64,
+    to: f64,
+    probes: &dyn Probes,
+) -> Result<(Numbers, Option<f64>), String> {
     let all = raw_lines(dir, "rust.log");
     if all.iter().any(|l| matches!(l, Json::Null)) {
         return Err("Cannot read properties of null (reading 'act')".into());
@@ -1473,7 +1486,7 @@ fn outside_numbers(dir: &Path, from: f64, to: f64, probes: &dyn Probes) -> Resul
     n[PROCESSOR_RECOVERED] =
         Some(js_round(sum_of(gone_ends.iter().map(|&i| get(act(i), "freedCpuPct"))) * 10.0) / 10.0);
     n[HOT_TIMES] = Some(spells as f64);
-    Ok(n)
+    Ok((n, usage.map(|u| u.life_sec).filter(|&s| s > 0.0)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1571,8 +1584,26 @@ pub fn outside_check(
     let ms = window_ms(hours).ok_or(HOURS_ERROR)?;
     let to = now_ms.div_euclid(MIN) * MIN;
     let node = scorecard(dir, true, to, ms)?;
-    let rust = scorecard(dir, false, to, ms)?;
-    let outside = outside_numbers(dir, (to - ms) as f64, to as f64, probes)?;
+    let mut rust = scorecard(dir, false, to, ms)?;
+    let (outside, ran_sec) = outside_numbers(dir, (to - ms) as f64, to as f64, probes)?;
+    // The outside reading is of the engine that runs now: its highest footprint and its share are of its own run. After
+    // a restart inside the window the app's lines of the engine before it are not part of that reading, so the app's
+    // two numbers are taken from the lines since the engine started.
+    if let Some(ran) = ran_sec.filter(|&r| r * 1000.0 < ms as f64) {
+        let since = (now_ms as f64 - ran * 1000.0).max((to - ms) as f64);
+        let lines = engine_log(dir, false);
+        let inside: Vec<usize> = (0..lines.len())
+            .filter(|&i| {
+                let t = time_of(&lines[i]);
+                t >= since && t < to as f64
+            })
+            .collect();
+        let (mb, cpu) = own_usage(&lines, &inside);
+        if mb.is_some() {
+            rust[MEMORY_USED] = mb;
+            rust[PROCESSOR_USED] = cpu;
+        }
+    }
     let lines: Vec<Line> = CASES
         .iter()
         .enumerate()
@@ -2292,6 +2323,56 @@ mod tests {
         let r = check(&dir, &probes);
         assert_eq!(by(&r, "memory-used").outside, Some(47.0));
         assert_eq!(by(&r, "processor-used").outside, Some(7.39));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn after_a_restart_the_app_numbers_come_from_the_lines_since_the_engine_started() {
+        // The engine before the restart held 46.84 MB and used little; the engine that runs now was read at 11 MB and
+        // 15.67 percent over its nine minutes. The app's numbers are of the lines since it started, not of the window.
+        let dir = setup("restart");
+        add_lines(
+            &dir,
+            "rust.log",
+            &[
+                self_line(300, 40.0, 46.84, 1.0),
+                self_line(200, 40.0, 46.84, 3.0),
+                self_line(8, 10.0, 11.0, 15.0),
+                self_line(4, 10.0, 11.0, 16.0),
+                self_line(1, 10.0, 11.0, 16.0),
+            ],
+        );
+        let probes = Fake {
+            usage: Some(Usage {
+                rss_mb: 20.0,
+                footprint_mb: 10.0,
+                peak_mb: 11.0,
+                window_cpu_sec: 9.0,
+                window_sec: 60.0,
+                life_cpu_sec: 84.6,
+                life_sec: 540.0,
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "memory-used").outside, Some(11.0));
+        assert_eq!(by(&r, "memory-used").rust, Some(11.0));
+        assert!(by(&r, "memory-used").ok);
+        assert_eq!(by(&r, "processor-used").outside, Some(15.67));
+        assert!(by(&r, "processor-used").ok);
+        // A far-off outside reading still fails each number.
+        let far = Fake {
+            usage: Some(Usage {
+                peak_mb: 90.0,
+                footprint_mb: 90.0,
+                life_cpu_sec: 400.0,
+                ..probes.usage.unwrap()
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &far);
+        assert!(!by(&r, "memory-used").ok);
+        assert!(!by(&r, "processor-used").ok);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

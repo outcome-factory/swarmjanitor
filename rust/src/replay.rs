@@ -384,6 +384,19 @@ pub struct Started {
     pub ms: u64,
 }
 
+/// A start that could not replay (`lost`) keeps the mark of its walk's start at once, so a restart that cuts the walk off
+/// (a full walk takes long) replays from it rather than counting everything as lost again. A start that replayed keeps
+/// its older id, which stays good until a walk ends. What the cut walk had not judged keeps its older verdict: a folder
+/// that changed before the mark is kept at most as long as that verdict, and a removal always takes a fresh look.
+pub fn keep_at_start(file: &Path, started: &Started, mark: Option<&Mark>) -> io::Result<bool> {
+    match mark {
+        Some(mark) if started.walk == "lost" && mark.event_id != 0 => {
+            save(file, mark).map(|_| true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// The start of a loop: `resume` with the Mac's readings.
 pub fn start(file: &Path, roots: &[String]) -> Started {
     #[cfg(target_os = "macos")]
