@@ -96,7 +96,29 @@ public struct DrillPath: Equatable, Sendable {
     public var remaining: [Split] { Split.allCases.filter { s in !steps.contains(where: { $0.split == s }) } }
 }
 
+/// The colors of the parts of a split. Each part of one view takes its own slot, by its rank, so the legend, the stacked
+/// bars and the bars of the parts list always agree and no two parts share a color. Seven slots are distinct; the unknown
+/// part and every part past the seventh take the last, neutral slot. The set is the colorblind-safe one; every light mark has at least 3:1 contrast on white.
+public enum PartColors {
+    public static let light = ["#0072B2", "#D55E00", "#009E73", "#8A4FB5", "#B27B00", "#B8436F", "#2B2B2B", "#7A7A7A"]
+    public static let dark = ["#4DA6E0", "#F08A3C", "#2DC79A", "#B98AE0", "#E0AE2B", "#EA7AA2", "#E8E8E8", "#9A9A9A"]
+    public static let neutral = 7
+
+    /// The slot of each key. `keys` is in rank order (largest first), as Distribution.parts gives it.
+    public static func slots(_ keys: [String]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        var next = 0
+        for k in keys where out[k] == nil {
+            if k == Distribution.unknown || next >= neutral { out[k] = neutral } else { out[k] = next; next += 1 }
+        }
+        return out
+    }
+}
+
 public enum Distribution {
+    /// A chart axis tick in the page's own size style; a zero reads "0", never "0 KB".
+    public static func axisSize(_ bytes: Double) -> String { bytes == 0 ? "0" : fileSize(Int64(bytes)) }
+
     /// "1 item", "3 items": the noun agrees with the number.
     public static func itemCount(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
 

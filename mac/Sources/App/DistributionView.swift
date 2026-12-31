@@ -33,6 +33,16 @@ final class DistributionModel: ObservableObject {
     /// The split in use: the chosen one, or the first still open when the path already holds it.
     var activeSplit: Split { path.remaining.contains(split) ? split : (path.remaining.first ?? split) }
 
+    /// The color of a part, from its rank among the cleared parts of the split in use.
+    func color(_ key: String) -> Color {
+        let keys = Distribution.parts(cleared, by: activeSplit, measure).map(\.key)
+        let slot = PartColors.slots(keys)[key] ?? PartColors.neutral
+        return Color(nsColor: NSColor(name: nil) { a in
+            let dark = a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return NSColor(hex: (dark ? PartColors.dark : PartColors.light)[slot])
+        })
+    }
+
     func format(_ v: Double) -> String {
         switch measure {
         case .space: return Distribution.fileSize(Int64(v))
@@ -44,6 +54,7 @@ final class DistributionModel: ObservableObject {
 
 struct DistributionView: View {
     @ObservedObject var model: DistributionModel
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ScrollView {
@@ -52,7 +63,7 @@ struct DistributionView: View {
                 if model.offline {
                     Text("Swarm Janitor is not running, or has no history yet.").foregroundStyle(.secondary)
                 } else {
-                    breadcrumb
+                    if !model.path.steps.isEmpty { breadcrumb }
                     parts(model.cleared, title: "Cleared")
                     timeline
                     biggest
@@ -100,8 +111,14 @@ struct DistributionView: View {
             ForEach(list, id: \.key) { part in
                 Button { model.path = model.path.opening(split, part.key) } label: {
                     HStack {
-                        Text(part.key).frame(width: 150, alignment: .leading)
-                        ProgressView(value: part.share).frame(maxWidth: 220)
+                        RoundedRectangle(cornerRadius: 3).fill(model.color(part.key)).frame(width: 10, height: 10)
+                        Text(part.key).frame(width: 140, alignment: .leading)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            GeometryReader { g in Capsule().fill(model.color(part.key)).frame(width: max(6, g.size.width * part.share)) }
+                        }
+                        .frame(width: 220, height: 8)
+                        .accessibilityElement().accessibilityLabel(part.key).accessibilityValue("\(Int((part.share * 100).rounded())) percent")
                         Text(model.format(part.value)).monospacedDigit()
                         Text(Distribution.itemCount(part.lines)).foregroundStyle(.secondary)
                     }
@@ -116,14 +133,33 @@ struct DistributionView: View {
         let disk = Distribution.diskLine(model.answer?.disk ?? [])
         return VStack(alignment: .leading) {
             Text("When").font(.headline)
-            Chart {
-                ForEach(buckets, id: \.start) { b in
-                    ForEach(b.parts, id: \.key) { p in
-                        BarMark(x: .value("When", b.start), y: .value("Amount", p.value)).foregroundStyle(by: .value("Part", p.key))
+            if buckets.isEmpty { Text("Nothing in this period.").foregroundStyle(.secondary) }
+            else {
+            let keys = Distribution.parts(model.cleared, by: model.activeSplit, model.measure).map(\.key)
+            let segments = Self.segments(buckets)
+            let biggestSegment = segments.map(\.value).max() ?? 1
+            let unit: Calendar.Component = model.period == .today ? .hour : .day
+            Chart(segments, id: \.id) { seg in
+                BarMark(x: .value("When", seg.start, unit: unit), yStart: .value("From", seg.from), yEnd: .value("To", seg.to), width: .ratio(0.7))
+                    .foregroundStyle(by: .value("Part", seg.key))
+                    .cornerRadius(2)
+                    // Large segments carry their size, so the number is read in the bar and not only by color.
+                    .annotation(position: .overlay) {
+                        if seg.value >= biggestSegment * 0.45 { Text(model.format(seg.value)).font(.caption2.weight(.semibold)).foregroundStyle(scheme == .dark ? Color.black : Color.white) }
                     }
+                    .accessibilityLabel(seg.key)
+                    .accessibilityValue(model.format(seg.value))
+            }
+            .chartForegroundStyleScale(domain: keys, range: keys.map { model.color($0) })
+            .chartLegend(position: .top, alignment: .leading)
+            .chartYAxis {
+                AxisMarks(position: .leading) { v in
+                    AxisGridLine()
+                    AxisValueLabel { if let d = v.as(Double.self) { Text(model.measure == .space ? Distribution.axisSize(d) : model.format(d)) } }
                 }
             }
-            .frame(height: 140)
+            .frame(height: 190)
+            }
             if !disk.isEmpty {
                 Text("Free disk").font(.subheadline).foregroundStyle(.secondary)
                 Chart(disk, id: \.at) { LineMark(x: .value("When", $0.at), y: .value("Free", $0.freeBytes)) }.frame(height: 70)
@@ -131,9 +167,26 @@ struct DistributionView: View {
         }
     }
 
+    struct Segment { var id: String; var start: Date; var key: String; var value: Double; var from: Double; var to: Double }
+
+    /// Each part of a bucket as one stacked segment, with a thin gap under it that parts neighbouring slices.
+    static func segments(_ buckets: [Bucket]) -> [Segment] {
+        let gap = (buckets.map(\.total).max() ?? 0) * 0.004
+        var out: [Segment] = []
+        for b in buckets {
+            var low = 0.0
+            for p in b.parts {
+                out.append(Segment(id: "\(b.start.timeIntervalSince1970)-\(p.key)", start: b.start, key: p.key, value: p.value, from: low + (low > 0 ? gap : 0), to: low + p.value))
+                low += p.value
+            }
+        }
+        return out
+    }
+
     private var biggest: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Largest items").font(.headline)
+            if Distribution.biggest(model.cleared, model.measure).isEmpty { Text("Nothing in this period.").foregroundStyle(.secondary) }
             ForEach(Array(Distribution.biggest(model.cleared, model.measure).enumerated()), id: \.offset) { _, b in
                 VStack(alignment: .leading) {
                     Text("\(b.line.what ?? Distribution.unknown): \(model.format(Distribution.value(b.line, model.measure)))")
@@ -149,6 +202,13 @@ struct DistributionView: View {
                 Text("\(line.what ?? Distribution.unknown) — \(line.reason ?? "no reason given")").font(.subheadline).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+extension NSColor {
+    convenience init(hex: String) {
+        let v = UInt32(hex.dropFirst(), radix: 16) ?? 0
+        self.init(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
     }
 }
 

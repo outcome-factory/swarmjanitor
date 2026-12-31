@@ -17,6 +17,30 @@ private let lines: [ClearedLine] = [
     ClearedLine(at: "2026-12-24T09:31:00.000Z", outcome: "left", bytes: 50_000_000, app: "node", type: "session-scratch", company: "Globex", agent: "cli", session: "s-3", rule: "session-scratch", reason: "it holds unsaved work"),
 ]
 
+@Suite struct PartColorsTests {
+    @Test func everyPartOfOneViewHasItsOwnColor() {
+        let keys = ["npm", "Outcome Factory", "Docker", "Xcode", "Homebrew", "pip", "Cargo"]
+        let slots = PartColors.slots(keys)
+        #expect(Set(slots.values).count == keys.count)
+        #expect(slots["npm"] != slots["Outcome Factory"])
+        #expect(Set(PartColors.light).count == PartColors.light.count)
+        #expect(Set(PartColors.dark).count == PartColors.dark.count)
+    }
+
+    @Test func unknownAndPartsPastTheSeventhShareTheNeutralSlot() {
+        let keys = (1...9).map { "p\($0)" } + [Distribution.unknown]
+        let slots = PartColors.slots(keys)
+        #expect(slots["p7"] != PartColors.neutral)
+        #expect(slots["p8"] == PartColors.neutral && slots["p9"] == PartColors.neutral)
+        #expect(slots[Distribution.unknown] == PartColors.neutral)
+    }
+
+    @Test func theAxisReadsZeroWithoutAUnit() {
+        #expect(Distribution.axisSize(0) == "0")
+        #expect(Distribution.axisSize(2_000_000_000) == "2 GB")
+    }
+}
+
 @Suite struct DistributionTests {
     @Test func everySplitForEveryPeriodAndMeasureAddsUpToTheTotal() {
         for period in Period.allCases {
