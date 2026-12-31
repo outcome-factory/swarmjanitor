@@ -208,7 +208,7 @@ export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = 
 /** The checks that write to `results.jsonl` every hour (the `check` value of their lines). */
 export const HOURLY_CHECKS = Object.freeze(["finds-finished", "outside", "score", "space-view", "help", "split", "history-hour"]);
 /** A check that wrote nothing for this long is named in `status.json` (`silent`). */
-export const SILENT_AFTER_MS = 3 * 60 * 60_000;
+const SILENT_AFTER_MS = 3 * 60 * 60_000;
 const TAIL_BYTES = 1024 * 1024;
 
 /** The hourly checks with no line in the last 3 hours of `results.jsonl` (read from its last megabyte), in the order of HOURLY_CHECKS. */
@@ -239,7 +239,7 @@ export function silentChecks(dir, now = Date.now()) {
 }
 
 /** The names `status.json` holds as silent now (an empty list when none, or no file). */
-export const readSilent = (dir) => (Array.isArray(readJson(statusFile(dir))?.silent) ? readJson(statusFile(dir)).silent : []);
+const readSilent = (dir) => (Array.isArray(readJson(statusFile(dir))?.silent) ? readJson(statusFile(dir)).silent : []);
 
 /** Names the silent checks in `status.json` (`silent`, its last key), keeping the rest of the file. Writes only when the list changed; a missing or unreadable status is left alone. Gives the list. */
 export function markSilent(dir, now = Date.now()) {
