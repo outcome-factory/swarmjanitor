@@ -70,7 +70,7 @@ export async function ensureFindsFinishedJob({ home, root, config, nodePath = pr
 	return old === text ? { reloaded: true } : { changed: true };
 }
 
-export const STALE_MS = 2 * 3600_000;
+const STALE_MS = 2 * 3600_000;
 
 /**
  * The alarm text when the job's last exit is not 0, or its newest "finds-finished" line of results.jsonl is over 2 hours old; null when all is well
