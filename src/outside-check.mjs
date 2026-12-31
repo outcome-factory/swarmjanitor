@@ -8,6 +8,8 @@
 //   outside  a reading that shares no code with the app or the score check: the raw log lines, then the machine itself
 //            (does the removed folder exist again, does the ended program's id run again under its name, what does
 //            `ps` say of the engine's memory and CPU).
+// memory-used is the engine's physical footprint (the self line's rssMb); processor-used is its share of one core over a
+// one-minute window of two CPU-time readings (the self line's cpuPct), never the resident size or the lifetime mean.
 // A number that is empty is false, with the side that is empty named in `reason`.
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
@@ -22,6 +24,8 @@ import { FIELD } from "./score-check.mjs";
 const HOUR = 3_600_000;
 const MIN = 60_000;
 const OUTSIDE_CASES = ["right", "wrong", "missed", "left-alone", "disk-freed", "memory-used", "processor-used", "memory-cleared", "programs-stopped", "processor-recovered", "hot-times"];
+// The self line states its CPU share over about a minute; the outside reading covers the same span.
+const SELF_WINDOW_MS = 60_000;
 const WINDOW = { 6: "6h", 24: "1d", 168: "1w", 720: "1mo" };
 
 /** The lines of one log file, rolled file first; a line that is not JSON is left out. */
@@ -64,19 +68,31 @@ function systemProbes() {
 				return m ? [[Number(m[1]), m[2].split("/").pop()]] : [];
 			}));
 		},
-		/** The memory footprint in megabytes (what the system's `footprint` reports, the number the Rust budget is in), CPU seconds and run seconds of one program, or null when it does not run. */
-		usage: (pid) => {
-			try {
+		/**
+		 * One program, read the way the engine's self line reads itself: `footprintMb` is the physical footprint (the system's
+		 * `footprint`; the resident size only when that tool is missing), and `windowCpuSec` over `windowSec` is the CPU time the
+		 * program used between two readings a window apart (the self line's `cpuPct` is the same share over its own gap), not its
+		 * lifetime mean. `rssMb`, `cpuSec` and `upSec` are the single `ps` readings. Null when the program does not run.
+		 */
+		usage: async (pid, windowMs = SELF_WINDOW_MS) => {
+			const ps = () => {
 				const out = execFileSync("ps", ["-o", "rss=,cputime=,etime=", "-p", String(pid)], { encoding: "utf8" }).trim();
 				const [rss, cpu, up] = out.split(/\s+/);
-				let mb = Number(rss) / 1024;
+				return { rssMb: Number(rss) / 1024, cpuSec: seconds(cpu), upSec: seconds(up) };
+			};
+			try {
+				const first = ps();
+				const t0 = Date.now();
+				await new Promise((r) => setTimeout(r, windowMs));
+				const last = ps();
+				let footprintMb = last.rssMb;
 				try {
 					const m = /phys_footprint:\s*([\d.]+)\s*(KB|MB|GB)/.exec(execFileSync("footprint", ["-p", String(pid)], { encoding: "utf8" }));
-					if (m) mb = Number(m[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[m[2]];
+					if (m) footprintMb = Number(m[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[m[2]];
 				} catch {
 					/* no footprint tool: the resident size stands */
 				}
-				return { rssMb: mb, cpuSec: seconds(cpu), upSec: seconds(up) };
+				return { ...last, footprintMb, windowCpuSec: last.cpuSec - first.cpuSec, windowSec: (Date.now() - t0) / 1000 };
 			} catch {
 				return null;
 			}
@@ -207,15 +223,15 @@ async function outsideNumbers({ dir, from, to, probes }) {
 	const stillThere = listed.filter((p) => probes.pathExists(p)).length;
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
 	const pid = await probes.enginePid(dir);
-	const use = pid ? probes.usage(pid) : null;
+	const use = pid ? await probes.usage(pid) : null;
 	return {
 		right,
 		wrong: total - right,
 		missed: walked && listed.length ? Math.round((stillThere / listed.length) * Math.max(counted, listed.length)) : null,
 		"left-alone": walked ? leftAloneGb({ dir, rows, probes }) : null,
 		"disk-freed": sum(goneFolders.map((a) => a.freedBytes)),
-		"memory-used": use ? Math.round(use.rssMb) : null,
-		"processor-used": use?.upSec ? Math.round((use.cpuSec / use.upSec) * 10_000) / 100 : null,
+		"memory-used": use ? Math.round(use.footprintMb) : null,
+		"processor-used": use?.windowSec > 0 ? Math.round((use.windowCpuSec / use.windowSec) * 10_000) / 100 : null,
 		"memory-cleared": sum(goneEnds.map((a) => a.freedMb)),
 		"programs-stopped": stopped.length,
 		"processor-recovered": Math.round(sum(goneEnds.map((a) => a.freedCpuPct)) * 10) / 10,
@@ -234,7 +250,7 @@ const readJsonFile = (f) => {
 const empty = (x) => x === null || x === undefined;
 // A count or a sum must match exactly. Memory and processor are readings of a moving program: the app's number is the
 // highest line or the mean of lines over the window, the outside one a single `ps` reading, so they agree within a band.
-const BAND = { "memory-used": { abs: 2, rel: 0.25 }, "processor-used": { abs: 0.5, rel: 0.5 }, missed: { abs: 5, rel: 0.05 }, "left-alone": { abs: 0.05, rel: 0.1 } };
+export const BAND = { "memory-used": { abs: 2, rel: 0.25 }, "processor-used": { abs: 0.5, rel: 0.5 }, missed: { abs: 5, rel: 0.05 }, "left-alone": { abs: 0.05, rel: 0.1 } };
 const same = (a, b, c) => {
 	if (empty(a) || empty(b)) return false;
 	const band = BAND[c];
