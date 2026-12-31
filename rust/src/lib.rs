@@ -111,6 +111,7 @@ pub mod temprules;
 pub mod topnames;
 pub mod types;
 pub mod walk;
+pub mod walkmark;
 
 pub use sys::{
     cpu_ms, current_uid, footprint_bytes, give_back_memory, parent_pid, peak_rss_bytes,
