@@ -35,6 +35,7 @@ const fn c(name: &'static str, usage: &'static str, description: &'static str) -
 pub const COMMANDS: &[Command] = &[
     c("run", "run", "run the background engine (launchd starts it)"),
     c("load-check", "load-check", "load the engine modules and start nothing (update tries a copy)"),
+    c("ensure-programs", "ensure-programs [--auto]", "build the programs this copy needs and load their jobs"),
     c("session-end", "session-end --pid <pid>", "tell the engine a session is ending"),
     c("metrics", "metrics [on|off]", "show or set the anonymous metrics"),
     c("report", "report --before|--since <date> [--from|--to <date>] [--json]", "print the numbers for a window (a date alone is midnight UTC, a date-time alone is local time)"),
@@ -114,6 +115,12 @@ pub fn dispatch(args: &[String], ctx: &Ctx, out: &mut String, err: &mut String) 
         Some("stats") => stats(rest, ctx, out, err),
         Some("services") => services(rest, ctx, out, err),
         Some("engine") => engine(rest, ctx, out, err),
+        Some("load-check") => {
+            // The dry start of `update`: this program is the engine, so being started is the load.
+            out.push_str("loaded\n");
+            0
+        }
+        Some("space-check") => space_check(ctx, out),
         Some("resume") => {
             let was = clifiles::resume(ctx.dir);
             out.push_str(if was {
@@ -440,5 +447,24 @@ fn engine(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i32
         }
     }
     out.push_str(&format!("{}\n", read_engine(ctx.dir).name()));
+    0
+}
+
+/// `space-check`: one line for each view, `<case>: ok|not ok, <n> percent unknown`, and the lines of the check go to
+/// `results.jsonl` as for the hourly run (but never skipped).
+fn space_check(ctx: &Ctx, out: &mut String) -> i32 {
+    use crate::chk_scores::{du_bytes, js_num, space_check as run, touched_after};
+    let mut du = |p: &str| du_bytes(p);
+    let mut touched = |p: &str, at: f64| touched_after(p, at);
+    if let Some((readings, _)) = run(ctx.dir, ctx.now_ms, &mut du, &mut touched) {
+        for r in readings {
+            let ok = if r.ok { "ok" } else { "not ok" };
+            out.push_str(&format!(
+                "{}: {ok}, {} percent unknown\n",
+                r.case,
+                js_num(r.unknown_pct)
+            ));
+        }
+    }
     0
 }

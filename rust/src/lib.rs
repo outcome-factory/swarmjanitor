@@ -12,6 +12,7 @@
 #![deny(unsafe_code)]
 
 pub mod act;
+pub mod alarms;
 pub mod api;
 pub mod apilog;
 pub mod before;
@@ -69,6 +70,7 @@ pub mod lookread;
 pub mod makers;
 pub mod minire;
 pub mod names;
+pub mod notify;
 pub mod openfiles;
 pub mod owners;
 pub mod ownlook;
@@ -83,6 +85,7 @@ pub mod protected;
 pub mod readings;
 pub mod registry;
 pub mod relief;
+pub mod removalcheck;
 pub mod replace;
 pub mod replay;
 pub mod repofolders;

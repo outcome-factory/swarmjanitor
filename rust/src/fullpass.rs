@@ -3,7 +3,7 @@
 //!
 //! `{"at","check":"full-pass","engine":"rust","mb","cpuMs","cpuShare","first"}`, and `"fault":true` for a pass that
 //! failed. `mb` is the peak footprint in MB, `cpuMs` the processor time of the pass, `cpuShare` that time over the
-//! `cpuMs` of the last full-pass line of the Node engine (null when Node wrote none: a value not read is null, never 0),
+//! fixed mean `cpuMs` of the Node engine's whole passes, 29,651 ms (`NODE_MEAN_CPU_MS`),
 //! and `first` is true for the first pass after a start.
 
 use crate::log::{iso, json_string};
@@ -24,20 +24,12 @@ pub struct Pass {
     pub fault: bool,
 }
 
-/// The `cpuMs` of the last full-pass line of the Node engine in `text`, if any line holds one.
-pub fn node_reference(text: &str) -> Option<f64> {
-    text.lines().rev().find_map(|l| {
-        if !(l.contains("\"check\":\"full-pass\"") && l.contains("\"engine\":\"node\"")) {
-            return None;
-        }
-        let rest = &l[l.find("\"cpuMs\":")? + 8..];
-        let end = rest.find([',', '}'])?;
-        rest[..end].parse::<f64>().ok().filter(|v| *v > 0.0)
-    })
-}
+/// The mean processor time of the 63 whole passes of the Node engine kept from before the switch, in ms: the fixed base of
+/// `cpuShare`. The one-hundredth bar is a hundredth of it.
+pub const NODE_MEAN_CPU_MS: f64 = 29_651.0;
 
-/// The line for `pass` at `at_ms`, with its newline; `node_cpu_ms` is the Node engine's reference.
-pub fn render(at_ms: i64, pass: &Pass, node_cpu_ms: Option<f64>) -> String {
+/// The line for `pass` at `at_ms`, with its newline.
+pub fn render(at_ms: i64, pass: &Pass) -> String {
     let mut out = String::from("{\"at\":");
     json_string(&iso(at_ms), &mut out);
     out.push_str(",\"check\":\"full-pass\",\"engine\":\"rust\"");
@@ -46,10 +38,10 @@ pub fn render(at_ms: i64, pass: &Pass, node_cpu_ms: Option<f64>) -> String {
         pass.peak_bytes as f64 / 1_048_576.0,
         pass.cpu_ms
     ));
-    match node_cpu_ms {
-        Some(n) => out.push_str(&format!(",\"cpuShare\":{:.4}", pass.cpu_ms / n)),
-        None => out.push_str(",\"cpuShare\":null"),
-    }
+    out.push_str(&format!(
+        ",\"cpuShare\":{:.4}",
+        pass.cpu_ms / NODE_MEAN_CPU_MS
+    ));
     out.push_str(&format!(",\"first\":{}", pass.first));
     if pass.fault {
         out.push_str(",\"fault\":true");
@@ -76,7 +68,7 @@ pub(crate) fn tail(file: &Path) -> String {
 
 /// Appends the line of `pass` to `results.jsonl` in `dir`. A line that cannot be written is lost, never an error.
 pub fn append(dir: &Path, at_ms: i64, pass: &Pass) {
-    let line = render(at_ms, pass, node_reference(&tail(&dir.join(FILE))));
+    let line = render(at_ms, pass);
     append_line(dir, &line);
 }
 
@@ -106,36 +98,32 @@ mod tests {
 
     #[test]
     fn the_line_holds_every_field_the_ticket_names() {
-        let t = render(0, &PASS, Some(5000.0));
+        let t = render(
+            0,
+            &Pass {
+                cpu_ms: 296.51,
+                ..PASS
+            },
+        );
         assert_eq!(
             t,
-            "{\"at\":\"1970-01-01T00:00:00.000Z\",\"check\":\"full-pass\",\"engine\":\"rust\",\"mb\":2.500,\"cpuMs\":50.0,\"cpuShare\":0.0100,\"first\":true}\n"
+            "{\"at\":\"1970-01-01T00:00:00.000Z\",\"check\":\"full-pass\",\"engine\":\"rust\",\"mb\":2.500,\"cpuMs\":296.5,\"cpuShare\":0.0100,\"first\":true}\n"
         );
     }
 
     #[test]
-    fn a_share_with_no_node_reading_is_null_and_a_fault_is_marked() {
+    fn the_share_reads_the_fixed_base_and_a_fault_is_marked() {
         let t = render(
             0,
             &Pass {
+                cpu_ms: 29_651.0,
                 fault: true,
                 first: false,
                 ..PASS
             },
-            None,
         );
-        assert!(t.contains("\"cpuShare\":null"), "{t}");
+        assert!(t.contains("\"cpuShare\":1.0000"), "{t}");
         assert!(t.contains("\"first\":false,\"fault\":true}"), "{t}");
-    }
-
-    #[test]
-    fn the_reference_is_the_last_node_full_pass_with_a_cpu_time() {
-        let text = "{\"check\":\"full-pass\",\"engine\":\"node\",\"mb\":9,\"cpuMs\":100}\n{\"check\":\"full-pass\",\"engine\":\"node\",\"mb\":9,\"cpuMs\":4000.5,\"afterUpdate\":false}\n{\"check\":\"full-pass\",\"engine\":\"rust\",\"cpuMs\":7}\n{\"check\":\"removals\",\"engine\":\"node\"}\n";
-        assert_eq!(node_reference(text), Some(4000.5));
-        assert_eq!(
-            node_reference("{\"check\":\"full-pass\",\"engine\":\"node\",\"mb\":9}\n"),
-            None
-        );
     }
 
     #[test]
@@ -143,11 +131,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sj-fullpass-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let _ = std::fs::remove_dir_all(dir.join(FILE));
-        std::fs::write(
-            dir.join(FILE),
-            "{\"check\":\"full-pass\",\"engine\":\"node\",\"mb\":9,\"cpuMs\":1000}\n",
-        )
-        .unwrap();
+        std::fs::write(dir.join(FILE), "{\"check\":\"other\"}\n").unwrap();
         append(&dir, 0, &PASS);
         append(
             &dir,
@@ -160,7 +144,7 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines.len(), 3);
-        assert!(lines[1].contains("\"cpuShare\":0.0500,\"first\":true"));
+        assert!(lines[1].contains("\"cpuShare\":0.0017,\"first\":true"));
         assert!(lines[2].contains("\"first\":false"));
         let _ = std::fs::remove_dir_all(&dir);
     }
