@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--roots-from-cache yes` (with no `--walk-root`, walk the roots Node keeps in `cache.json`), `--own-cache yes` (lets this engine write `cache.json`, and only while `settings.json` names rust) and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--roots-from-cache yes` (with no `--walk-root`, walk the roots Node keeps in `cache.json`), `--own-cache yes` (lets this engine write `cache.json`, and only while `settings.json` names rust) `--walk-every <n>` (turns between two walks; `measure` uses it) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -18,6 +18,8 @@ fn main() {
     let (mut dir, mut turns, mut roots, mut facts, mut own_cache) =
         (None, None, Vec::new(), None, false);
     let mut roots_from_cache = false;
+    // Turns between two walks; only `measure` gives another number, to see several walks in a short run.
+    let mut walk_every = WALK_EVERY_S;
     let mut args = std::env::args().skip(1).peekable();
     // A first word that is no option is a command of `bin/swarmjanitor.mjs`; `run` goes on to the engine below.
     if args
@@ -40,6 +42,10 @@ fn main() {
             ("--turns", Some(v)) => match v.parse::<u64>() {
                 Ok(n) => turns = Some(n),
                 Err(_) => return usage(&mut log, "--turns is not a number"),
+            },
+            ("--walk-every", Some(v)) => match v.parse::<u64>() {
+                Ok(n) if n > 0 => walk_every = n,
+                _ => return usage(&mut log, "--walk-every is not a number above 0"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
             ("--facts", Some(v)) => facts = Some(std::path::PathBuf::from(v)),
@@ -249,7 +255,7 @@ fn main() {
     let job = run::WalkJob {
         roots,
         top_names: Some(&mut top),
-        every_turns: WALK_EVERY_S,
+        every_turns: walk_every,
         cache_file: Some(dir.join("cache.json")),
         owns_cache: own_cache,
         look: own_cache.then(|| run::walk_look_spec(&dir)),
