@@ -843,7 +843,9 @@ fn walk_numbers(status: Option<&Json>) -> Result<(f64, Option<f64>), String> {
     }
     // Measured when every folder is sized, else the mean of the sized times the folders found (src/left-alone.mjs).
     let gb = (sized > 0.0 && found > 0.0).then(|| {
-        let total = if sized >= found {
+        // `found` is the folders listed: the outside reading is a `du` of those, so a size kept for more folders than
+        // the walk lists is scaled down to the listed ones.
+        let total = if sized == found {
             bytes
         } else {
             bytes / sized * found
@@ -2150,6 +2152,28 @@ mod tests {
         std::fs::write(dir.join("status.json"), text).unwrap();
         let r = check(&dir, &machine());
         assert_eq!(by(&r, "left-alone").rust, Some(4.1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn left_alone_reads_the_listed_folders_on_both_sides_when_sizes_cover_all_counted() {
+        // The walk lists 3 kept folders, counts 30 and sizes all 30 (about 1.4 GB each): both sides read the 3 listed.
+        let dir = full_setup("leftcounted");
+        let text = status_text(
+            10,
+            "[]",
+            0,
+            "[\"/k/1\",\"/k/2\",\"/k/3\"]",
+            30,
+            30,
+            40_960_000_000,
+        );
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let r = check(&dir, &machine());
+        let (rust, outside) = (by(&r, "left-alone").rust, by(&r, "left-alone").outside);
+        assert_eq!(rust, Some(4.1));
+        assert_eq!(outside, Some(4.1));
+        assert!(by(&r, "left-alone").ok);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
