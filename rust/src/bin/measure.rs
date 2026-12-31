@@ -1,4 +1,4 @@
-//! `measure [--dir <settings folder>] [--bin <engine program>] [--later <n>]`: measures the installed light version
+//! `measure [--dir <settings folder>] [--bin <engine program>] [--later <n>] [--every <seconds>]`: measures the installed light version
 //! (the Rust engine) the way launchd starts it, on the real folders, and removes nothing.
 //!
 //! It copies the saved files of the settings folder to a temporary folder, sets the engine setting of the copy to
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use swarmjanitor::engineswitch::{set_engine, Engine};
 
-/// Turns between two walks of a measuring run (one turn is one second).
+/// Turns between two walks of a measuring run when `--every` is not given (one turn is one second).
 const EVERY: u64 = 3;
 const PLIST: &str = "Library/LaunchAgents/io.github.swarmjanitor.rust.plist";
 /// Files that belong to a running engine, not to its saved state.
@@ -105,13 +105,19 @@ fn print(label: &str, w: &Walk) {
 }
 
 /// One run of the installed program on the copy. Gives the walks it made.
-fn run(program: &str, args: &[String], copy: &Path, turns: u64) -> Result<Vec<Walk>, String> {
+fn run(
+    program: &str,
+    args: &[String],
+    copy: &Path,
+    every: u64,
+    turns: u64,
+) -> Result<Vec<Walk>, String> {
     let _ = fs::remove_file(copy.join("results.jsonl"));
     let out = Command::new(program)
         .args(args)
         .args([
             "--walk-every",
-            &EVERY.to_string(),
+            &every.to_string(),
             "--turns",
             &turns.to_string(),
         ])
@@ -126,16 +132,24 @@ fn run(program: &str, args: &[String], copy: &Path, turns: u64) -> Result<Vec<Wa
 
 fn main() -> ExitCode {
     let home = std::env::var("HOME").unwrap_or_default();
-    let (mut dir, mut bin, mut later) = (PathBuf::from(&home).join(".swarmjanitor"), None, 5u64);
+    let (mut dir, mut bin, mut later, mut every) = (
+        PathBuf::from(&home).join(".swarmjanitor"),
+        None,
+        5u64,
+        EVERY,
+    );
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match (a.as_str(), args.next()) {
             ("--dir", Some(v)) => dir = PathBuf::from(v),
             ("--bin", Some(v)) => bin = Some(v),
             ("--later", Some(v)) if v.parse::<u64>().is_ok() => later = v.parse().unwrap_or(5),
+            ("--every", Some(v)) if v.parse::<u64>().is_ok_and(|n| n > 0) => {
+                every = v.parse().unwrap_or(EVERY)
+            }
             _ => {
                 eprintln!(
-                    "usage: measure [--dir <settings folder>] [--bin <program>] [--later <n>]"
+                    "usage: measure [--dir <settings folder>] [--bin <program>] [--later <n>] [--every <seconds between walks>]"
                 );
                 return ExitCode::from(2);
             }
@@ -174,8 +188,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     println!("program {program}; {files} saved files copied; engine setting of the copy: node (no act runs)");
-    let first = run(&program, &engine_args, &copy, EVERY * later + 1);
-    let restart = run(&program, &engine_args, &copy, 1);
+    let first = run(&program, &engine_args, &copy, every, every * later + 1);
+    let restart = run(&program, &engine_args, &copy, every, 1);
     let _ = fs::remove_dir_all(&copy);
     let (first, restart) = match (first, restart) {
         (Ok(a), Ok(b)) => (a, b),
