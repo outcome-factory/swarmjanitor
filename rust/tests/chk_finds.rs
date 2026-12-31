@@ -452,3 +452,58 @@ fn finds_finished_choice_follows_the_setting_and_the_checkout() {
     assert!(text.contains("<key>ProcessType</key><string>Background</string>"));
     assert!(text.contains("RunAtLoad") && text.contains("--scheduled"));
 }
+
+fn both_input(name: &str) -> PathBuf {
+    let d = fresh(name);
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chk_both/input");
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        fs::copy(e.path(), d.join(e.file_name())).unwrap();
+    }
+    d
+}
+
+/// 2026-12-20T13:30:00.000Z, the `now` of the Node run on the two-log fixture.
+const BOTH_NOW: i64 = 1_797_773_400_000;
+
+#[test]
+fn help_with_acts_only_in_the_light_log_is_five_ok_lines() {
+    let dir = both_input("light-only");
+    let mut acts: Vec<String> = Vec::new();
+    let mut keep: Vec<String> = Vec::new();
+    for l in fs::read_to_string(dir.join("engine.log")).unwrap().lines() {
+        if l.contains("\"act\":{") {
+            acts.push(l.to_string());
+        } else {
+            keep.push(l.to_string());
+        }
+    }
+    for l in fs::read_to_string(dir.join("rust.log")).unwrap().lines() {
+        if !acts.iter().any(|a| a == l) {
+            acts.push(l.to_string());
+        }
+    }
+    fs::write(dir.join("engine.log"), keep.join("\n") + "\n").unwrap();
+    fs::write(dir.join("rust.log"), acts.join("\n") + "\n").unwrap();
+    let lines = run(&dir, BOTH_NOW, &args(&["help", "--window", "1d"]));
+    assert_eq!(lines.len(), 5);
+    assert!(lines.iter().all(|l| l.contains("\"ok\":true")), "{lines:?}");
+}
+
+#[test]
+fn both_logs_parity_help_lines_equal_the_node_lines() {
+    let dir = both_input("both");
+    let got: Vec<String> = run(&dir, BOTH_NOW, &args(&["help", "--window", "1d"]))
+        .iter()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    let want: Vec<String> = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chk_both/expected.jsonl"),
+    )
+    .unwrap()
+    .lines()
+    .skip(7)
+    .map(str::to_string)
+    .collect();
+    assert_eq!(got, want);
+}

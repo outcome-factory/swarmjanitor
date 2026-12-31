@@ -343,7 +343,7 @@ export function checkSplits(dir, { now = Date.now() } = {}) {
 		}
 		const sum = [...parts.values()].reduce((a, p) => ({ count: a.count + p.count, bytes: a.bytes + p.bytes, mb: a.mb + p.mb }), { count: 0, bytes: 0, mb: 0 });
 		const known = [...parts.keys()].some((k) => k !== null);
-		const ok = known && sum.count === want.count && sum.bytes === want.bytes && sum.mb === want.mb;
+		const ok = (known || mine.length === 0) && sum.count === want.count && sum.bytes === want.bytes && sum.mb === want.mb;
 		const line = { check: "split", case: split, ok };
 		appendResult(dir, line, { now: () => now });
 		written.push(line);
@@ -359,7 +359,7 @@ const slimKey = (at, act) => `${at}|${JSON.stringify(slimAct(act))}`;
  * Joins lists of `{ at, act }` lines (oldest list first) into one list, oldest line first. An act that two lists hold is
  * counted once: for each act, the most any one list holds of it. The line of the first list that holds it is kept.
  */
-function mergeActs(...lists) {
+export function mergeActs(...lists) {
 	const seen = new Map();
 	for (const list of lists) {
 		const mine = new Map();
