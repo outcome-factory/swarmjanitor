@@ -311,6 +311,44 @@ pub fn panel_log(dir: &Path) -> Vec<Json> {
     all.into_iter().map(|(_, l)| l).collect()
 }
 
+/// The lines the plain sums read (`bothLogs`): `engine.log` and the act, spell and `self` lines of `rust.log`, an act
+/// that both hold counted once, sorted by time with the order kept for equal times.
+fn plain_log(dir: &Path) -> Vec<Json> {
+    let is_act = |l: &Json| matches!(l.get("act"), Some(Json::Obj(_)));
+    let node = read_log(&dir.join("engine.log"));
+    let light = read_log(&dir.join("rust.log")).into_iter().filter(|l| {
+        ["act", "memorySpell", "cpuSpell", "self"]
+            .iter()
+            .any(|k| truthy(l.get(k)))
+    });
+    let (mut node_acts, mut rest) = (Vec::new(), Vec::new());
+    for l in node {
+        if is_act(&l) {
+            node_acts.push(l);
+        } else {
+            rest.push(l);
+        }
+    }
+    let mut light_acts = Vec::new();
+    for l in light {
+        if is_act(&l) {
+            light_acts.push(l);
+        } else {
+            rest.push(l);
+        }
+    }
+    rest.extend(crate::chk_totals::merge_acts(vec![node_acts, light_acts]));
+    let mut all: Vec<(f64, Json)> = rest
+        .into_iter()
+        .map(|l| {
+            let t = time_of(&l);
+            (if t.is_nan() { 0.0 } else { t }, l)
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    all.into_iter().map(|(_, l)| l).collect()
+}
+
 // ---- the panel's numbers (src/help.mjs over src/after.mjs) ----
 
 #[derive(Clone, Copy)]
@@ -784,7 +822,7 @@ pub fn compare_help(dir: &Path, now: i64, window: &str) -> Option<Vec<Compared>>
     let ms = window_ms(window)?;
     let to = now.div_euclid(MINUTE) * MINUTE;
     let (from, to) = ((to - ms) as f64, to as f64);
-    let plain = plain_values(&read_log(&dir.join("engine.log")), from, to);
+    let plain = plain_values(&plain_log(dir), from, to);
     let panel = panel_values(&panel_log(dir), from, to);
     Some(
         HELP_CASES

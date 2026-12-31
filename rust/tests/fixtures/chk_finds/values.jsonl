@@ -1,15 +1,15 @@
-{"window":"6h","case":"space","plain":5500000000,"panel":6500000000}
-{"window":"6h","case":"disk-full-date","plain":"2026-12-24T23:07:44.516Z","panel":"2026-12-24T22:09:05.454Z"}
+{"window":"6h","case":"space","plain":6500000000,"panel":6500000000}
+{"window":"6h","case":"disk-full-date","plain":"2026-12-24T22:09:05.454Z","panel":"2026-12-24T22:09:05.454Z"}
 {"window":"6h","case":"memory","plain":975,"panel":975}
 {"window":"6h","case":"hot-time","plain":900,"panel":900}
-{"window":"6h","case":"maker-share","plain":"[[{\"name\":\"Alpha Co\",\"bytes\":3000000000,\"share\":54.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":45.5}],[{\"name\":\"host/team/alpha\",\"bytes\":3000000000,\"share\":54.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":45.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
-{"window":"1w","case":"space","plain":5500000000,"panel":6500000000}
-{"window":"1w","case":"disk-full-date","plain":"2026-12-27T04:15:52.941Z","panel":"2026-12-27T00:02:49.811Z"}
+{"window":"6h","case":"maker-share","plain":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
+{"window":"1w","case":"space","plain":6500000000,"panel":6500000000}
+{"window":"1w","case":"disk-full-date","plain":"2026-12-27T00:02:49.811Z","panel":"2026-12-27T00:02:49.811Z"}
 {"window":"1w","case":"memory","plain":975,"panel":975}
 {"window":"1w","case":"hot-time","plain":900,"panel":900}
-{"window":"1w","case":"maker-share","plain":"[[{\"name\":\"Alpha Co\",\"bytes\":3000000000,\"share\":54.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":45.5}],[{\"name\":\"host/team/alpha\",\"bytes\":3000000000,\"share\":54.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":45.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
-{"window":"1mo","case":"space","plain":5500000000,"panel":6500000000}
-{"window":"1mo","case":"disk-full-date","plain":"2026-12-27T04:15:52.941Z","panel":"2026-12-27T00:02:49.811Z"}
+{"window":"1w","case":"maker-share","plain":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
+{"window":"1mo","case":"space","plain":6500000000,"panel":6500000000}
+{"window":"1mo","case":"disk-full-date","plain":"2026-12-27T00:02:49.811Z","panel":"2026-12-27T00:02:49.811Z"}
 {"window":"1mo","case":"memory","plain":975,"panel":975}
 {"window":"1mo","case":"hot-time","plain":900,"panel":900}
-{"window":"1mo","case":"maker-share","plain":"[[{\"name\":\"Alpha Co\",\"bytes\":3000000000,\"share\":54.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":45.5}],[{\"name\":\"host/team/alpha\",\"bytes\":3000000000,\"share\":54.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":45.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
+{"window":"1mo","case":"maker-share","plain":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]","panel":"[[{\"name\":\"Alpha Co\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"Beta Co\",\"bytes\":2500000000,\"share\":38.5}],[{\"name\":\"host/team/alpha\",\"bytes\":4000000000,\"share\":61.5},{\"name\":\"host/team/beta\",\"bytes\":2500000000,\"share\":38.5}]]"}
