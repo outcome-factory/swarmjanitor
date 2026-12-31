@@ -14,3 +14,10 @@ test("Node gives the maker the Rust engine is held to, for each planted folder",
 	assert.ok(CASES.length > 20);
 	for (const { rule, path, maker } of CASES) assert.deepEqual(makerOf({ subject: "folder", path, rule }, { source: () => "unknown" }), maker, `${rule} ${path}`);
 });
+
+const PROCESSES = JSON.parse(readFileSync(new URL("../rust/tests/fixtures/maker-process-expected.json", import.meta.url), "utf8"));
+
+test("Node names the maker of each planted process, and leaves an unknown one unknown", () => {
+	assert.ok(PROCESSES.some((c) => c.maker.app === "unknown"));
+	for (const { rule, command, maker } of PROCESSES) assert.deepEqual(makerOf({ subject: "process", command, rule }, { source: () => "unknown" }), maker, command);
+});
