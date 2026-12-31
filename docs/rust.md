@@ -62,6 +62,7 @@ Limits, as peak physical footprint in MB. The basis of a row marked estimate is 
 | Owner readers: desktop records, transcripts | none yet | The whole-engine bar applies |
 | Git folder reader (`gitobj.rs`, plain-copy finder) | 1.0 | Measured |
 | Status rows of a walk (`status.rs`) | 0.1 | Estimate: at most 200 rows and 200 listed paths of a state, never a list of every folder |
+| API reads (`api.rs`, `apilog.rs`) | 2.0 | Limit, held by the test `every_read_together_adds_under_the_read_budget_and_a_repeat_costs_little`. In a walk's rest the loop reads only while the footprint plus this share stays under the 5 MB bar (`serve_if_room`) |
 
 **The gap.** The owner readers do not all fit in the 2.1 MB that is left, so they run one after another and each drops its tables after its pass. The desktop and transcript readers have no share of their own yet; their tickets bring them under the whole-engine bar.
 
@@ -212,11 +213,21 @@ The first line of the cache file is megabytes of the Node engine's own records o
   - `results.jsonl` is appended to, one `full-pass` line for each full walk (`fullpass.rs`, `docs/telemetry.md`); it is never rewritten by Rust.
   - The lock and the report (`rust-report.json`) are not renamed over either.
   - `results.jsonl` also gets the hourly `planted-kept` line from `rust/src/plantedkept.rs`, through the same append function (`fullpass::append_line`). The engine plants three items it must keep in its own `planted-kept/` folder of the settings folder (a live folder, a recent folder, and its own process), looks at them again, and adds one line with `planted`, `lost`, `update` and `hot` (`fault` when `lost` is above 0). The hour is read from the last Rust line of the check in the file, so a restart skips and doubles no hour. `update` is true when an `update` line followed the last check, `hot` when the loop saw the Mac hot since then. It never touches a real item. The Node canary idles while the setting says rust (`src/daemon.mjs`), so no line is written twice.
+- `api.sock` is made and removed by `rust/src/sys/apisock.rs`, only while `settings.json` says rust (see "The API on the socket").
 - `status.json` is written by `rust/src/status.rs` through `replace`, after each full walk, in the format of `src/status.mjs` (`at`, and for each agent, session and kind the `counts`, the listed paths of each state, `bytes` and `sized`), only while `settings.json` says rust, read again at the write; Node writes it while the setting says node. The walk adds each folder as the judge answers it (a folder the cache answers with a keep counts as kept) and holds only counts, at most 20 paths a state of a row, at most 200 paths of a state in all and at most 200 rows with a session: it never holds the list of folders. At the write it sizes the listed folders left alone by `du`'s rule (`clean::tree_bytes`) for at most 300 ms; one past that stays unsized, so `bytes` and `sized` are then partial and a reader gives no left-alone number.
 - A walk that does not own `cache.json` makes the rules part of its look print as the owning loop does (`rules.json` and the boot minute, `node_equal_rules_json`), so a look keep the Node engine wrote is answered.
 - `cache.json` is written by the engine that `settings.json` names: Node saves it only while the setting does not say rust, and the Rust loop writes it only while the setting says rust, read again at each write. `--own-cache yes` is an extra veto: without it the Rust loop never writes.
 - The cache is read and rewritten a line at a time, and is never held whole.
 - A folder's print in the cache is `mtimeMs:ctimeMs:ino`, the order of `folderPrint` in `src/rules.mjs`. A print in another order matches nothing.
+
+### The API on the socket
+
+While `settings.json` says rust, the Rust loop answers the app's whole API (`docs/api/openapi.json`, all 11 paths) on `api.sock` in the settings folder, mode 0600; while it says node, the Node engine does. The engine that cleans owns the socket: each reads the setting again about once a second, opens the socket when it is the one named and closes it when it is not. A start finds a live socket by connecting to it and leaves it alone; it removes only a stale file, and a close removes the file only while it is the one this engine made (`rust/src/sys/apisock.rs`).
+
+- The API runs in the loop's own thread, with no thread or crate added: the loop waits for the listener with `poll` in place of its one-second sleep, answers one connection at a time, and closes it after the answer (`connection: close`). In a walk's rest it reads only when the footprint plus the 2.0 MB share above stays under the bar, and otherwise it sleeps as before.
+- Answers come from the files Node reads: `status.json`, `report.json`, `history.jsonl` and the engine logs (`engine.log`, `rust.log` and their `.1`). The log reader keeps a compact record of each act (hashes and small indexes, never the paths), pages `cleared` one page at a time and keeps the answers that come from the logs until a file stamp or the minute changes.
+- `POST /v1/run` asks the loop for one pass; the loop starts it at its next turn, and answers 409 `running`, or 202 `waits` while the Mac is hot, as Node does.
+- `test/_lib/contract-cli.mjs` and `rust/tests/api_contract.rs` run the contract tests against the Rust engine on planted files and compare its answers with Node's for the same files; `test/api.test.mjs` runs them against Node.
 
 ### How the Rust engine is compared with Node
 

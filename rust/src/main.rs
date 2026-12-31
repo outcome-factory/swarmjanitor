@@ -173,7 +173,8 @@ fn main() {
     // The walk's rest also keeps the report's figures current: a first walk can outlast the hour the compare reads.
     let mut rest = || {
         swarmjanitor::report::refresh(&report, swarmjanitor::log::now_ms());
-        std::thread::sleep(Duration::from_millis(WALK_REST_MS));
+        // The app's API is answered in each rest too, while the footprint leaves room for a read, so a long walk does not leave it waiting.
+        swarmjanitor::api::serve_if_room(Duration::from_millis(WALK_REST_MS));
     };
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();

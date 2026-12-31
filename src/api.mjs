@@ -13,6 +13,7 @@
 
 import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
 import { EXPLAIN, helpNumbers } from "./help.mjs";
@@ -351,30 +352,47 @@ export function createApi({ dir, state, run = null, now = Date.now, kindOf = () 
 	// A bad request or a socket error never reaches the engine.
 	server.on("clientError", (_e, socket) => socket.destroy());
 	server.on("error", () => {});
+	let ino = null;
 
 	return {
 		answer,
 		file: apiSocket(dir),
-		/** Starts the socket (an old file of a dead engine goes first: the engine holds the lock). Resolves true when it listens. */
+		/**
+		 * Starts the socket. A file of a dead engine goes first; a file another engine still answers on stays (the Rust engine owns
+		 * the socket while the `engine` setting names it) and the call resolves false. Resolves true when it listens.
+		 */
 		listen: () =>
 			new Promise((resolve) => {
 				const file = apiSocket(dir);
-				try {
-					if (existsSync(file)) rmSync(file, { force: true });
-				} catch {}
-				server.once("error", () => resolve(false));
-				server.listen(file, () => {
+				const open = () => {
 					try {
-						chmodSync(file, 0o600);
+						if (existsSync(file)) rmSync(file, { force: true });
 					} catch {}
-					resolve(true);
+					server.once("error", () => resolve(false));
+					server.listen(file, () => {
+						try {
+							chmodSync(file, 0o600);
+							ino = statSync(file).ino;
+						} catch {}
+						resolve(true);
+					});
+				};
+				if (!existsSync(file)) return open();
+				const probe = connect(file);
+				probe.once("connect", () => {
+					probe.destroy();
+					resolve(false);
 				});
+				probe.once("error", open);
 			}),
+		/** Stops the socket and removes its file when it is still this socket's. */
 		close: () =>
 			new Promise((resolve) => {
 				server.closeAllConnections?.();
 				server.close(() => resolve());
-				rmSync(apiSocket(dir), { force: true });
+				try {
+					if (existsSync(apiSocket(dir)) && ino !== null && statSync(apiSocket(dir)).ino === ino) rmSync(apiSocket(dir), { force: true });
+				} catch {}
 			}),
 	};
 }

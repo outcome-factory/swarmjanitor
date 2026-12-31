@@ -28,6 +28,8 @@ const live = () => ({ version: "1.2.3", commit: "abc", startedAt: "2026-12-24T08
 /** A settings folder with the files the engine keeps: a status, a report and a history. */
 function planted() {
 	const dir = folder();
+	// The Node engine answers the socket only while the setting does not name the Rust engine.
+	writeFileSync(join(dir, "settings.json"), `${JSON.stringify({ engine: "node" })}\n`);
 	const row = (agent, session, kind, n) => ({ agent, session, kind, counts: { clearable: n, backstop: 1, never: 0, kept: 2 }, bytes: { clearable: n * 1000, backstop: 5, never: 0, kept: 0 }, sized: { clearable: n, backstop: 1, never: 0, kept: 0 }, clearable: Array.from({ length: Math.min(n, 20) }, (_, i) => `/p/${kind}/${i}`), backstop: ["/p/b"], never: [], kept: ["/p/k1", "/p/k2"] });
 	writeStatus(dir, [row("desktop", "s-1", "session-scratch", 3), row("desktop", "s-2", "worktrees", 25), row(null, null, "temp", 1)]);
 	const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000 + 60_000).toISOString();
@@ -293,4 +295,20 @@ test("api-run-contract: the action has an example for each answer, and the stand
 	} finally {
 		await standin.close();
 	}
+});
+
+test("api: a second engine finds the socket taken, leaves it answering, and a closed one takes its file away", async () => {
+	const dir = planted();
+	const first = createApi({ dir, state: live });
+	const second = createApi({ dir, state: live });
+	try {
+		assert.equal(await first.listen(), true);
+		assert.equal(await second.listen(), false, "a live socket is not taken over");
+		await second.close();
+		const socket = join(dir, "api.sock");
+		assert.equal((await get(socket, "/v1/state")).status, 200, "the first still answers");
+	} finally {
+		await first.close();
+	}
+	assert.equal(existsSync(join(dir, "api.sock")), false);
 });
