@@ -180,3 +180,15 @@ test("score check: a null line, a bare number and an array in the log are skippe
 	appendFileSync(join(dir, "rust.log"), "null\n");
 	assert.deepEqual(scoreCheck({ dir, now: NOW }).script, want);
 });
+
+test("score check: hot spells of the Rust log count, and a spell both logs hold counts once", () => {
+	const dir = scratchDir("score-spells");
+	const spell = (h, minutes, shift = 0) => ({ at: iso(NOW - h * HOUR + shift), memorySpell: { start: iso(NOW - h * HOUR - minutes * 60_000 + shift), end: iso(NOW - h * HOUR + shift) } });
+	writeFileSync(join(dir, "engine.log"), `${[{ at: iso(NOW - 40 * 24 * HOUR), start: true }, spell(2, 5)].map((l) => JSON.stringify(l)).join("\n")}\n`);
+	// The same spell as the Node engine saw it, a second apart, and one only the Rust engine saw.
+	writeFileSync(join(dir, "rust.log"), `${[spell(2, 5, 1000), spell(4, 3), { at: iso(NOW - 1 * HOUR), cpuSpell: { start: iso(NOW - HOUR - 60_000), end: iso(NOW - HOUR) } }].map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const r = scoreCheck({ dir, now: NOW });
+	assert.equal(r.script["hot-times"], 3);
+	assert.equal(r.app.hotTimes, 3);
+	assert.equal(r.lines.find((l) => l.case === "hot-times").ok, true);
+});

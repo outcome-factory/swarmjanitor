@@ -20,12 +20,13 @@ const MB = 1048576;
 const BACK_MS = 10 * 60_000;
 
 /**
- * The engine's log lines, oldest first: the Node log, and the act lines of the Rust log (`rust.log`), which is where the
- * Rust engine writes the acts it does. Its other lines stay out: the Node engine writes its own spells, hours and readings.
+ * The engine's log lines, oldest first: the Node log, and the act and spell lines of the Rust log (`rust.log`), which is
+ * where the Rust engine writes the acts it does and the hot spells it sees. Its other lines stay out: the Node engine
+ * writes its own hours and readings. When both engines run, one spell is in both logs: `spellPoints` counts it once.
  */
 export const readEngineLog = (dir) => {
 	const node = readLog(join(dir, "engine.log"));
-	const acts = readLog(join(dir, "rust.log")).filter((l) => l.act);
+	const acts = readLog(join(dir, "rust.log")).filter((l) => l.act || l.memorySpell || l.cpuSpell);
 	if (!acts.length) return node;
 	return [...node, ...acts].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
 };
@@ -34,11 +35,19 @@ const timeOf = (l) => Date.parse(l.at);
 
 /** The spells of `kind` that touch the window as points `{ kind, start, end, seconds }`, the seconds cut to the window, oldest first. */
 export function spellPoints(lines, kind, { from, to }) {
+	// A spell both engines saw is one spell: of two with the start and the end within 2 seconds, count one.
+	const kept = [];
+	const twin = (p) => {
+		for (let i = kept.length - 1; i >= 0 && kept[i].s >= p.s - 2000; i--) if (Math.abs(kept[i].e - p.e) <= 2000) return true;
+		return false;
+	};
 	return lines
 		.map((l) => l[`${kind}Spell`])
 		.filter(Boolean)
 		.map((s) => ({ kind, start: s.start, end: s.end, s: Date.parse(s.start), e: Date.parse(s.end) }))
 		.filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e) && p.s < to && p.e >= from)
+		.sort((a, b) => a.s - b.s)
+		.filter((p) => !twin(p) && kept.push(p))
 		.map((p) => ({ kind, start: p.start, end: p.end, seconds: clipSeconds(p.s, p.e, from, to), at: p.s }));
 }
 
