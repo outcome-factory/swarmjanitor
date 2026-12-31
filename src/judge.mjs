@@ -22,10 +22,10 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
-import { DEFAULT_PROTECTED, neverWhy, protectedBy } from "./protected.mjs";
+import { DEFAULT_PROTECTED, neverWhy, protectedBy, protectedFolder } from "./protected.mjs";
 import { commitsMissingFromRemote, git, isHostRemote, localRemote } from "./probes.mjs";
 import { hasCacheTag, installTime, isPythonEnv, readFolder, settingNames } from "./deepfolders.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
@@ -55,20 +55,43 @@ export const setFactsSink = (fn) => {
 	factsSink = fn;
 };
 
+/**
+ * What the checks gave. A folder on its way to a removal passes one more gate, whatever its own checks read: a process
+ * working in it has no open file to show it, and one may name it.
+ */
+function passed(it, v) {
+	const busy = v.remove && typeof it.path === "string" && typeof it.pid !== "number" ? busyWhy(it.path, it.look) : null;
+	return owned(it, busy ? { keep: busy } : { ...it.found, ...v });
+}
+
 async function decide(kind, it) {
 	let name = null;
 	let question;
 	try {
 		const checks = Object.hasOwn(KINDS, kind) ? KINDS[kind] : ruleChecks(kind);
 		if (!checks) return { keep: "no rule judges this kind" };
+		if (ruleView()?.rules.get(kind)?.idleSet) it.idleSet = true;
+		if (typeof it.path === "string" && typeof it.pid !== "number") {
+			// Resolved once for the whole judgement: a removal is judged again, from a new resolve.
+			it.real = realOr(it.path);
+			placeMarks(kind, it, it.real);
+		}
+		// The one gate every folder passes, whatever judges it: a folder the user protects is never removed.
+		if (typeof it.path === "string" && typeof it.pid !== "number") {
+			const held = protectedFolder(it.path, it.look?.protected ?? ruleView()?.protected);
+			if (held) return owned(it, { keep: `it is protected (${held})`, question: 5 });
+			const never = neverWhy(it.path, { real: it.real });
+			if (never) return owned(it, { keep: never, question: 5 });
+			if (WHOLE_BY_AGE.has(kind) && holdsOwn(it)) return owned(it, { keep: "it holds folders that have their own rules", question: 5 });
+		}
 		for (const [i, check] of checks.entries()) {
 			name = check.name || `${kind} check ${i + 1}`;
 			question = check.question;
 			const v = await check(it);
 			if (typeof v === "string") return owned(it, { keep: v, ...(check.question ? { question: check.question } : {}), ...(it.memo.liftsAt ? { liftsAt: it.memo.liftsAt, liftsAtLow: it.memo.liftsAtLow } : {}) });
-			if (v) return owned(it, { ...it.found, ...v });
+			if (v) return passed(it, v);
 		}
-		return owned(it, { ...it.found, remove: true });
+		return passed(it, { remove: true });
 	} catch (e) {
 		// The reason is plain words, never the thrown text: a judge that fails keeps the item (the error stays beside it).
 		// A plain Error a check threw on purpose carries its own words; a system or programming error never does.
@@ -92,12 +115,30 @@ function namedByProcess(procs, roots) {
 	return roots.some((r) => text.includes(r));
 }
 
+/** The spellings a process may name a folder by: as given, resolved, and `/var/...` for `/private/var/...`. */
+function namesOf(path) {
+	const roots = [path];
+	try {
+		roots.push(realpathSync(path));
+	} catch {}
+	roots.push(...roots.filter((r) => /^\/private\/(var|tmp)\//.test(r)).map((r) => r.slice("/private".length)));
+	return roots;
+}
+
+/** Why a process keeps `path`, of what the look holds: one works in it, or one's command line names it; or null. */
+function busyWhy(path, look) {
+	if (Array.isArray(look?.cwds) && dirHasLiveCwd(look.cwds, path) === true) return "a process works inside it";
+	if (Array.isArray(look?.procs) && namedByProcess(look.procs, namesOf(path))) return "a live process names it";
+	return null;
+}
+
 /** What keeps a path in use: a process inside, a file open inside, a process naming it; or null. */
 function inUse(path, { cwds, openPaths, procs }) {
 	if (dirHasLiveCwd(cwds, path) !== false) return "a process is inside, or that could not be checked";
 	if (!Array.isArray(openPaths)) return "open files could not be checked";
 	// Callers resolved the path just before; a throw here keeps the item.
-	const roots = [path, realpathSync(path)];
+	realpathSync(path);
+	const roots = namesOf(path);
 	if (roots.some((r) => holdsAny(openPaths, r))) return "a process has a file open inside";
 	if (!Array.isArray(procs)) return "processes could not be checked";
 	if (namedByProcess(procs, roots)) return "a live process names it";
@@ -197,13 +238,95 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export const LOW_SPACE_IDLE_DAYS = 1;
 
+// The system's own call: the one of Node reads each folder on the way, which left megabytes of waste in a large walk.
+const realOr = (p) => {
+	try {
+		return realpathSync.native(p);
+	} catch {
+		return null;
+	}
+};
+
+// How long a resolved temp or scratch root is reused: a walk of 50,000 folders resolves it once a second, not once a folder.
+const ROOT_REUSE_MS = 1000;
+const rootReal = new Map();
+const rootOr = (p) => {
+	const now = Date.now();
+	const had = rootReal.get(p);
+	if (had && now - had.at < ROOT_REUSE_MS && now >= had.at) return had.real;
+	const real = realOr(p);
+	if (rootReal.size > 20) rootReal.clear();
+	if (real !== null) rootReal.set(p, { at: now, real });
+	return real;
+};
+// The user's temp folder, asked once a second at most: where the system names none, each ask runs a program.
+let tempAsked = null;
+const userTemp = () => {
+	const now = Date.now();
+	if (!tempAsked || now - tempAsked.at >= ROOT_REUSE_MS || now < tempAsked.at) tempAsked = { at: now, dir: platform.userTempDir?.() ?? null };
+	return tempAsked.dir;
+};
+
+/**
+ * The temp folders: the user's, `/private/tmp` and Claude's scratch root (`temp_places` of the Rust engine). Low space
+ * shortens the idle time only inside them.
+ */
+const lowTempRoots = () => [userTemp() ?? (process.platform === "darwin" ? null : tmpdir()), "/tmp", platform.scratchRoot?.()].map((p) => p && rootOr(p)).filter(Boolean);
+
+/** The rules that take a folder whole for its age alone. */
+const WHOLE_BY_AGE = new Set(["no-rule-folder", "temp-entries", "private-tmp-folders"]);
+
+const scratchOf = (it) => {
+	const root = it.scratchRoot ?? platform.scratchRoot?.();
+	return root ? rootOr(root) : null;
+};
+
+/** The item's path with links followed: the one its judgement resolved, else resolved now; null when it cannot be. */
+const realOf = (it) => (it.real !== undefined ? it.real : typeof it.path === "string" ? realOr(it.path) : null);
+
+/** True when the folder holds a temp place or the scratch root, or is one of the scratch root's group folders. */
+function holdsOwn(it) {
+	const path = realOf(it);
+	if (path === null) return false;
+	const scratch = scratchOf(it);
+	if (scratch !== null && dirname(path) === scratch) return true;
+	return [...lowTempRoots(), scratch].some((held) => held !== null && within(held, path));
+}
+
+/**
+ * Inside a temp folder the idle days of that folder's own temp rule hold too: a folder no rule matches waits them, and
+ * days the user set there are never shortened by low space, whatever rule judges the item.
+ */
+function placeMarks(kind, it, path) {
+	const rules = ruleView()?.rules;
+	if (!rules || !path) return;
+	const places = [
+		[scratchOf(it), "session-scratch"],
+		[rootOr(userTemp() ?? tmpdir()), "temp-entries"],
+		[rootOr("/tmp"), "private-tmp-folders"],
+	];
+	const place = places.find(([root]) => root && path !== root && within(path, root))?.[1];
+	const entry = rules.get(place);
+	if (!entry) return;
+	if (kind === "no-rule-folder") it.idleDays = entry.marks?.idleDays ?? it.idleDays;
+	if (entry.idleSet) it.idleSet = true;
+}
+
+/** True when the item sits inside a temp folder. One that cannot be resolved does not. */
+function inTemp(it) {
+	const path = realOf(it);
+	return path !== null && (it.look?.tempRoots ?? lowTempRoots()).some((root) => path !== root && within(path, root));
+}
+
 /**
  * What an item nothing proves or attributes must have been unchanged since: the later of the last restart and `idleDays`
- * days ago, or at most LOW_SPACE_IDLE_DAYS ago while space is low.
+ * days ago, or at most LOW_SPACE_IDLE_DAYS ago while space is low. Low space brings it closer only for an item inside a
+ * temp folder or one of a rule with a low-space time of its own (`ownLowTime`: a folder that can be rebuilt), and never
+ * when the user set the rule's idle days (`idleSet`).
  */
 const idleMsOf = (it, low = it.lowSpace || it.look?.lowSpace) => {
 	const days = it.idleDays ?? DEFAULT_IDLE_DAYS;
-	return (low ? Math.min(days, LOW_SPACE_IDLE_DAYS) : days) * DAY_MS;
+	return (low && !it.idleSet && (it.ownLowTime || inTemp(it)) ? Math.min(days, LOW_SPACE_IDLE_DAYS) : days) * DAY_MS;
 };
 const backstopOf = (it) => Math.max(it.bootMs ?? 0, it.now - idleMsOf(it));
 
@@ -352,6 +475,7 @@ const DEV_CACHE_MAKERS = [
 	["pkg/mod", ["go"]],
 	["Library/Caches/org.swift.swiftpm", ["swift", "swift-build", "swift-package", "xcodebuild"]],
 	["Library/Developer/Xcode/DerivedData", ["xcodebuild", "swift-build"]],
+	["Library/Caches/Homebrew", ["brew", "brew.rb"]],
 ];
 /** True when the program, or the script it runs (`node .../npm-cli.js`), is one of `names`. */
 const runsOneOf = (command, names) =>
@@ -362,7 +486,9 @@ const runsOneOf = (command, names) =>
 function makerRuns({ path, look }) {
 	const makers = DEV_CACHE_MAKERS.find(([tail]) => path.endsWith(`/${tail}`))?.[1];
 	if (!makers || !Array.isArray(look.procs)) return null;
-	return look.procs.some((p) => runsOneOf(argsOf(p), makers)) ? "a program that makes it again is running" : null;
+	// brew runs as `bash -p .../Homebrew/brew.sh` and `ruby ... .../Homebrew/brew.rb`: its script is anywhere in the line.
+	const brew = path.endsWith("/Library/Caches/Homebrew");
+	return look.procs.some((p) => runsOneOf(argsOf(p), makers) || (brew && /\/Homebrew\/brew\.(sh|rb)\b/.test(argsOf(p)))) ? "a program that makes it again is running" : null;
 }
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
 
@@ -415,13 +541,13 @@ async function askOwners(owners, item) {
 	return { answer, reader };
 }
 
-/** The session scratch folder `path` is inside, as an owner item, or null. */
-function scratchSessionOf(path, scratchRoot) {
-	if (!scratchRoot) return null;
+/** The session scratch folder the item is inside, as an owner item, or null. */
+function scratchSessionOf(it) {
+	if (!it.scratchRoot) return null;
 	try {
-		const root = realpathSync(scratchRoot);
-		const real = realpathSync(path);
-		if (!isInside(real, root)) return null;
+		const root = rootOr(it.scratchRoot);
+		const real = realOf(it);
+		if (root === null || real === null || !isInside(real, root)) return null;
 		const [group, name] = real.slice(root.length + 1).split(sep);
 		return name ? { path: join(root, group, name), id: name, shortScratch: group === "s" ? name : undefined } : null;
 	} catch {
@@ -437,7 +563,7 @@ function scratchSessionOf(path, scratchRoot) {
 async function sessionOver(it) {
 	const own = { path: it.path, id: it.id, shortScratch: it.shortScratch };
 	// The scratch folder around an item can only keep it: its session being over proves nothing about the item.
-	for (const [item, proves] of [[own, true], [scratchSessionOf(it.path, it.scratchRoot), false]]) {
+	for (const [item, proves] of [[own, true], [scratchSessionOf(it), false]]) {
 		if (!item) continue;
 		const { answer, why, reader } = await askOwners(it.look.owners, item);
 		if (answer === "no") return why;
@@ -562,6 +688,7 @@ const worktreeGoes = (it) => ({ remove: `${it.memo.over ? "its session is over" 
 
 async function rebuildable(it) {
 	const { wt, name, rec, owned, lowSpace, cwds, open, execImpl } = it;
+	it.ownLowTime = true;
 	if (!Array.isArray(cwds) || !Array.isArray(open)) return OPEN_FILES_FAILED;
 	const st = lstatSync(it.deep ? it.path : join(wt, name));
 	if (st.isSymbolicLink()) return "a link";
@@ -664,6 +791,8 @@ async function deepRebuildable(it) {
 	const seen = readFolder(path);
 	if (seen.unreadable || seen.tooBig) return "it could not be read through";
 	if (seen.repo) return "it holds a git repository";
+	// A build writes its output all the while: a change in the last 10 minutes shows the owner still uses it.
+	if (deep.kind !== "node_modules" && seen.newest > it.now - RELIEF.respawnMs) return "changed within the last 10 minutes, or that could not be checked";
 	if (deep.kind === "node_modules") {
 		const at = installTime(path);
 		if (at === null) return "no install record";
@@ -678,6 +807,8 @@ function testFolderDone({ path, pid, alive, open }) {
 	if (!Array.isArray(open)) return OPEN_FILES_FAILED;
 	if (alive(pid)) return `process ${pid} is running`;
 	if (holdsAny(open, path)) return "a process has a file open inside";
+	const { checkouts, bares } = gitCopiesIn(path);
+	if (checkouts.length || bares.length) return "it holds a git repository";
 	return null;
 }
 
@@ -828,8 +959,8 @@ const inspectEntry = (path, { over, backstop, now = Date.now() }, uid, flags) =>
  * `{ keep }`, or `{ over, backstop }` for `inspectEntry`. Without readers
  * (`owners` undefined) nothing is known.
  */
-export async function tempAge({ path, owners, now, idleDays, bootMs, look }) {
-	const backstop = backstopOf({ now, idleDays, bootMs, look });
+export async function tempAge({ path, owners, now, idleDays, idleSet, bootMs, look }) {
+	const backstop = backstopOf({ path, now, idleDays, idleSet, bootMs, look });
 	if (owners === undefined) return { over: false, backstop, now };
 	if (owners === null) return { keep: "session records unreadable" };
 	const { answer, why } = await askOwners(owners, { path });
@@ -852,6 +983,7 @@ function looseAndFree(it) {
 		liftsAfter(it, seen.at);
 		return seen.keep;
 	}
+	if (!seen.isDir && /\.(lock|pid)$/i.test(name)) return "a lock or process id file";
 	if (used.has(name)) return HELD_OPEN;
 	if (!Array.isArray(procs)) return "processes could not be checked";
 	if (namedByProcess(procs, rootForms.map((r) => join(r, name)))) return "a live process names it";
@@ -1221,7 +1353,7 @@ function questions(kind, { rule, marks }) {
 			if (rule.owner === "none") answer = "none";
 			else if (rule.owner === "parent") [answer, why] = [processOwner({ procs: it.look.procs })({ pid: it.pid, sessionPid: it.sessionPid })].flat();
 			else {
-				for (const [item, proves] of [[{ path: it.path, id: it.id, shortScratch: it.shortScratch }, true], [folder && scratchSessionOf(it.path, it.scratchRoot), false]]) {
+				for (const [item, proves] of [[{ path: it.path, id: it.id, shortScratch: it.shortScratch }, true], [folder && scratchSessionOf(it), false]]) {
 					if (!item) continue;
 					it.memo.session ??= item.id;
 					const said = await askOwners(it.look.owners, item);
@@ -1352,7 +1484,7 @@ export function useRules(view) {
  */
 function untouchable(list, rule) {
 	return (it) => {
-		const never = typeof it.path === "string" ? neverWhy(it.path) : null;
+		const never = typeof it.path === "string" ? neverWhy(it.path, { real: it.real }) : null;
 		if (never) return never;
 		if (typeof it.pid !== "number") return null;
 		// What an entry matches itself (a session, an app) is never touched; what is only under one may be, in a memory spell.

@@ -6,6 +6,7 @@
 
 use crate::candset::CandSet;
 use crate::temprules::{list_entries, window, ListSpec, PER_PASS};
+use std::os::unix::fs::MetadataExt;
 
 /// The number of `temp-entries` in the walk's set.
 pub const TAG_TEMP_ENTRIES: u8 = 3;
@@ -18,10 +19,13 @@ pub const TAG_NO_RULE: u8 = 5;
 pub struct TempRoots {
     /// The user's temp folder: each entry is a `temp-entries` candidate.
     pub user_temp: Option<String>,
-    /// The shared temp folder: each folder of this user in it is a `private-tmp-folders` candidate.
+    /// The shared temp folder: each folder or file of this user in it is a `private-tmp-folders` candidate.
     pub shared_temp: Option<String>,
     /// The folders whose every folder no rule found is a `no-rule-folder` candidate.
     pub backstop: Vec<String>,
+    /// Claude's scratch root, as it resolves. Its folders are group folders that hold sessions' folders, so none is
+    /// ever a `no-rule-folder`.
+    pub scratch_root: Option<String>,
     /// The user the engine runs as.
     pub uid: u32,
     /// Paths a temp entry may not be or hold (the scratch root and the user temp folder).
@@ -60,14 +64,23 @@ pub fn add_candidates(t: &mut TempRoots, set: &mut CandSet) {
             uid: t.uid,
             prefixes: &[],
             unlisted: true,
-            folders: true,
+            folders: false,
             skip: &t.skip,
         };
         for e in list_entries(&spec, &mut |names| names) {
-            set.add_fixed(&e.path, TAG_PRIVATE_TMP);
+            // The folder is every user's: only this user's own, and never a link.
+            let own = std::fs::symlink_metadata(&e.path)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == t.uid);
+            if own {
+                set.add_fixed(&e.path, TAG_PRIVATE_TMP);
+            }
         }
     }
     for root in &t.backstop {
+        // The scratch root's folders hold sessions' folders: none is a spare folder.
+        if t.scratch_root.as_deref() == Some(root.as_str()) {
+            continue;
+        }
         let Ok(rd) = std::fs::read_dir(root) else {
             continue;
         };
@@ -80,7 +93,13 @@ pub fn add_candidates(t: &mut TempRoots, set: &mut CandSet) {
                 root.trim_end_matches('/'),
                 e.file_name().to_string_lossy()
             );
-            if !t.backstop.contains(&path) {
+            // Nor is a folder that is, or holds, a place with rules of its own.
+            let inside = format!("{path}/");
+            if !t
+                .backstop
+                .iter()
+                .any(|b| *b == path || b.starts_with(&inside))
+            {
                 set.add_fixed(&path, TAG_NO_RULE);
             }
         }
@@ -104,6 +123,7 @@ mod tests {
             user_temp: None,
             shared_temp: None,
             backstop: vec![root.clone()],
+            scratch_root: None,
             uid: 0,
             skip: Vec::new(),
             user_temp_ok: |_| true,

@@ -105,7 +105,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     }
     let state = home("loop-state");
     let mut judging = Judging::new(SessionPaths::under(state.to_str().unwrap()), None, 0, None);
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -115,7 +115,6 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         cache_file: None,
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -154,7 +153,7 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let root = home("fake");
     linked(&root, "g");
     let mut fake = Fake(Vec::new());
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -164,7 +163,6 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         cache_file: None,
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -315,7 +313,7 @@ fn own_cache_walk_with(
     if owns && !settings.exists() {
         fs::write(&settings, "{\"engine\":\"rust\"}").unwrap();
     }
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -325,7 +323,6 @@ fn own_cache_walk_with(
         cache_file: Some(file.to_path_buf()),
         owns_cache: owns,
         look: spec,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -359,6 +356,35 @@ fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk
         again.contains("\"checked\":0") && again.contains("\"cached\":1"),
         "{again}"
     );
+    // Nothing was judged, moved or dropped, so the file is left as it is.
+    assert!(again.contains("\"cacheWritten\":false"), "{again}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn an_owning_walk_carries_only_the_keeps_of_the_folders_it_saw_and_keeps_the_first_line() {
+    let root = home("carry-tree");
+    linked(&root, "g");
+    let state = home("carry-state");
+    let file = state.join("cache.json");
+    own_cache_walk(&root, &file, true);
+    // Node's records on the first line, and a keep of a folder that is no candidate.
+    let text = fs::read_to_string(&file).unwrap();
+    let text = text.replacen("{\"format\":4", "{\"format\":4,\"seen\":[1,2]", 1)
+        + "\n{\"/no/such\":{\"item\":{\"keep\":\"x\",\"print\":\"1:1:1\",\"until\":9}}}";
+    fs::write(&file, text).unwrap();
+    // The judge would remove: the carried keep answers, so it is not asked.
+    let out = own_cache_walk_with(&root, &file, true, None, &mut Saying("x", 0));
+    assert!(
+        out.contains("\"checked\":0") && out.contains("\"cacheVerdicts\":2"),
+        "{out}"
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"seen\":[1,2]"), "{text}");
+    assert!(text.contains("protected branch"), "{text}");
+    assert!(!text.contains("/no/such"), "{text}");
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
@@ -509,7 +535,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         .verdicts
         .put(root.join("g").to_str().unwrap(), Hit::Look(0));
     write_cache(&cache_file, &cache).unwrap();
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -519,7 +545,6 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         cache_file: Some(cache_file),
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -584,7 +609,7 @@ fn a_keep_is_reused_at_the_next_walk_and_takes_no_new_look() {
     let root = home("reuse");
     linked(&root, "g");
     let mut fake = Noting(Vec::new());
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -594,7 +619,6 @@ fn a_keep_is_reused_at_the_next_walk_and_takes_no_new_look() {
         cache_file: None,
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -617,7 +641,7 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
     let root = home("ruled");
     linked(&root, "g");
     let mut judge = Ruled(Vec::new());
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -627,7 +651,6 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
         cache_file: None,
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -643,21 +666,27 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
 }
 
 #[test]
-fn every_folder_rule_is_ported_so_a_removal_stands_and_an_unknown_rule_keeps() {
+fn every_folder_rule_the_loop_asks_is_ported_and_the_others_keep() {
+    use swarmjanitor::foldrules::NOT_ASKED;
     use swarmjanitor::rulejudge::{gate_folder, not_ported, rules};
     let folder_names: Vec<&str> = rules()
         .iter()
         .filter(|r| r.folder)
         .map(|r| r.name.as_str())
         .collect();
-    let open: Vec<&str> = not_ported()
+    let mut open: Vec<&str> = not_ported()
         .into_iter()
         .filter(|n| folder_names.contains(n))
         .collect();
-    assert!(open.is_empty(), "{open:?}");
+    open.sort();
+    assert_eq!(open, NOT_ASKED);
     for r in rules().iter().filter(|r| r.folder) {
         let v = gate_folder(&r.name, Verdict::Remove("x".into()));
-        assert_eq!(v, Verdict::Remove("x".into()), "{}", r.name);
+        if NOT_ASKED.contains(&r.name.as_str()) {
+            assert!(v.is_keep(), "{}", r.name);
+        } else {
+            assert_eq!(v, Verdict::Remove("x".into()), "{}", r.name);
+        }
     }
     let keep = Verdict::Keep("owner alive".into());
     assert_eq!(gate_folder("worktrees", keep.clone()), keep);

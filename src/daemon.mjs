@@ -79,7 +79,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readJson, writeJson, writeText } from "./state-file.mjs";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
-import { folderPrint, realAct } from "./act.mjs";
+import { FRESH_MS, folderPrint, realAct } from "./act.mjs";
+import { openFilePaths } from "./probes.mjs";
 import { createCanary } from "./canary.mjs";
 import { createHeavyTrial } from "./heavy-trial.mjs";
 import { heavyCommands } from "./rules/runaway-agent-command.mjs";
@@ -203,6 +204,22 @@ export async function engineLook({ processes = readProcesses, dir = platform.set
 	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
 	if (!owners) log({ owners: "unreadable", reader: answers.unreadable[0], error: answers.error });
 	return { cwds: await cwds, openPaths: [], procs, owners, answers };
+}
+
+/**
+ * The look for the check just before a removal: `base` (the walk's look) with the working folders, the processes and
+ * their command lines, and the open files read again. One read serves for FRESH_MS after it ends, then they are read
+ * again; a list that cannot be read is null, so the judge keeps.
+ */
+export function freshLook(base, { cwds, processes, openFiles }) {
+	let held = null;
+	let at = 0;
+	return async () => {
+		if (held && performance.now() - at < FRESH_MS) return held;
+		const [now, procs, openPaths] = await Promise.all([cwds(), processes().catch(() => null), openFiles()]);
+		at = performance.now();
+		return (held = { ...base, cwds: now, procs, openPaths });
+	};
 }
 
 /** The sum of a walk's stage times (`stages` of its log line, the rules' among them), in ms. */
@@ -380,7 +397,7 @@ async function ensureOutsideJobAtHome({ home, dir, commit }) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, findsAlarm = findsAlarmAtHome, outsideAlarm = outsideAlarmAtHome, outsideJob = ensureOutsideJobAtHome, programs = ensureProgramsAtHome, silent = markSilent } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, findsAlarm = findsAlarmAtHome, outsideAlarm = outsideAlarmAtHome, outsideJob = ensureOutsideJobAtHome, programs = ensureProgramsAtHome, silent = markSilent, heavy = process.env.SWARMJANITOR_NO_HEAVY_TRIAL !== "1" } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -769,6 +786,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		}
 		// Low space is read once for the walk: it shortens the backstop, so the walk asks again the keeps it can lift.
 		const seen = { ...looked, lowSpace: memory || diskMark.pressed() };
+		// The walk judges on `seen`; a folder about to be removed is judged again on a fresh read.
+		const recheck = freshLook(seen, { cwds: platform.liveCwds, processes: listProcesses, openFiles: openFilePaths });
 		// A canary walk judges the canaries alone, against a cache of its own: after each restart on new code, a full walk for
 		// them cost 6 to 11 minutes at 30 to 60 percent of a core. The real folders wait for the next real walk, whose verdicts
 		// stay cached. An engine with no walk on record (a first start) has no next real walk soon: its canary walk is a
@@ -780,7 +799,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs);
 		// the walk's process list tells a finder which processes to ask (src/rules/uv-cache-entries.mjs).
 		const realFinders = async () =>
-			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
+			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, recheck, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
 		const status = statusRows({ store: folders, sizes: sizer.sizes, boardRoots: settings.current().boards.flatMap((b) => [b.worktrees, b.work].filter(Boolean)) });
 		const held = { kept: [], unmatched: [] };
@@ -1004,7 +1023,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes, memStays: memLeft && memSpells.longerThan(SPELL.endWithinMs) });
 			metrics.tick();
-			if (!canary.halted() && heavyTrial.tick()) {
+			if (heavy && !canary.halted() && heavyTrial.tick()) {
 				cache.data.heavyAt = Date.now();
 				job("heavy", () => heavyTrial.run()).catch((e) => log({ heavyTrial: { error: String(e?.message ?? e) } }));
 			}

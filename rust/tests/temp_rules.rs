@@ -50,11 +50,13 @@ fn free() -> TempWalk {
 }
 
 #[test]
-fn the_three_rules_are_no_longer_named_as_not_ported() {
-    for n in ["temp-entries", "private-tmp-folders", "listed-run-folders"] {
+fn the_temp_rules_the_loop_asks_are_not_named_as_not_ported() {
+    for n in ["temp-entries", "private-tmp-folders"] {
         assert!(folder_ported().contains(&n), "{n}");
         assert!(!not_ported().contains(&n), "{n}");
     }
+    // No walk lists the folders of listed-run-folders.
+    assert!(not_ported().contains(&"listed-run-folders"));
 }
 
 #[test]

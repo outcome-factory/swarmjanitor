@@ -125,6 +125,12 @@ fn a_low_space_look_shortens_the_idle_days() {
         &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
         &l,
     );
+    assert!(v.is_keep(), "outside a temp folder: {v:?}");
+    l.temp_roots = swarmjanitor::lookread::temp_places();
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &l,
+    );
     assert!(matches!(v, Verdict::Remove(_)), "{v:?}");
 }
 

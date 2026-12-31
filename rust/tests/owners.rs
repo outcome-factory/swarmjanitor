@@ -270,6 +270,62 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
+fn a_restart_keeps_the_scratch_numbers_of_unchanged_files_and_reads_the_others() {
+    let dir = temp("answers");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+    let ask = |id: &str| {
+        let mut t = Transcripts::new(h, Some(store));
+        let all = t.short_scratches_of(id, &[]).1;
+        t.end_look();
+        all
+    };
+    let file = hist.join("a/c/s2.jsonl");
+    let first = fs::read_to_string(&file).unwrap();
+    let pad = format!("{first}{{\"pad\":\"{}\"}}\n", "x".repeat(100));
+    fs::write(&file, &pad).unwrap();
+    assert_eq!(ask("s2"), ["2"]);
+    assert!(dir.join("kept.answers").exists());
+    // The same file, length and last bytes: a new engine reads none of it, so it cannot see this change at its start.
+    fs::write(&file, pad.replace("s/2/", "s/8/")).unwrap();
+    assert_eq!(ask("s2"), ["2"], "the kept row answers");
+    // What the file gained is read.
+    let mut more = pad.replace("s/2/", "s/8/");
+    more.push_str("{\"scratchpadDirectory\":\"/var/scratch/-code-app/s/9/scratchpad\"}\n");
+    fs::write(&file, &more).unwrap();
+    assert_eq!(ask("s2"), ["2", "9"]);
+    // A file whose bytes before the kept place differ was written again, and one that is shorter too: both are read.
+    fs::write(&file, more.replace("xxxx", "yyyy").replace("s/9/", "s/7/")).unwrap();
+    assert_eq!(ask("s2"), ["8", "7"]);
+    fs::write(&file, first.replace("s/2/", "s/6/")).unwrap();
+    assert_eq!(ask("s2"), ["6"]);
+    // Before a folder goes, a row kept from before the restart is let go and its file read in full.
+    let mut t = Transcripts::new(h, Some(store));
+    assert!(!t.drop_saved(), "nothing has answered yet");
+    fs::write(&file, pad.replace("s/2/", "s/3/")).unwrap();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["3"]);
+    t.end_look();
+    fs::write(&file, pad.replace("s/2/", "s/4/")).unwrap();
+    let mut t = Transcripts::new(h, Some(store));
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["3"]);
+    assert!(t.drop_saved(), "the kept row answered");
+    assert!(
+        t.drop_saved(),
+        "and stays in doubt for the rest of the look"
+    );
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["4"]);
+    assert!(!t.drop_saved());
+    fs::write(&file, first.replace("s/2/", "s/6/")).unwrap();
+    // A broken file of rows is read past.
+    fs::write(dir.join("kept.answers"), "not rows").unwrap();
+    assert_eq!(ask("s2"), ["6"]);
+}
+
+#[test]
 fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
     let dir = temp("missgap");
     let hist = dir.join("history");

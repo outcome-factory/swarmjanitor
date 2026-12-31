@@ -215,6 +215,7 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
             .max(ms(st.ctime(), st.ctime_nsec()))
             .max(ms(st.mtime(), st.mtime_nsec()));
         if changed >= cutoff_ms {
+            crate::due::note(changed, cutoff_ms);
             return TempWalk::Keep(TOO_YOUNG.into());
         }
         if st.dev() != top.dev() {
@@ -229,10 +230,19 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
         let Ok(rd) = fs::read_dir(&at) else {
             return TempWalk::Keep("a folder that could not be read".into());
         };
+        // A bare repository has no `.git`: its own parts name it, and it counts as a checkout.
+        let mut bare_parts = 0u8;
         for e in rd.flatten() {
-            if e.file_name().to_string_lossy().eq_ignore_ascii_case(".git") {
+            let name = e.file_name();
+            if name.eq_ignore_ascii_case(".git") {
                 has_git = true;
             }
+            for (bit, part) in ["HEAD", "objects", "refs"].iter().enumerate() {
+                if name.eq_ignore_ascii_case(part) {
+                    bare_parts |= 1 << bit;
+                }
+            }
+            has_git |= bare_parts == 0b111;
             let Ok(m) = fs::symlink_metadata(e.path()) else {
                 return TempWalk::Keep("it could not be read".into());
             };
@@ -258,11 +268,11 @@ pub enum TempAge {
 }
 
 /// The cutoff an entry whose session is not proven over must be unchanged since.
-pub fn cutoff_ms(age: &TempAge, look: &Look) -> i64 {
+pub fn cutoff_ms(age: &TempAge, look: &Look, path: &str) -> i64 {
     if *age == TempAge::Over {
         i64::MAX
     } else {
-        backstop(look)
+        backstop(look, path)
     }
 }
 
@@ -308,7 +318,14 @@ pub fn judge_temp_entry(
                 .is_some_and(|rest| rest.split('/').next() == Some(e.name.as_str()))
         })
     });
-    if held {
+    // A process working inside has no open file to show it.
+    let working = look.cwds.iter().flatten().any(|p| {
+        e.root_forms.iter().any(|r| {
+            p.strip_prefix(&format!("{r}/"))
+                .is_some_and(|rest| rest.split('/').next() == Some(e.name.as_str()))
+        })
+    });
+    if held || working {
         return keep(HELD_OPEN);
     }
     let Some(procs) = look.procs.as_ref() else {
@@ -335,6 +352,12 @@ pub fn judge_temp_entry(
             }
             GitAnswer::Clean | GitAnswer::NotARepo => {}
         }
+    }
+    let lock = [".lock", ".pid"]
+        .iter()
+        .any(|end| e.name.to_lowercase().ends_with(end));
+    if !is_dir && lock {
+        return keep("a lock or process id file");
     }
     gone(rule_name)
 }

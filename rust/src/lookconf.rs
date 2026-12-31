@@ -52,8 +52,9 @@ pub fn with_shipped(user: Option<Vec<String>>, facts: &str) -> Option<Vec<String
     Some(all)
 }
 
-/// The app names in a parsed `rules.json`'s `protected` list; a part that is not a name is left out, and a `protected`
-/// that is no list adds nothing.
+/// The app names and folder paths in a parsed `rules.json`'s `protected` list; a part that is not text is left out, and
+/// a `protected` that is no list adds nothing. A path loses its last slash and has the home folder for `~/`; one that a
+/// link leads elsewhere is listed both ways.
 pub fn protected_of(parsed: &Json) -> Vec<String> {
     let Some(Json::Arr(list)) = parsed.get("protected") else {
         return Vec::new();
@@ -62,8 +63,33 @@ pub fn protected_of(parsed: &Json) -> Vec<String> {
         .filter_map(Json::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .flat_map(protected_forms)
         .collect()
+}
+
+fn protected_forms(entry: &str) -> Vec<String> {
+    let path = match entry.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => match std::env::var("HOME") {
+            Ok(home) => format!("{home}{rest}"),
+            Err(_) => return vec![entry.to_string()],
+        },
+        _ if entry.starts_with('/') => entry.to_string(),
+        _ => return vec![entry.to_string()],
+    };
+    let path = match path.trim_end_matches('/') {
+        "" => "/",
+        p => p,
+    };
+    let mut forms = vec![path.to_string()];
+    if let Some(real) = std::fs::canonicalize(path)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+    {
+        if real != path {
+            forms.push(real);
+        }
+    }
+    forms
 }
 
 pub(crate) fn read_json(file: &Path) -> Result<Option<Json>, ()> {
@@ -111,6 +137,20 @@ mod tests {
         let c = read_conf(&d);
         let _ = std::fs::remove_dir_all(&d);
         c
+    }
+
+    #[test]
+    fn a_protected_path_is_read_without_its_last_slash_and_with_the_home_folder_for_a_tilde() {
+        let c = conf_in(None, Some(r#"{"protected":["/a/b//","~/kept/","Mail"]}"#));
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            c.protected,
+            Some(vec![
+                "/a/b".to_string(),
+                format!("{home}/kept"),
+                "Mail".to_string()
+            ])
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! inode) still holds has the same entries and is not read again, and a new engine loads the list instead of reading
 //! every folder. A look that finds nothing changed reads no folder (`folders_read` counts the folders opened).
 
+use super::answers::{self, ShortHit};
 use super::under;
 use crate::sys::mmap::Mapped;
 
@@ -24,6 +25,8 @@ use std::rc::Rc;
 const DEPTH: usize = 3;
 /// The list is written again at most this often once it exists, and only when a folder changed.
 const KEEP_EVERY_MS: i64 = 60 * 60_000;
+/// The transcript reads after which the kept scratch numbers are written without waiting for `KEEP_EVERY_MS`.
+const SAVE_AFTER: usize = 100;
 
 /// The folder name Claude derives from a working directory.
 pub fn claude_scratch_name(p: &str) -> String {
@@ -687,15 +690,6 @@ enum Fresh {
     Gone,
 }
 
-/// What a past look read of one transcript for short scratch numbers. `all` is the numbers joined by commas (one
-/// allocation, digits only), and `own` is the place of the session's own number in it (it is always one of them), so no
-/// number is kept twice.
-struct ShortHit {
-    at: u64,
-    own: Option<u32>,
-    all: Box<str>,
-}
-
 /// A 64-bit FNV-1a hash of `s`: the kept answers are keyed by the hash of a transcript's path, so the path is not kept
 /// as text (about 60 bytes for each of 20,000 transcripts).
 fn hash_of(s: &str) -> u64 {
@@ -845,6 +839,13 @@ pub struct Transcripts {
     /// and a size over 4 GB is read again each time.
     stats: Vec<(u32, u32)>,
     short: HashMap<u64, ShortHit>,
+    /// Whether the rows kept beside the folder list were read into `short`.
+    short_loaded: bool,
+    /// The rows read from transcripts since the last write of them, and the time of that write.
+    unsaved: usize,
+    saved_at: Option<i64>,
+    /// The kept rows were let go in this look, so what its readers built from them is not to be trusted.
+    doubted: bool,
     mentions: Mentions,
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
     miss_gap: Option<std::time::Duration>,
@@ -931,6 +932,10 @@ impl Transcripts {
             listed: false,
             stats: Vec::new(),
             short: HashMap::new(),
+            short_loaded: false,
+            unsaved: 0,
+            saved_at: None,
+            doubted: false,
             mentions: Mentions::default(),
             miss_gap: None,
             missed: HashMap::new(),
@@ -1169,7 +1174,54 @@ impl Transcripts {
     pub fn end_look(&mut self) {
         self.listed = false;
         self.stats = Vec::new();
+        self.doubted = false;
+        self.save_answers();
         crate::give_back_memory();
+    }
+
+    /// Asked just before a folder goes on the word of the scratch numbers: whether a row kept from before the restart
+    /// answered. If one did, the rows are let go, to be read from their files again, with all that was built from them,
+    /// and the answer stays true until `end_look`: the folder stays this time.
+    pub fn drop_saved(&mut self) -> bool {
+        if self.short.values().any(|h| h.saved && h.checked) {
+            self.short.retain(|_, h| !(h.saved && h.checked));
+            self.answers.clear();
+            self.derived.clear();
+            self.answer_epoch += 1;
+            self.asked = None;
+            self.doubted = true;
+        }
+        self.doubted
+    }
+
+    /// Where the scratch numbers of each transcript are kept, beside the folder list.
+    fn answers_file(&self) -> Option<std::path::PathBuf> {
+        Some(Path::new(self.store.as_deref()?).with_extension("answers"))
+    }
+
+    fn load_answers(&mut self) {
+        if !std::mem::replace(&mut self.short_loaded, true) {
+            if let Some(file) = self.answers_file() {
+                answers::load(&file, &mut self.short);
+            }
+        }
+    }
+
+    /// Writes the scratch numbers read so far: the first time, after `SAVE_AFTER` reads, else at most once in
+    /// `KEEP_EVERY_MS`.
+    fn save_answers(&mut self) {
+        let now = now_ms();
+        let due =
+            self.unsaved >= SAVE_AFTER || self.saved_at.is_none_or(|at| now - at >= KEEP_EVERY_MS);
+        if self.unsaved == 0 || !due {
+            return;
+        }
+        if let Some(file) = self.answers_file() {
+            self.unsaved = 0;
+            self.saved_at = Some(now);
+            // A write that failed costs a read after the next restart, nothing else.
+            let _ = answers::save(&file, &self.short);
+        }
     }
 
     /// One turn of the engine loop after the history stream named something: lists again, which opens only the
@@ -1687,25 +1739,38 @@ impl Transcripts {
     fn short_scratches_read(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
+        self.load_answers();
+        let today = answers::today();
         for (file, known) in self.transcripts_of(id, cwds) {
             let Some((_, size)) = known.or_else(|| self.stat_path(&file)) else {
                 continue;
             };
             let key = hash_of(&file);
             // Read the kept answer, never take it out: a take-out and put-back for each ask leaves a dead slot in the
-            // table, and enough dead slots make it grow to twice the size.
-            let mut hit = self.short.get(&key).filter(|h| h.at <= size).map_or(
-                ShortHit {
+            // table, and enough dead slots make it grow to twice the size. A row kept from before the restart answers
+            // only while its file is still the one it was read from.
+            let usable = self.short.get_mut(&key).filter(|h| {
+                h.at <= size && (h.checked || answers::mark(&file, h.at) == Some(h.mark))
+            });
+            let mut hit = match usable {
+                Some(h) => {
+                    h.checked = true;
+                    h.day = today;
+                    ShortHit {
+                        all: h.all.clone(),
+                        ..*h
+                    }
+                }
+                None => ShortHit {
                     at: 0,
                     all: "".into(),
                     own: None,
+                    mark: 0,
+                    day: today,
+                    checked: true,
+                    saved: false,
                 },
-                |h| ShortHit {
-                    at: h.at,
-                    all: h.all.clone(),
-                    own: h.own,
-                },
-            );
+            };
             let changed = hit.at < size;
             if changed {
                 let mut found: Vec<String> = hit
@@ -1731,11 +1796,17 @@ impl Transcripts {
                     }
                 });
                 // A file that could not be read says nothing, and is looked at again.
+                let at = at.unwrap_or(0);
                 hit = ShortHit {
-                    at: at.unwrap_or(0),
+                    at,
                     all: found.join(",").into(),
                     own: last,
+                    mark: answers::mark(&file, at).unwrap_or(0),
+                    day: today,
+                    checked: true,
+                    saved: hit.saved,
                 };
+                self.unsaved += 1;
             }
             let numbers: Vec<&str> = hit.all.split(',').filter(|n| !n.is_empty()).collect();
             for n in &numbers {
@@ -2325,7 +2396,7 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() || from > hay.len() - needle.len() {
         return None;
     }
-    (from..=hay.len() - needle.len()).find(|&i| hay[i..].starts_with(needle))
+    crate::sys::find_bytes(&hay[from..], needle).map(|i| i + from)
 }
 
 /// The most bytes of one line held at once. A transcript line can hold a whole tool answer (megabytes), and a buffer

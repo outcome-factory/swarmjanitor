@@ -549,6 +549,8 @@ const NOT_YET_PLANTED: [&str; 0] = [];
 fn every_ported_rule_has_a_planted_pair_or_is_named_as_not_yet_planted() {
     let mut ported: Vec<&str> = ported();
     ported.extend(swarmjanitor::foldrules::folder_ported());
+    // A rule the loop does not ask may still have a pair for its checks.
+    ported.extend(swarmjanitor::foldrules::NOT_ASKED);
     let mut planted: Vec<&str> = PLANTED_PROCESS.to_vec();
     planted.extend(PLANTED_FOLDER);
     for r in &ported {
@@ -575,9 +577,12 @@ fn every_rule_is_judged_by_a_ported_pair_or_named_as_not_ported_and_kept() {
     ported.extend(swarmjanitor::foldrules::folder_ported());
     ported.sort();
     let mut all = facts.clone();
+    all.retain(|r| !swarmjanitor::foldrules::NOT_ASKED.contains(r));
     all.sort();
     assert_eq!(ported, all);
-    assert_eq!(not_ported().len(), 0);
+    let mut kept = not_ported();
+    kept.sort();
+    assert_eq!(kept, swarmjanitor::foldrules::NOT_ASKED);
 }
 
 #[test]

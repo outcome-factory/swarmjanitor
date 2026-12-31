@@ -5,7 +5,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -147,6 +147,63 @@ test("act: a folder goes only while it is the one judged and a fresh check still
 	const r2 = await removeFolder({ path: kept, check: async () => "a git checkout with local changes" }, folderPrint(kept));
 	assert.deepEqual(r2, { removed: false, why: "a git checkout with local changes" });
 	assert.equal(existsSync(kept), true);
+});
+
+test("act: a loose temp file really goes; a link, a changed file and another user's file stay", async (t) => {
+	const root = scratch("files");
+	const make = (name) => {
+		const p = join(root, name);
+		writeFileSync(p, "x");
+		return p;
+	};
+	const check = async () => ({});
+	const goes = make("loose.log");
+	assert.equal((await removeFolder({ path: goes, check }, folderPrint(goes))).removed, true);
+	assert.equal(existsSync(goes), false);
+
+	const changed = make("changed.log");
+	const judged = folderPrint(changed);
+	writeFileSync(changed, "written since");
+	assert.equal((await removeFolder({ path: changed, check }, judged)).removed, false);
+	assert.equal(existsSync(changed), true);
+
+	// Changed while the check ran.
+	const during = make("during.log");
+	const r = await removeFolder({ path: during, check: async () => (writeFileSync(during, "written in the check"), {}) }, folderPrint(during));
+	assert.equal(r.removed, false);
+	assert.equal(existsSync(during), true);
+
+	const target = make("target.log");
+	const link = join(root, "link.log");
+	symlinkSync(target, link);
+	assert.equal(folderPrint(link), null);
+	assert.equal((await removeFolder({ path: link, check }, folderPrint(link))).removed, false);
+	assert.equal(existsSync(target) && existsSync(link), true);
+
+	// Another user's: the engine runs as a user id the file does not have.
+	const theirs = make("theirs.log");
+	const uid = process.getuid();
+	const print = folderPrint(theirs);
+	t.mock.method(process, "getuid", () => uid + 1);
+	assert.equal(folderPrint(theirs), null);
+	assert.equal((await removeFolder({ path: theirs, check }, print)).removed, false);
+	assert.equal(existsSync(theirs), true);
+});
+
+test("act-many: a loose file in a batch goes too, and the check asked just before a removal is the fresh one", async () => {
+	const root = scratch("many-files");
+	const file = join(root, "a.log");
+	writeFileSync(file, "x");
+	const dir = join(root, "d");
+	mkdirSync(dir);
+	const busy = join(root, "busy");
+	mkdirSync(busy);
+	const item = (path, extra = {}) => ({ path, rule: "old", item: { path, check: async () => ({}), ...extra }, judged: folderPrint(path) });
+	const act = realAct({ report: { act() {} }, settleMs: 0 });
+	await act.many([item(file), item(dir), item(busy, { recheck: async () => ({ keep: "a process is inside" }) })].map((e) => ({ ...e, act: "remove", verdict: { remove: "it is old" } })));
+	assert.deepEqual([existsSync(file), existsSync(dir), existsSync(busy)], [false, false, true]);
+	const one = await removeFolder({ path: busy, check: async () => ({}), recheck: async () => ({ keep: "a process is inside" }) }, folderPrint(busy));
+	assert.deepEqual(one, { removed: false, why: "a process is inside" });
 });
 
 test("act-verdict-check: the fresh check may give the judge's whole verdict: a keep in it keeps, an empty one lets go", async () => {

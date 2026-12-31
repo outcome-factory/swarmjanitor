@@ -228,3 +228,13 @@ test("rules-kind: every folder rule file carries its dashboard kind, and a kind 
 	writeFileSync(join(dir, "odd2.mjs"), rule('["x", "An X"]').replace('name: "odd"', 'name: "odd2"'));
 	assert.deepEqual((await loadRules(dir)).refused.map((r) => r.file), ["odd.mjs"]);
 });
+
+test("rules-idle-set: idle days the user set in rules.json are marked, so low space never shortens them", async () => {
+	const settings = rulesFile(scratchDir("settings"));
+	writeFileSync(settings, JSON.stringify({ "private-tmp-folders": { marks: { idleDays: 7 } }, "session-scratch": { on: true } }));
+	const registry = createRegistry({ dir: RULES_DIR, settings, taken: JUDGE_KINDS });
+	const view = await registry.load();
+	assert.equal(view.rules.get("private-tmp-folders").idleSet, true);
+	assert.equal(view.rules.get("session-scratch").idleSet, undefined);
+	assert.equal(view.rules.get("temp-entries").idleSet, undefined);
+});

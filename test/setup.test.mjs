@@ -668,7 +668,18 @@ function copyWithRust(tree = { id: "t1" }) {
 		write(binary, `binary of ${tree.id}`);
 	};
 	const git = (args) => (args[2] === "rev-parse" && args[3] === "HEAD:rust" ? args.slice(3).map((r) => (r === "HEAD:rust" ? tree.id : r === "HEAD:src/facts.json" ? (tree.facts ?? "f1") : (tree.makers ?? "m1"))).join("\n") + "\n" : args[2] === "tag" ? "v0.1.0\n" : args[2] === "rev-list" ? "1\n" : args[2] === "rev-parse" ? "c1\n" : "");
-	return { root, cargo, builds, binary, git, tree, script: join(root, "bin", "swarmjanitor.mjs") };
+	// The fake security and codesign: no identity unless `held`; codesign marks the file it is given, or throws `fault`.
+	const signed = [];
+	const signing = (file, args) => {
+		if (file === "/usr/bin/security") return signing.held ? '  1) 0A1B "Swarm Janitor local signing" (CSSMERR_TP_NOT_TRUSTED)\n' : "  0 identities found\n";
+		signed.push([file, ...args]);
+		const target = args.at(-1);
+		write(target, "half signed");
+		if (signing.fault) throw signing.fault;
+		write(target, `signed binary of ${tree.id}`);
+		return "";
+	};
+	return { root, cargo, builds, binary, git, tree, signing, signed, script: join(root, "bin", "swarmjanitor.mjs") };
 }
 
 test("rust-rebuilds-with-its-data: a change of only src/facts.json, or only src/makers.json, builds the Rust engine again", () => {
@@ -677,7 +688,7 @@ test("rust-rebuilds-with-its-data: a change of only src/facts.json, or only src/
 		const c = copyWithRust();
 		const dir = join(home, ".swarmjanitor");
 		write(join(dir, "settings.json"), { autoUpdate: true });
-		const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+		const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, signing: c.signing, launchctl: () => {}, uid: 501, dry, swift: () => {} });
 		up();
 		assert.equal(c.builds.length, 1);
 		assert.deepEqual(up(), { changes: [], problems: [] });
@@ -696,14 +707,14 @@ test("rust-built-only-when-rust-changed: setup and update build once, again only
 	const { home } = oldWorld();
 	const c = copyWithRust();
 	const ctl = fakeLaunchctl();
-	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ctl });
+	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...ctl });
 	assert.deepEqual(r.problems, []);
 	assert.ok(r.changes.includes("built the Rust engine (rust/target/release/swarmjanitor-rs)"));
 	assert.equal(c.builds.length, 1);
 	const dir = join(home, ".swarmjanitor");
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const launch = [];
-	const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
+	const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, signing: c.signing, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
 	assert.deepEqual(up(), { changes: [], problems: [] });
 	assert.equal(c.builds.length, 1);
 	c.tree.id = "t2";
@@ -715,12 +726,71 @@ test("rust-built-only-when-rust-changed: setup and update build once, again only
 	assert.equal(c.builds.length, 2);
 });
 
+test("rust-signed: with the identity each build is signed under one identifier, before the job restarts, and is not rebuilt for it", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const c = copyWithRust();
+	c.signing.held = true;
+	const events = [];
+	const signing = (file, args) => {
+		if (file === "/usr/bin/codesign") events.push("sign");
+		return c.signing(file, args);
+	};
+	const launchctl = (a) => events.push(a.join(" "));
+	const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, signing, launchctl, uid: 501, dry, swift: () => {} });
+	const r = up();
+	assert.deepEqual(r.problems, []);
+	assert.deepEqual(events, ["sign", "kickstart -k gui/501/io.github.swarmjanitor.rust"]);
+	assert.deepEqual(c.signed, [["/usr/bin/codesign", "--force", "--sign", "Swarm Janitor local signing", "--identifier", "io.github.swarmjanitor.rust", `${c.binary}.signing`]]);
+	assert.equal(readFileSync(c.binary, "utf8"), "signed binary of t1");
+	assert.ok(!existsSync(`${c.binary}.signing`));
+	assert.deepEqual(up(), { changes: [], problems: [] });
+	assert.equal(c.builds.length, 1);
+	assert.equal(c.signed.length, 1);
+});
+
+test("rust-unsigned: with no identity the built binary is left as it is, and nothing is reported", async () => {
+	const { home } = oldWorld();
+	const c = copyWithRust();
+	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...fakeLaunchctl() });
+	assert.deepEqual(r.problems, []);
+	assert.deepEqual(c.signed, []);
+	assert.equal(readFileSync(c.binary, "utf8"), "binary of t1");
+});
+
+test("rust-signing-fails: a failure or a timeout is one problem line, the built binary stays whole and the engine setting is kept", async () => {
+	for (const [fault, why] of [
+		[new Error("made-up keychain refusal\nmore"), "made-up keychain refusal"],
+		[Object.assign(new Error("spawnSync /usr/bin/codesign ETIMEDOUT"), { code: "ETIMEDOUT" }), "timed out"],
+	]) {
+		const line = `rust engine built but signing failed (${why}): a folder permission box may appear`;
+		const { home } = oldWorld();
+		const c = copyWithRust();
+		c.signing.held = true;
+		c.signing.fault = fault;
+		const ctl = fakeLaunchctl();
+		const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...ctl });
+		assert.deepEqual(r.problems, [line]);
+		assert.ok(ctl.loaded.has("io.github.swarmjanitor.rust"));
+		assert.equal(readFileSync(c.binary, "utf8"), "binary of t1");
+		assert.ok(!existsSync(`${c.binary}.signing`));
+		const dir = join(home, ".swarmjanitor");
+		assert.notEqual(json(join(dir, "settings.json")).engine, "node");
+		c.tree.id = "t2";
+		const launch = [];
+		const up = update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, signing: c.signing, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
+		assert.deepEqual(up.problems, [line]);
+		assert.deepEqual(launch, ["kickstart -k gui/501/io.github.swarmjanitor.rust"]);
+		assert.equal(readFileSync(c.binary, "utf8"), "binary of t2");
+	}
+});
+
 test("rust-no-cargo: the Node engine goes on, the status says why, a second run does not ask again", async () => {
 	const { home } = oldWorld();
 	const c = copyWithRust();
 	c.cargo.missing = true;
 	const ctl = fakeLaunchctl();
-	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ctl });
+	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...ctl });
 	assert.deepEqual(r.problems, ["rust engine not built: cargo not found: the Node engine goes on"]);
 	assert.ok(ctl.loaded.has("io.github.swarmjanitor.engine"));
 	assert.ok(!ctl.loaded.has("io.github.swarmjanitor.rust"));
@@ -733,7 +803,7 @@ test("rust-no-cargo: the Node engine goes on, the status says why, a second run 
 	assert.equal(r.changes.filter((c) => c.startsWith("set the engine to node")).length, 1);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const launch = [];
-	const moved = update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? "c2\n" : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
+	const moved = update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? "c2\n" : c.git(a)), cargo: c.cargo, signing: c.signing, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
 	assert.deepEqual(moved.changes, ["updated the installed copy and restarted the engine"]);
 	assert.deepEqual(launch, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	assert.equal(c.builds.length, 1);
@@ -744,7 +814,7 @@ test("rust-build-fails: the last good binary stays, the status says why, the Rus
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const c = copyWithRust();
 	const launch = [];
-	const run = () => update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? `c${launch.length + 2}\n` : c.git(a)), cargo: c.cargo, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
+	const run = () => update({ dir, root: c.root, auto: true, git: (a) => (a[3] === "v0.1.0^{commit}" ? `c${launch.length + 2}\n` : c.git(a)), cargo: c.cargo, signing: c.signing, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {} });
 	run();
 	assert.equal(readFileSync(c.binary, "utf8"), "binary of t1");
 	const before = launch.length;
@@ -777,15 +847,15 @@ test("rust-own-job: its own label, log and lock; a failed load of it never stops
 		if (args[0] === "bootstrap" && args[2].includes(".rust.")) throw new Error("made-up load failure");
 		return ctl.launchctl(args);
 	};
-	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, launchctl: bad, uid: 501 });
+	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, launchctl: bad, uid: 501 });
 	assert.deepEqual(r.problems, ["io.github.swarmjanitor.rust: launchctl bootstrap failed: made-up load failure"]);
 	assert.ok(ctl.loaded.has("io.github.swarmjanitor.engine"));
 	assert.ok(!existsSync(agents(home, "io.github.swarmjanitor.rust")));
 	// With the binary and a working launchctl, it loads on its own, once.
 	const ok = fakeLaunchctl();
-	const again = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok });
+	const again = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...ok });
 	assert.ok(again.changes.includes("loaded the job io.github.swarmjanitor.rust"));
-	assert.equal((await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, ...ok })).changes.length, 0);
+	assert.equal((await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...ok })).changes.length, 0);
 });
 
 test("update-auto: each problem line goes to platform.notify once, and a failing notify stops nothing", async () => {
@@ -814,12 +884,13 @@ test("update-restarts-only-the-engine-that-changed: a release of rust/ alone lea
 		builds++;
 		write(join(root, "rust", "target", "release", "swarmjanitor-rs"), "binary");
 	};
+	const signing = () => "  0 identities found\n";
 	const NODE_JOB = "kickstart -k gui/501/io.github.swarmjanitor.engine";
 	const RUST_JOB = "kickstart -k gui/501/io.github.swarmjanitor.rust";
 	// Rust files only: the Rust engine is built and restarted, the Node engine is not.
 	const rustOnly = { head: "c1", release: "c2", diff: "rust/src/walk.rs\0README.md\0", tree: "rust-tree-1" };
 	runningOn(dir, "c1");
-	const r = update({ dir, root, auto: true, git: fakeGit(rustOnly), cargo, launchctl, uid: 501, dry });
+	const r = update({ dir, root, auto: true, git: fakeGit(rustOnly), cargo, signing, launchctl, uid: 501, dry });
 	assert.deepEqual(r.problems, []);
 	assert.equal(builds, 1);
 	assert.equal(restarts.filter((x) => x === NODE_JOB).length, 0);
@@ -829,7 +900,7 @@ test("update-restarts-only-the-engine-that-changed: a release of rust/ alone lea
 	runningOn(dir, "c2");
 	const nodeOnly = { head: "c2", release: "c3", diff: "src/setup.mjs\0", tree: "rust-tree-1" };
 	const git = fakeGit(nodeOnly);
-	const r2 = update({ dir, root, auto: true, git, cargo, launchctl, uid: 501, dry });
+	const r2 = update({ dir, root, auto: true, git, cargo, signing, launchctl, uid: 501, dry });
 	assert.deepEqual(r2.problems, []);
 	assert.equal(builds, 1);
 	assert.deepEqual(restarts, [NODE_JOB]);
@@ -878,7 +949,7 @@ test("update-no-rust-binary: an update with no cargo and no binary sets the Node
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	const c = copyWithRust();
 	c.cargo.missing = true;
-	const run = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+	const run = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, signing: c.signing, launchctl: () => {}, uid: 501, dry, swift: () => {} });
 	const r = run();
 	assert.equal(json(join(dir, "settings.json")).engine, "node");
 	assert.equal(json(join(dir, "settings.json")).autoUpdate, true);
@@ -888,7 +959,7 @@ test("update-no-rust-binary: an update with no cargo and no binary sets the Node
 	const dir2 = newHome();
 	write(join(dir2, "settings.json"), { autoUpdate: true });
 	const d = copyWithRust();
-	const up = () => update({ dir: dir2, root: d.root, auto: true, git: d.git, cargo: d.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {} });
+	const up = () => update({ dir: dir2, root: d.root, auto: true, git: d.git, cargo: d.cargo, signing: d.signing, launchctl: () => {}, uid: 501, dry, swift: () => {} });
 	up();
 	d.tree.id = "t2";
 	d.cargo.fail = true;
@@ -896,6 +967,8 @@ test("update-no-rust-binary: an update with no cargo and no binary sets the Node
 	assert.ok(r2.problems.some((p) => p.startsWith("rust engine not built")));
 	assert.equal(json(join(dir2, "settings.json")).engine, undefined);
 });
+
+const noSigning = () => "";
 
 /** A copy of the code with a crate, the programs it names and a git that moves HEAD and the program list at a checkout. */
 function programsWorld(bins) {
@@ -937,11 +1010,11 @@ test("update-new-program: an update from a version that lacks a program to one t
 	const fresh = ({ root }) => {
 		// The stand-in for the new process: it reads the files that are on disk now.
 		order.push("fresh");
-		running = ensurePrograms({ home, dir, root, auto: true, git, cargo: w.cargo, launchctl: ctl.launchctl, uid: 501 });
+		running = ensurePrograms({ home, dir, root, auto: true, git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501 });
 		return { changes: [], problems: [] };
 	};
 	assert.equal(existsSync(w.binary("checks")), false);
-	const r = update({ dir, root: w.root, auto: true, git, cargo: w.cargo, launchctl: ctl.launchctl, uid: 501, dry, swift: () => {}, fresh });
+	const r = update({ dir, root: w.root, auto: true, git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501, dry, swift: () => {}, fresh });
 	assert.deepEqual(order, ["checkout", "fresh"]);
 	assert.deepEqual(w.built, [["swarmjanitor-rs", "checks"]]);
 	assert.equal(existsSync(w.binary("checks")), true);
@@ -950,7 +1023,7 @@ test("update-new-program: an update from a version that lacks a program to one t
 	assert.deepEqual(done.problems, []);
 	assert.ok(ctl.loaded.has("io.github.swarmjanitor.rust"), "the job of the program is loaded");
 	// A second look finds nothing missing and builds nothing.
-	assert.deepEqual((await ensurePrograms({ home, dir, root: w.root, auto: true, git, cargo: w.cargo, launchctl: ctl.launchctl, uid: 501 })).changes, []);
+	assert.deepEqual((await ensurePrograms({ home, dir, root: w.root, auto: true, git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501 })).changes, []);
 	assert.equal(w.built.length, 1);
 });
 
@@ -961,7 +1034,7 @@ test("ensure-programs-hourly: a program that was removed is built again at the n
 	const w = programsWorld(["swarmjanitor-rs", "checks", "errtickets"]);
 	const ctl = fakeLaunchctl();
 	const logs = [];
-	const look = () => ensurePrograms({ home, dir, root: w.root, git: w.git, cargo: w.cargo, launchctl: ctl.launchctl, uid: 501, log: (l) => logs.push(l) });
+	const look = () => ensurePrograms({ home, dir, root: w.root, git: w.git, cargo: w.cargo, signing: noSigning, launchctl: ctl.launchctl, uid: 501, log: (l) => logs.push(l) });
 	await look();
 	assert.equal(w.built.length, 1);
 	for (const b of ["swarmjanitor-rs", "checks", "errtickets"]) assert.equal(existsSync(w.binary(b)), true);
@@ -986,7 +1059,7 @@ test("ensure-programs-failed-build: a build that fails is not tried again every 
 		tries++;
 		throw new Error("made-up compile failure");
 	};
-	const look = () => ensurePrograms({ home, dir, root: w.root, git: w.git, cargo, launchctl: fakeLaunchctl().launchctl, uid: 501 });
+	const look = () => ensurePrograms({ home, dir, root: w.root, git: w.git, cargo, signing: noSigning, launchctl: fakeLaunchctl().launchctl, uid: 501 });
 	assert.match((await look()).problems[0], /made-up compile failure/);
 	assert.deepEqual((await look()).problems, []);
 	assert.equal(tries, 1);

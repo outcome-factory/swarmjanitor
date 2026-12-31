@@ -130,8 +130,8 @@ const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k)
  * of the visited repositories, as items the judge's `rebuildable` checks read. `names` limits which folders.
  *
  * `deepKinds` (any of `node_modules`, `swift`, `cachedir`) adds the folders of those kinds at any depth of a linked
- * worktree or of a separate clone (a repository found under the repo roots that the app does not work in; the main
- * checkout of a repository the app works in is never read). Each carries `deep: { kind }` and is the judge's `deepKeep`.
+ * worktree, of a separate clone (a repository found under the repo roots that the app does not work in) and of the
+ * main checkout of a repository the app works in. Each carries `deep: { kind }` and is the judge's `deepKeep`.
  */
 export async function rebuildableFolders(ctx, marks, names = ["node_modules", ".build"], deepKinds = []) {
 	const { repos, listedKeys } = await visited(ctx);
@@ -146,7 +146,8 @@ export async function rebuildableFolders(ctx, marks, names = ["node_modules", ".
 				continue;
 			}
 			const main = wt === repo.realRepo;
-			if (main && repo.worked !== false) continue;
+			// A repository the app works in: its main checkout is read for the deep kinds only.
+			if (main && repo.worked !== false && !deepKinds.length) continue;
 			if (done.has(wt)) continue;
 			done.add(wt);
 			const base = { home: ctx.home, wt, rec, repo: repo.realRepo, owned: isOwned(wt, listedKeys), idleDays: marks.idleDays, bootMs: bootOf(ctx), execImpl: execOf(ctx) };
@@ -155,11 +156,21 @@ export async function rebuildableFolders(ctx, marks, names = ["node_modules", ".
 					const path = join(wt, name);
 					if (lstatOk(path)) out.push({ ...base, path, name });
 				}
+			// Another worktree inside this checkout is read as its own: its folders are not listed twice.
+			const nested = repo.records.map((r) => realOr(r.path)).filter((p) => p.startsWith(`${wt}/`));
 			if (deepKinds.length)
-				for (const f of findDeep(wt, { kinds: deepKinds, skipTop: main ? [] : names })) out.push({ ...base, path: f.path, name: f.name, deep: { kind: f.kind } });
+				for (const f of findDeep(wt, { kinds: deepKinds, skipTop: main ? [] : names })) if (!nested.some((p) => f.path.startsWith(`${p}/`))) out.push({ ...base, path: f.path, name: f.name, deep: { kind: f.kind } });
 		}
 	}
 	return out;
+}
+
+function realOr(path) {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
 }
 
 function lstatOk(path) {

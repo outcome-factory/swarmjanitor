@@ -4,7 +4,7 @@
 //! an item whose look is unread. So this look can keep more than Node's look and never removes more. The loop only logs
 //! what it judged; it acts on nothing and writes no `cache.json`.
 
-use crate::judge::{judge_asked, Look, DEFAULT_IDLE_DAYS, LOW_SPACE_IDLE_DAYS};
+use crate::judge::{judge_asked, Look, DEFAULT_IDLE_DAYS};
 use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Process, Verdict};
 
 /// What the loop knows when it takes a look.
@@ -22,12 +22,11 @@ pub fn take_look(r: Reading) -> Look {
         read: true,
         now_ms: r.now_ms,
         boot_ms: r.boot_ms,
-        idle_days: if r.low_space {
-            LOW_SPACE_IDLE_DAYS
-        } else {
-            DEFAULT_IDLE_DAYS
-        },
+        idle_days: DEFAULT_IDLE_DAYS,
         low_space: r.low_space,
+        // This look names no temp folder, so low space shortens nothing under it.
+        temp_roots: Vec::new(),
+        idle_set: false,
         user_id: r.user_id,
         owners_readable: false,
         cwds: None,
@@ -111,7 +110,7 @@ mod tests {
         assert!(look.read && look.cwds.is_none() && look.protected.is_none());
         assert_eq!(look.procs.as_ref().unwrap()[0].pid, 7);
         assert_eq!(look.idle_days, DEFAULT_IDLE_DAYS);
-        assert_eq!(take_look(reading(true)).idle_days, LOW_SPACE_IDLE_DAYS);
+        assert_eq!(take_look(reading(true)).idle_days, DEFAULT_IDLE_DAYS);
     }
 
     #[test]

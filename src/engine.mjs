@@ -4,7 +4,7 @@
  *
  *   fast loop (memory and CPU): one process list when memory pressure reaches warn or critical, every 5 seconds
  *   while it stays there, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
- *   slow loop (disk): a folder walk as soon as free space falls under the 20 percent low mark, 15 minutes after the
+ *   slow loop (disk): a folder walk as soon as free space falls under the 30 percent low mark, 15 minutes after the
  *   last walk ended, and when a session ends (after its process exits), at most once in 30 minutes after the last session end's walk
  *   ended (after a restart: after the last walk began): a session that ends sooner waits for those 30 minutes or for the
  *   walk over every folder, whichever comes first, and one that ends while a walk runs joins that walk, so a swarm whose
@@ -33,7 +33,7 @@ export const MARKS = {
 	tickMs: 1000,
 	cpuHotPct: 80,
 	cpuHotMs: 60_000,
-	diskLowPct: 20,
+	diskLowPct: 30,
 	procsEveryMs: 30_000,
 	// While memory pressure is at warn or critical the process list is read this often, so relief does not wait for the
 	// 30-second scan.

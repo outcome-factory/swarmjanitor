@@ -29,6 +29,11 @@ process.env.SWARMJANITOR_SERVICES = "off";
 // The real launchctl is refused (src/platform/darwin.mjs): a test boots no job into the user's launchd; it passes a stub.
 process.env.SWARMJANITOR_NO_REAL_LAUNCHCTL = "1";
 
+// No notification reaches the person (src/platform/darwin.mjs).
+process.env.SWARMJANITOR_NO_REAL_NOTIFY = "1";
+// An engine a test starts runs the heavy-command trial only when the test asks (src/daemon.mjs): it plants processes.
+process.env.SWARMJANITOR_NO_HEAVY_TRIAL = "1";
+
 // Read by tmpdir() here and in every program a test starts.
 const root = mkdtempSync(join(tmpdir(), "swarmjanitor-tests-"));
 process.env.TMPDIR = root;

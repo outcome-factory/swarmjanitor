@@ -394,9 +394,9 @@ fn plain_copy(path: &str, owner: &OwnerAnswer, look: &Look, git: &dyn GitSource)
         return keep("a process that could not be read may be inside").q(3);
     }
     {
-        match change_after(path, backstop(look)) {
+        match change_after(path, backstop(look, path)) {
             Change::Nothing => {}
-            Change::At(at) => {
+            Change::At(at, _) => {
                 return keep_until(
                     "something in it changed since the last restart and within the idle days, or that could not be checked",
                     at,

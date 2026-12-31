@@ -9,7 +9,7 @@ export const MAC_BOUND = [
 	"act", "api", "before", "cache-load-memory", "canary", "daemon", "engine", "engine-memory", "engine-memory-flat",
 	"engine-memory-goes", "engine-memory-goes-cut", "engine-memory-restart", "engine-memory-slow", "engine-outside-heap",
 	"error-tickets-job", "every-kind", "explain", "finder-memory", "heavy-trial", "plain-copy-memory", "platform", "pressure",
-	"process-rules", "results-removals", "rules-finished-board-runs", "rules-rebuildable-folders", "rules-worktrees", "slow", "spotlight",
+	"process-rules", "results-removals", "rules-finished-board-runs", "rules-rebuildable-folders", "rules-worktrees", "slow", "spotlight", "temp-guards",
 ].map((name) => `test/${name}.test.mjs`);
 
 // The Mac files that time a walk, or measure memory or CPU of the engine: run beside other files they fail on noise, so the
