@@ -16,6 +16,21 @@ pub fn free_bytes_of(path: &str) -> Option<u64> {
     volume_of(path).map(|(free, _)| free)
 }
 
+/// The machine's host name (`os.hostname()` of Node), or `None` when it cannot be read.
+pub fn hostname() -> Option<String> {
+    extern "C" {
+        fn gethostname(name: *mut u8, len: usize) -> i32;
+    }
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is live for its length, and `gethostname` writes no more than that.
+    let rc = unsafe { gethostname(buf.as_mut_ptr(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    Some(String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
 /// The user temp folder macOS names, whatever `TMPDIR` says (`userTempDir` of `src/platform/darwin.mjs`); `None` when
 /// it cannot be read.
 pub fn user_temp_dir() -> Option<String> {
@@ -1501,4 +1516,27 @@ mod temp_and_find_tests {
         assert_eq!(find_bytes(b"one two two", b"two"), Some(4));
         assert_eq!(find_bytes(b"one", b"two"), None);
     }
+}
+
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn note_stop(_sig: i32) {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Makes SIGINT and SIGTERM set a flag (`stop_asked`) in place of ending the process.
+pub fn stop_on_signals() {
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    // SAFETY: the handler only stores into an atomic, which is safe in a signal handler.
+    unsafe {
+        signal(2, note_stop);
+        signal(15, note_stop);
+    }
+}
+
+/// Whether a stop signal came since `stop_on_signals`.
+pub fn stop_asked() -> bool {
+    STOP.load(std::sync::atomic::Ordering::Relaxed)
 }
