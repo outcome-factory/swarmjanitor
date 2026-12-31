@@ -175,7 +175,7 @@ fn a_null_line_a_bare_number_and_an_array_in_the_logs_are_skipped_like_a_broken_
 }
 
 #[test]
-fn left_alone_is_empty_on_both_sides_while_a_left_alone_folder_is_unsized() {
+fn left_alone_is_an_estimate_on_both_sides_while_a_left_alone_folder_is_unsized() {
     let dir = copy("scores");
     let text = std::fs::read_to_string(dir.join("status.json")).unwrap();
     std::fs::write(
@@ -184,8 +184,10 @@ fn left_alone_is_empty_on_both_sides_while_a_left_alone_folder_is_unsized() {
     )
     .unwrap();
     let r = score_check(&dir, 24.0, NOW).unwrap();
-    assert_eq!((r.app[3], r.script[3]), (None, None));
-    assert!(r.lines[3].contains("\"ok\":false,\"reason\":\"both empty\""));
+    // Some folders sized: the mean of the sized times the folders found, the same on both sides.
+    assert!(r.app[3].is_some_and(|gb| gb > 0.0));
+    assert_eq!(r.app[3], r.script[3]);
+    assert!(r.lines[3].contains("\"ok\":true"));
 }
 
 #[test]
