@@ -865,7 +865,9 @@ test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the c
 	const scene = manyKeptScene();
 	let looks = 0;
 	const look = async (o) => (await new Promise((r) => setTimeout(r, looks++ ? 0 : 6000)), engineLook(o));
-	const lines = await runScene(scene, removedAndEnded, { look, marks: TEST_MARKS, actDeps: { kill: () => {} } });
+	// No canary: its walk, a second look of its own, can start before the run is told to end.
+	const canary = { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
+	const lines = await runScene(scene, removedAndEnded, { look, canary, marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [pass, clear] = passAndClear(lines);
 	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
