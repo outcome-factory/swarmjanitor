@@ -109,19 +109,27 @@ function scorecardOf(dir, files, now, window) {
 
 /** The outside reading of each number, from the raw Rust log and the machine. */
 async function outsideNumbers({ dir, from, to, probes }) {
-	const acts = rawLines(dir, "rust.log")
-		.filter((l) => l.act && typeof l.act === "object" && l.act.done && (l.act.act === "remove" || l.act.act === "end") && Date.parse(l.at) >= from && Date.parse(l.at) < to)
-		.map((l) => l.act);
+	const raw = rawLines(dir, "rust.log").filter((l) => l.act && typeof l.act === "object" && l.act.done && (l.act.act === "remove" || l.act.act === "end"));
+	const inWindow = raw.filter((l) => Date.parse(l.at) >= from && Date.parse(l.at) < to);
+	const acts = inWindow.map((l) => ({ ...l.act, t: Date.parse(l.at), n: raw.indexOf(l) }));
 	const removes = acts.filter((a) => a.act === "remove");
 	const ends = new Map();
 	for (const a of acts.filter((x) => x.act === "end")) ends.set(a.target, a);
 	const running = probes.programs();
-	// A program is back when its id runs again under its own name.
+	const nameOf = (a) => String(a.target).replace(/^\d+\s*\((.*)\)$/, "$1");
+	// Every end in the log, for the rule "the same program ended again within a day".
+	const laterEnds = raw.map((l, n) => ({ ...l.act, t: Date.parse(l.at), n })).filter((a) => a.act === "end");
+	// A program is back when its id runs again under its own name, or the same rule ended a program of that name again within a day.
 	const back = (a) => {
+		return idRuns(a) || laterEnds.some((b) => b.rule === a.rule && nameOf(b) === nameOf(a) && b.n > a.n && b.t - a.t <= 24 * HOUR);
+	};
+	const goneFolders = removes.filter((a) => !probes.pathExists(a.target));
+	const idRuns = (a) => {
 		const m = /^(\d+) \((.*)\)$/.exec(String(a.target));
 		return m ? running.get(Number(m[1])) === m[2].slice(0, 15) || running.get(Number(m[1])) === m[2] : false;
 	};
-	const goneFolders = removes.filter((a) => !probes.pathExists(a.target));
+	// Stopped is a fact of the machine (the id does not run); stayed gone also asks that no program of that rule and name was ended again.
+	const stopped = [...ends.values()].filter((a) => !idRuns(a));
 	const goneEnds = [...ends.values()].filter((a) => !back(a));
 	const total = removes.length + ends.size;
 	const right = goneFolders.length + goneEnds.length;
@@ -142,7 +150,7 @@ async function outsideNumbers({ dir, from, to, probes }) {
 		"memory-used": use ? Math.round(use.rssMb) : null,
 		"processor-used": use?.upSec ? Math.round((use.cpuSec / use.upSec) * 10_000) / 100 : null,
 		"memory-cleared": sum(goneEnds.map((a) => a.freedMb)),
-		"programs-stopped": goneEnds.length,
+		"programs-stopped": stopped.length,
 	};
 }
 
@@ -155,7 +163,14 @@ const readJsonFile = (f) => {
 };
 
 const empty = (x) => x === null || x === undefined;
-const same = (a, b) => !empty(a) && !empty(b) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+// A count or a sum must match exactly. Memory and processor are readings of a moving program: the app's number is the
+// highest line or the mean of lines over the window, the outside one a single `ps` reading, so they agree within a band.
+const BAND = { "memory-used": { abs: 2, rel: 0.25 }, "processor-used": { abs: 0.5, rel: 0.5 } };
+const same = (a, b, c) => {
+	if (empty(a) || empty(b)) return false;
+	const band = BAND[c];
+	return Math.abs(a - b) <= (band ? Math.max(band.abs, band.rel * Math.abs(b)) : 1e-6 * Math.max(1, Math.abs(b)));
+};
 
 /** Why a line is true or false: `same`, or which side is empty, or the three values. */
 export function outsideReason(rust, outside, node, ok) {
@@ -180,7 +195,7 @@ export async function outsideCheck({ dir, hours = 24, now = Date.now(), probes =
 	const lines = OUTSIDE_CASES.map((c) => {
 		const r = rust[FIELD[c]];
 		const o = outside[c];
-		const ok = same(r, o);
+		const ok = same(r, o, c);
 		return { check: "outside", engine: "rust", case: c, ok, reason: outsideReason(r, o, node[FIELD[c]], ok), node: node[FIELD[c]] ?? null, rust: r ?? null, outside: o ?? null };
 	});
 	if (write) for (const line of lines) appendResult(dir, line, { now: () => now });

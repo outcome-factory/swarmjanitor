@@ -1,6 +1,6 @@
 # The scorecard numbers
 
-`GET /v1/scorecard` gives 11 numbers for each window (6 hours, day, week, month, each ending now). Each number has one rule. A number that was not measured is `null`, never 0: the engine log does not reach the window, or the thing it needs was never recorded. The log is the Node engine log plus the act lines of the Rust engine log (`rust.log`), where the Rust engine writes the acts it does.
+`GET /v1/scorecard` gives 11 numbers for each window (6 hours, day, week, month, each ending now). Each number has one rule. A number that was not measured is `null`, never 0: the engine log does not reach the window, or the thing it needs was never recorded. The log is the Node engine log plus the act, spell and `self` lines of the Rust engine log (`rust.log`), where the Rust engine writes the acts it does and, once a minute, its own memory and processor.
 
 | Number (API field) | Rule |
 |---|---|
@@ -9,7 +9,7 @@
 | Missed (`missed`) | Things the judge lets go now that are still there, from the last walk (`status.json`). `null` when no walk fell inside the window. |
 | Left alone, in gigabytes (`unclassifiedGb`) | The measured size of everything the last walk left alone (kept, never, backstop), each folder counted once, in GB to two places. `null` when the walk fell outside the window or any left-alone folder has no size yet: a sum over the sized folders alone is a floor, not the number. |
 | Disk freed (`diskFreedBytes`) | Bytes of the folders removed that stayed gone. |
-| Memory used (`ownMemoryMb`) | The engine's highest memory (`peakMb`, else `rssMb`) in its once-a-minute `self` lines. |
+| Memory used (`ownMemoryMb`) | The engine's highest memory (`peakMb`, else `rssMb`) in its once-a-minute `self` lines. When the Rust engine wrote any `self` line in the window, only its lines count. |
 | Processor used (`ownCpuPct`) | The mean of the engine's `cpuPct` in those `self` lines, in percent of one core. |
 | Memory cleared (`memoryFreedMb`) | Megabytes of memory of the programs ended that stayed gone, each program once. |
 | Programs stopped (`processesStopped`) | Programs the log says it ended, each target once. |

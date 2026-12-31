@@ -45,10 +45,11 @@ test("outside check: each number has a node, rust and outside value, and a reaso
 	assert.equal(by["programs-stopped"].outside, 2);
 	assert.equal(by["programs-stopped"].rust, 3);
 	assert.equal(by["programs-stopped"].ok, false);
-	assert.equal(by["right"].outside, 3);
-	assert.equal(by["wrong"].outside, 2);
+	// Program 11 is ended again as 12 under the same rule and name (a return by the rule); 13 runs again by id.
+	assert.equal(by["right"].outside, 2);
+	assert.equal(by["wrong"].outside, 3);
 	assert.equal(by["disk-freed"].outside, 1000);
-	assert.equal(by["memory-cleared"].outside, 150);
+	assert.equal(by["memory-cleared"].outside, 50);
 	assert.equal(by["memory-used"].outside, 42);
 	assert.equal(by["processor-used"].outside, 10);
 	assert.equal(by["memory-used"].reason, "rust empty");
@@ -83,4 +84,16 @@ test("outside check: the ps times and the reasons read as written", () => {
 	assert.equal(seconds("junk"), null);
 	assert.equal(outsideReason(1, 2, 3, false), "differ rust=1 outside=2 node=3");
 	assert.equal(outsideReason(1, null, 3, false), "outside empty");
+});
+
+test("outside check: memory and processor agree within a band of a moving reading, a count does not", async () => {
+	const dir = setup();
+	const self = (m, peak, cpu) => JSON.stringify({ at: iso(NOW - m * 60_000), engine: "rust", self: { rssMb: peak - 1, peakMb: peak, cpuPct: cpu } });
+	writeFileSync(join(dir, "rust.log"), `${[self(30, 44, 9.5), self(20, 44, 10.1)].join("\n")}\n`, { flag: "a" });
+	const r = await outsideCheck({ dir, now: NOW, probes, write: false });
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	assert.equal(by["memory-used"].rust, 44);
+	assert.equal(by["memory-used"].ok, true);
+	assert.equal(by["processor-used"].ok, true);
+	assert.equal(by["programs-stopped"].ok, false);
 });

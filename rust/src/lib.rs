@@ -77,6 +77,7 @@ pub mod rulejudge;
 pub mod ruleread;
 pub mod rules;
 pub mod run;
+pub mod selfline;
 pub mod services;
 pub mod settings;
 pub mod shapes;

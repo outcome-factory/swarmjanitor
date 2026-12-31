@@ -20,13 +20,13 @@ const MB = 1048576;
 const BACK_MS = 10 * 60_000;
 
 /**
- * The engine's log lines, oldest first: the Node log, and the act and spell lines of the Rust log (`rust.log`), which is
- * where the Rust engine writes the acts it does and the hot spells it sees. Its other lines stay out: the Node engine
+ * The engine's log lines, oldest first: the Node log, and the act, spell and `self` lines of the Rust log (`rust.log`), which is
+ * where the Rust engine writes the acts it does, the hot spells it sees and its own memory and processor. Its other lines stay out: the Node engine
  * writes its own hours and readings. When both engines run, one spell is in both logs: `spellPoints` counts it once.
  */
 export const readEngineLog = (dir) => {
 	const node = readLog(join(dir, "engine.log"));
-	const acts = readLog(join(dir, "rust.log")).filter((l) => l.act || l.memorySpell || l.cpuSpell);
+	const acts = readLog(join(dir, "rust.log")).filter((l) => l.act || l.memorySpell || l.cpuSpell || l.self);
 	if (!acts.length) return node;
 	return [...node, ...acts].map((l, i) => [l, i]).sort((a, b) => (Date.parse(a[0].at) || 0) - (Date.parse(b[0].at) || 0) || a[1] - b[1]).map(([l]) => l);
 };
@@ -145,7 +145,9 @@ export function afterNumbers(lines, { from, to }) {
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
 	const lost = canaryRuns.filter((c) => Array.isArray(c.lost) && c.lost.length > 0);
 
-	const self = inside.map((l) => l.self).filter(Boolean);
+	// The engine that cleans reads its own lines: when the Rust engine wrote any in the window, they stand for the app's own memory and processor.
+	const selfLines = inside.filter((l) => l.self);
+	const self = (selfLines.some((l) => l.engine === "rust") ? selfLines.filter((l) => l.engine === "rust") : selfLines).map((l) => l.self);
 	const mem = self.map((s) => s.peakMb ?? s.rssMb).filter(Number.isFinite);
 	const rss = self.map((s) => s.rssMb).filter(Number.isFinite);
 	const cpuPct = self.map((s) => s.cpuPct).filter(Number.isFinite);
