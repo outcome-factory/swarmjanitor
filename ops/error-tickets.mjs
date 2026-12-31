@@ -99,15 +99,22 @@ export async function errorClasses({ key, fetchImpl = fetch, sleep }) {
 /** One Linear GraphQL call; throws on an HTTP or GraphQL error, never with the key in the message. */
 export function linearClient({ key, fetchImpl = fetch, sleep }) {
 	return async (query, variables = {}) => {
-		const res = await fetchRetry(
-			fetchImpl,
-			LINEAR_URL,
-			{ method: "POST", headers: { authorization: key, "content-type": "application/json" }, body: JSON.stringify({ query, variables }) },
-			{ safe: !/^\s*mutation\b/.test(query), sleep },
-		);
-		const body = await res.json().catch(() => ({}));
-		if (!res.ok || body.errors?.length) throw new Error(`Linear call failed: ${res.status} ${body.errors?.[0]?.message ?? ""}`.trim());
-		return body.data;
+		for (let i = 1; ; i++) {
+			const res = await fetchRetry(
+				fetchImpl,
+				LINEAR_URL,
+				{ method: "POST", headers: { authorization: key, "content-type": "application/json" }, body: JSON.stringify({ query, variables }) },
+				{ safe: !/^\s*mutation\b/.test(query), sleep },
+			);
+			const body = await res.json().catch(() => ({}));
+			// Linear answers a rate limit with HTTP 400 and a RATELIMITED error, not 429; it ran nothing, so any call retries it.
+			if (body.errors?.some((e) => e?.extensions?.code === "RATELIMITED") && i < TRIES) {
+				await (sleep ?? pause)(1000 * i);
+				continue;
+			}
+			if (!res.ok || body.errors?.length) throw new Error(`Linear call failed: ${res.status} ${body.errors?.[0]?.message ?? ""}`.trim());
+			return body.data;
+		}
 	};
 }
 
