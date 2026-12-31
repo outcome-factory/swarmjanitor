@@ -21,7 +21,7 @@ test("the Node checks write the lines of the saved fixture that the Rust checks 
 	const want = readFileSync(join(FIXTURE, "expected.jsonl"), "utf8").trim().split("\n");
 	assert.deepEqual(got, want);
 	assert.equal(want.length, 12);
-	assert.ok(want.every((l) => l.endsWith('"ok":true}')));
+	assert.ok(want.every((l) => JSON.parse(l).ok === true));
 });
 
 test("a window with nothing cleared gives ok on every split", () => {
