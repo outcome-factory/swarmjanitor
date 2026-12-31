@@ -997,6 +997,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	if (!(Number.isFinite(cache.data.hourAt) && cache.data.hourAt <= Date.now())) cache.data.hourAt = Date.now();
 	const hourJob = () =>
 		job("hour", async () => {
+			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
+			const attempt = async (key, fn) => {
+				try {
+					return await fn();
+				} catch (e) {
+					log({ [key]: "failed", error: String(e?.message ?? e) });
+				}
+			};
+			// The score check goes first: a throw or a stall in a step below must not leave the 11 numbers unwritten for hours.
+			await attempt("scoreHour", () => scoreHour({ dir }));
 			cache.data.hourAt = Date.now();
 			const line = await hour();
 			if (line && !stopped) log({ selfHour: line });
@@ -1006,14 +1016,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
 			if (!stopped) alarmFinds();
 			if (!stopped) alarmOutside();
-			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
-			const attempt = async (key, fn) => {
-				try {
-					return await fn();
-				} catch (e) {
-					log({ [key]: "failed", error: String(e?.message ?? e) });
-				}
-			};
 			if (!stopped)
 				await attempt("choiceHour", async () => {
 					await plantPrograms(dir);
@@ -1035,7 +1037,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			rotateEngineLogs(dir);
 			removals.hour();
 			await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
-			await attempt("scoreHour", () => scoreHour({ dir }));
 			await attempt("spaceHour", () => spaceHour({ dir }));
 			await attempt("helpHour", () => checkHelp(dir));
 			if (!stopped) await checkTickets();

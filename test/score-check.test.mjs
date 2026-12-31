@@ -215,3 +215,11 @@ test("score hour: a check that stops with an error writes one line that says so"
 	assert.equal(saved[0].ok, false);
 	assert.match(saved[0].reason, /^stopped: /);
 });
+
+test("score hour: the engine's hour job runs it before the steps that are not guarded, so their fault cannot starve it", () => {
+	const src = readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8");
+	const at = src.indexOf('attempt("scoreHour"');
+	assert.ok(at > 0);
+	assert.ok(at < src.indexOf("const line = await hour();"));
+	assert.ok(at < src.indexOf("await sampleNode()"));
+});
