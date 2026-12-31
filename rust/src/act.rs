@@ -202,6 +202,29 @@ pub enum Removal {
     Failed(String),
 }
 
+/// What a plain file showed when it was judged: device, inode, size and both times.
+pub fn file_print(m: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!(
+        "f:{}:{}:{}:{}.{}:{}.{}",
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    )
+}
+
+/// The print the act compares before a removal: a plain file's own, else the folder's.
+pub fn judged_print(path: &str) -> Option<String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Some(file_print(&m)),
+        _ => crate::run::folder_print(path),
+    }
+}
+
 /// True when the folder is on another disk than its parent, or either cannot be read (then it is not removed).
 fn is_mount_point(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -224,7 +247,7 @@ fn remove_folder(
     let Some(text) = path.to_str() else {
         return Removal::Kept("kept: its name is not plain text, so it was left alone".to_string());
     };
-    let before = crate::run::folder_print(text);
+    let before = judged_print(text);
     if judged.is_none() || before.as_deref() != judged {
         // Gone is not a failed removal: nothing is left to remove.
         return if path.symlink_metadata().is_err() {
@@ -248,7 +271,7 @@ fn remove_folder(
         }
     };
     // The check reads git and the disk: the folder must still be the one it read.
-    if crate::run::folder_print(text) != before {
+    if judged_print(text) != before {
         return Removal::Changed("it changed while it was checked".to_string());
     }
     match remove(path) {
@@ -310,6 +333,12 @@ impl Acts {
         let dir = self.dir.clone();
         self.gated(|| {
             remove_folder(path, judged, check, &mut |p| {
+                if p.symlink_metadata()?.is_file() {
+                    // Only this user's own file, and only while it is still the one judged.
+                    return sys::remove_judged_file(p, sys::effective_uid(), &|m| {
+                        Some(file_print(m).as_str()) == judged
+                    });
+                }
                 remove_renewing(&dir, p, RENEW_EVERY)
             })
         })

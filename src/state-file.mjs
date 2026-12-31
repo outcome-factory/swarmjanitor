@@ -26,6 +26,18 @@ export function writeAtomic(file, fill, { mode = 0o666, tmp = `${file}.${process
 /** Writes `text` whole. */
 export const writeText = (file, text, opts) => writeAtomic(file, (fd) => writeFileSync(fd, text), opts);
 
+/**
+ * Writes `text` into `file` in place, on the same file, never through a rename. Only for a log that a service manager holds
+ * open (a rename would leave its writer on a file that is gone); the whole text goes in one write, after a copy in a
+ * temporary file beside it, so a failed write leaves the temporary copy to recover from.
+ */
+export function writeInPlace(file, text) {
+	const copy = `${file}.${process.pid}.tmp`;
+	writeFileSync(copy, text);
+	writeFileSync(file, text);
+	unlinkSync(copy);
+}
+
 /** Writes `data` as one JSON value and a newline; `indent` is the JSON.stringify spacing. */
 export const writeJson = (file, data, { indent, ...opts } = {}) => writeText(file, `${JSON.stringify(data, null, indent)}\n`, opts);
 

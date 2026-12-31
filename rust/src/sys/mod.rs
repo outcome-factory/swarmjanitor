@@ -1,5 +1,6 @@
 //! Shared measuring helpers for the trial programs: CPU and memory read from the kernel.
 
+pub mod apisock;
 #[cfg(target_os = "macos")]
 pub mod fsevents;
 pub mod mmap;
@@ -12,6 +13,47 @@ pub mod sqlite;
 /// The bytes free for a user on the volume that holds `path` (`bavail` times the block size, as `diskSpace` of
 /// `src/platform/darwin.mjs` reads it); `None` when the volume cannot be read.
 pub fn free_bytes_of(path: &str) -> Option<u64> {
+    volume_of(path).map(|(free, _)| free)
+}
+
+/// The user temp folder macOS names, whatever `TMPDIR` says (`userTempDir` of `src/platform/darwin.mjs`); `None` when
+/// it cannot be read.
+pub fn user_temp_dir() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn confstr(name: i32, buf: *mut u8, len: usize) -> usize;
+        }
+        const CS_DARWIN_USER_TEMP_DIR: i32 = 65537;
+        let mut buf = [0u8; 1024];
+        // SAFETY: the buffer is live for its length, and `confstr` writes no more than that.
+        let n = unsafe { confstr(CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr(), buf.len()) };
+        if n < 2 || n > buf.len() {
+            return None;
+        }
+        Some(
+            String::from_utf8_lossy(&buf[..n - 1])
+                .trim_end_matches('/')
+                .to_string(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    Some(std::env::temp_dir().to_string_lossy().into_owned())
+}
+
+/// The data volume has less than 30 percent free (`diskLowPct` of the Node engine); `false` when it cannot be read.
+pub fn disk_is_low() -> bool {
+    volume_of(DATA_VOLUME).is_some_and(|(free, total)| free < total / 10 * 3)
+}
+
+const DATA_VOLUME: &str = if cfg!(target_os = "macos") {
+    "/System/Volumes/Data"
+} else {
+    "/"
+};
+
+/// The free bytes and the size of the volume that holds `path`; `None` when it cannot be read.
+pub fn volume_of(path: &str) -> Option<(u64, u64)> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         /// The head of `struct statfs`: macOS (64-bit) puts the block size first, Linux the type; the rest is padding.
@@ -28,8 +70,10 @@ pub fn free_bytes_of(path: &str) -> Option<u64> {
             f_blocks: u64,
             f_bfree: u64,
             f_bavail: u64,
-            rest: [u8; 2048],
+            rest: [u8; 4096],
         }
+        // macOS writes 2168 bytes; a smaller buffer lets the kernel overwrite the stack.
+        const _: () = assert!(std::mem::size_of::<Statfs>() >= 2168);
         extern "C" {
             fn statfs(path: *const std::ffi::c_char, buf: *mut Statfs) -> i32;
         }
@@ -43,7 +87,13 @@ pub fn free_bytes_of(path: &str) -> Option<u64> {
         // SAFETY: the buffer was zeroed and the call succeeded, so every field holds a value.
         let b = unsafe { buf.assume_init() };
         let _ = (b.f_blocks, b.f_bfree, &b.rest);
-        (b.f_blocks > 0).then(|| b.f_bavail.saturating_mul(b.f_bsize as u64))
+        (b.f_blocks > 0).then(|| {
+            let size = b.f_bsize as u64;
+            (
+                b.f_bavail.saturating_mul(size),
+                b.f_blocks.saturating_mul(size),
+            )
+        })
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -54,11 +104,56 @@ pub fn free_bytes_of(path: &str) -> Option<u64> {
 
 /// The free bytes of the data volume (`/System/Volumes/Data` on a Mac, `/` elsewhere).
 pub fn free_bytes() -> Option<u64> {
-    free_bytes_of(if cfg!(target_os = "macos") {
-        "/System/Volumes/Data"
-    } else {
-        "/"
-    })
+    free_bytes_of(DATA_VOLUME)
+}
+
+/// Removes the plain file at `path` through a handle of its folder, never following a link: only while the file opened
+/// there belongs to `uid` and `still` says it is the one judged.
+pub fn remove_judged_file(
+    path: &std::path::Path,
+    uid: u32,
+    still: &dyn Fn(&std::fs::Metadata) -> bool,
+) -> std::io::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    };
+    let parent = cstring(parent.as_os_str().as_encoded_bytes())?;
+    let name = cstring(name.as_encoded_bytes())?;
+    let open = |at: i32, name: &std::ffi::CStr, flags: i32| {
+        // SAFETY: `at` is AT_FDCWD or an open folder handle and `name` a NUL-terminated string that outlives the call.
+        let fd = unsafe { openat(at, name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fd is a new descriptor this function owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    let dir = open(AT_FDCWD, &parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC)?;
+    // O_NONBLOCK: a pipe swapped in at the name must not hold the open.
+    let file = std::fs::File::from(open(
+        dir.as_raw_fd(),
+        &name,
+        O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+    )?);
+    let m = file.metadata()?;
+    if !m.is_file() || m.uid() != uid || !still(&m) {
+        return Err(std::io::Error::other(
+            "it changed since it was judged, or is another user's",
+        ));
+    }
+    // SAFETY: dir is an open folder handle and name a valid NUL-terminated string; unlinkat never follows a final link.
+    if unsafe { unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The user id this process acts as.
+pub fn effective_uid() -> u32 {
+    // SAFETY: `geteuid` takes no argument, reads no memory and cannot fail.
+    unsafe { geteuid() }
 }
 
 /// Removes the folder `path` and what it holds, but never walks into a folder on another device (a mount point).
@@ -130,6 +225,7 @@ mod fl {
     pub const O_DIRECTORY: i32 = 0x10_0000;
     pub const O_NOFOLLOW: i32 = 0x100;
     pub const O_CLOEXEC: i32 = 0x100_0000;
+    pub const O_NONBLOCK: i32 = 0x4;
     pub const AT_FDCWD: i32 = -2;
     pub const AT_REMOVEDIR: i32 = 0x80;
     pub const NAME_OFFSET: usize = 21;
@@ -139,6 +235,7 @@ mod fl {
     pub const O_DIRECTORY: i32 = 0x4000;
     pub const O_NOFOLLOW: i32 = 0x8000;
     pub const O_CLOEXEC: i32 = 0x8_0000;
+    pub const O_NONBLOCK: i32 = 0x800;
     pub const AT_FDCWD: i32 = -100;
     pub const AT_REMOVEDIR: i32 = 0x200;
     pub const NAME_OFFSET: usize = 19;
@@ -148,11 +245,12 @@ mod fl {
     pub const O_DIRECTORY: i32 = 0x1_0000;
     pub const O_NOFOLLOW: i32 = 0x2_0000;
     pub const O_CLOEXEC: i32 = 0x8_0000;
+    pub const O_NONBLOCK: i32 = 0x800;
     pub const AT_FDCWD: i32 = -100;
     pub const AT_REMOVEDIR: i32 = 0x200;
     pub const NAME_OFFSET: usize = 19;
 }
-use fl::{AT_FDCWD, AT_REMOVEDIR, NAME_OFFSET, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW};
+use fl::{AT_FDCWD, AT_REMOVEDIR, NAME_OFFSET, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
 const O_RDONLY: i32 = 0;
 
 extern "C" {
@@ -1375,5 +1473,32 @@ mod remove_tests {
         assert!(outside.join("keep").exists());
         assert!(!top.exists());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+/// Where `needle` first sits in `hay` (`memmem`); `needle` is not empty.
+pub fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    extern "C" {
+        fn memmem(h: *const u8, hl: usize, n: *const u8, nl: usize) -> *const u8;
+    }
+    // SAFETY: both pointers are live for their lengths; the answer is null or points into `hay`.
+    let at = unsafe { memmem(hay.as_ptr(), hay.len(), needle.as_ptr(), needle.len()) };
+    (!at.is_null()).then(|| at as usize - hay.as_ptr() as usize)
+}
+
+#[cfg(test)]
+mod temp_and_find_tests {
+    use super::{find_bytes, user_temp_dir};
+
+    #[test]
+    fn the_user_temp_folder_is_a_real_folder() {
+        let t = user_temp_dir().expect("a temp folder");
+        assert!(std::path::Path::new(&t).is_dir(), "{t}");
+    }
+
+    #[test]
+    fn bytes_are_found_where_they_first_sit() {
+        assert_eq!(find_bytes(b"one two two", b"two"), Some(4));
+        assert_eq!(find_bytes(b"one", b"two"), None);
     }
 }

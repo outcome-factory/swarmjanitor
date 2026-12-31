@@ -1,0 +1,8 @@
+{"at":"2026-12-24T11:03:30.500Z","self":{"rssMb":12,"peakMb":14.5,"cpuPct":0.25},"engine":"rust"}
+{"at":"2026-12-24T11:04:30.500Z","self":{"rssMb":13,"cpuPct":0.75},"engine":"rust"}
+{"at":"2026-12-24T11:25:30.500Z","memorySpell":{"start":"2026-12-24T11:20:31.500Z","end":"2026-12-24T11:25:31.500Z"},"engine":"rust"}
+{"at":"2026-12-24T11:50:30.500Z","cpuSpell":{"start":"2026-12-24T11:48:30.500Z","end":"2026-12-24T11:50:30.500Z"},"engine":"rust"}
+{"at":"2026-12-24T11:45:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"31 (rust-one)","freedMb":75,"freedCpuPct":3.3}}
+{"at":"2026-12-24T11:48:30.500Z","act":{"done":true,"act":"remove","rule":"temp","target":"/t/rust","freedBytes":4096}}
+{"at":"2026-12-24T11:49:30.500Z","hour":true,"engine":"rust"}
+null

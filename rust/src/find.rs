@@ -99,6 +99,26 @@ pub struct Found {
 }
 
 impl Found {
+    /// The list `find_found` gave, rebuilt from its paths.
+    pub fn from_paths(roots: &[String], paths: &[String]) -> Found {
+        let mut out = Found::default();
+        for root in roots {
+            let pre = root.trim_end_matches('/').to_string();
+            let mut list = Packed::default();
+            for path in paths {
+                if let Some(rest) = path
+                    .strip_prefix(pre.as_str())
+                    .and_then(|r| r.strip_prefix('/'))
+                {
+                    list.push(rest);
+                }
+            }
+            list.sort();
+            out.roots.push((pre, list));
+        }
+        out
+    }
+
     pub fn len(&self) -> usize {
         self.roots.iter().map(|(_, p)| p.len()).sum()
     }
@@ -321,6 +341,31 @@ pub fn copy_of(names: &HashSet<String>, repos: &[String], top: &mut TopNames) ->
         .iter()
         .find(|r| top(r).is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n))))
         .cloned()
+}
+
+/// The top-level names of repositories, each read once: asking for many folders reads no repository twice.
+#[derive(Default)]
+pub struct Tops(std::collections::HashMap<String, Option<Vec<String>>>);
+
+impl Tops {
+    /// As `copy_of`.
+    pub fn copy_of(
+        &mut self,
+        names: &HashSet<String>,
+        repos: &[String],
+        top: &mut TopNames,
+    ) -> Option<String> {
+        for repo in repos {
+            if !self.0.contains_key(repo) {
+                self.0.insert(repo.clone(), top(repo));
+            }
+            let held = self.0.get(repo).and_then(Option::as_ref);
+            if held.is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n))) {
+                return Some(repo.clone());
+            }
+        }
+        None
+    }
 }
 
 /// Every folder of `plain` that is no known repository and copies one (a folder that cannot be read is skipped),

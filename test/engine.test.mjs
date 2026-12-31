@@ -96,17 +96,17 @@ test("engine-verdict: the fast loop gives hot or cool at its first tick, at each
 	assert.deepEqual(r.verdicts.splice(0), ["23s:cool", "33s:cool", "43s:cool", "53s:cool", "63s:cool", "73s:cool", "74s:hot"]);
 });
 
-test("engine-disk: free space under 20 percent starts the slow loop at once; every 15 minutes it runs again", async () => {
+test("engine-disk: free space under 30 percent starts the slow loop at once; every 15 minutes it runs again", async () => {
 	const r = rig();
 	await r.run(10);
-	const low = { ...cool, freePct: 19.9 };
+	const low = { ...cool, freePct: 29.9 };
 	assert.deepEqual((await r.run(1, low)).filter((l) => l.startsWith("slow")), ["slow:disk-low"]);
 	// Staying low is no new crossing.
 	assert.deepEqual((await r.run(60, low)).filter((l) => l.startsWith("slow")), []);
 	const quarter = (await r.run(15 * 60, cool)).filter((l) => l.startsWith("slow"));
 	assert.deepEqual(quarter, ["slow:every-15min"]);
-	// At 20 percent exactly the disk is not low.
-	assert.deepEqual((await r.run(1, { ...cool, freePct: 20 })).filter((l) => l.startsWith("slow")), []);
+	// At 30 percent exactly the disk is not low.
+	assert.deepEqual((await r.run(1, { ...cool, freePct: 30 })).filter((l) => l.startsWith("slow")), []);
 });
 
 test("engine-restart-walk: a start with free disk already low walks at once only when no walk ran in the last 15 minutes", async () => {
@@ -591,10 +591,10 @@ test("disk-meter: the disk hour line gives free disk now, its lowest in the hour
 		disk.tick(pct);
 		t += 60_000;
 	}
-	// Two minutes were read under 20 percent (19.5 and 18), each held for a minute.
-	assert.deepEqual(disk.line(), { freePct: 33.2, minPct: 18, lowSec: 120, lowMarkPct: 20 });
+	// Three minutes were read under 30 percent (19.5, 18 and 21), each held for a minute.
+	assert.deepEqual(disk.line(), { freePct: 33.2, minPct: 18, lowSec: 180, lowMarkPct: 30 });
 	disk.tick(40);
-	assert.deepEqual(disk.line(), { freePct: 40, minPct: 33.2, lowSec: 0, lowMarkPct: 20 }, "the next hour starts from the last reading");
+	assert.deepEqual(disk.line(), { freePct: 40, minPct: 33.2, lowSec: 0, lowMarkPct: 30 }, "the next hour starts from the last reading");
 });
 
 test("probe-self: the probe answers the CPU time of its parent and itself in milliseconds, with no program", async (t) => {

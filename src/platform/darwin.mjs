@@ -60,11 +60,11 @@ export const headlessSessionsDir = join(homedir(), ".claude/sessions");
 export const playwrightRoot = join(homedir(), "Library/Caches/ms-playwright");
 /** Go's module cache: GOMODCACHE, else `pkg/mod` in the first GOPATH folder, else in ~/go. */
 export const goModCacheDir = (env = process.env) => env.GOMODCACHE || join(String(env.GOPATH ?? "").split(":")[0] || join(homedir(), "go"), "pkg", "mod");
-/** Caches that download or build again (the developer-cache rule). */
+/** Caches that download or build again (the developer-cache rule). Of Hugging Face only the hub: beside it is the login token. */
 export const devCacheDirs = [
 	...[".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build"].map((p) => join(homedir(), p)),
 	goModCacheDir(),
-	...["Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface"].map((p) => join(homedir(), p)),
+	...["Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface/hub", "Library/Caches/Homebrew"].map((p) => join(homedir(), p)),
 ];
 /** Where the Mac app may be installed. */
 export const appDirs = (home = homedir()) => ["/Applications", join(home, "Applications")];
@@ -381,8 +381,15 @@ export async function fseventsdMb({ execImpl = execFileP } = {}) {
 // The words arrive as arguments, never as script text: a folder name cannot run as AppleScript.
 const NOTIFY_SCRIPT = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
 
-/** Show one notification; false when it could not be shown. */
-export async function notify({ title, body }, { execImpl = execFileP } = {}) {
+/** True under a test run: `node --test` and every program it starts, or the flag of test/_lib/hermetic-env.mjs. */
+const underTest = () => Boolean(process.env.NODE_TEST_CONTEXT) || process.env.SWARMJANITOR_NO_REAL_NOTIFY === "1";
+
+/** Show one notification; false when it could not be shown. A test run shows none unless it passes its own `execImpl`. */
+export async function notify({ title, body }, { execImpl } = {}) {
+	if (!execImpl) {
+		if (underTest()) return false;
+		execImpl = execFileP;
+	}
 	try {
 		await execImpl(OSASCRIPT_BIN, [...NOTIFY_SCRIPT.flatMap((line) => ["-e", line]), title, body], { timeout: 10_000 });
 		return true;
@@ -555,9 +562,13 @@ export function readJob(file) {
 }
 
 /** The real launchctl; `execImpl` is only swapped by a test. A failure carries launchctl's own error text. */
-export function defaultLaunchctl(args, execImpl = execFileSync) {
+export function defaultLaunchctl(args, execImpl) {
+	// A test run (test/_lib/hermetic-env.mjs sets the flag) never reaches the user's real launchd: a test that forgot its stub fails here.
+	if (!execImpl && process.env.SWARMJANITOR_NO_REAL_LAUNCHCTL === "1") {
+		throw Object.assign(new Error(`the real launchctl is refused under a test (launchctl ${args[0]}): pass a launchctl stub`), { refused: true });
+	}
 	try {
-		execImpl(LAUNCHCTL_BIN, args, { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+		return execImpl ? execImpl(LAUNCHCTL_BIN, args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }) : execFileSync(LAUNCHCTL_BIN, args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
 	} catch (e) {
 		const said = String(e.stderr ?? "").trim();
 		throw new Error(said ? `launchctl ${args[0]}: ${said}` : e.message);
@@ -606,7 +617,8 @@ async function bootstrap(file, opts) {
 export async function stopJob(label, opts = {}) {
 	try {
 		await ctl(opts)(["bootout", `gui/${uidOf(opts)}/${label}`]);
-	} catch {
+	} catch (e) {
+		if (e.refused) throw e;
 		// not loaded
 	}
 }
@@ -622,6 +634,7 @@ export async function startJob({ file, text, old, label = LABEL, ...opts }) {
 	try {
 		await bootstrap(file, opts);
 	} catch (e) {
+		if (e.refused) throw e;
 		if (old === null) rmSync(file);
 		else {
 			writeFileSync(file, old);
@@ -642,7 +655,25 @@ export function jobLoaded({ label = LABEL, ...opts } = {}) {
 	try {
 		ctl(opts)(["print", `gui/${uidOf(opts)}/${label}`]);
 		return true;
-	} catch {
+	} catch (e) {
+		if (e.refused) throw e;
 		return false;
 	}
+}
+
+/** What `launchctl print` says of job `label`, or null when it is not loaded or the answer is no text (a stub). */
+export function jobPrint({ label = LABEL, ...opts } = {}) {
+	try {
+		const out = ctl(opts)(["print", `gui/${uidOf(opts)}/${label}`]);
+		return typeof out === "string" && out ? out : null;
+	} catch (e) {
+		if (e.refused) throw e;
+		return null;
+	}
+}
+
+/** True when the loaded job `label` does not name `file` (its plist) or `program` (what it runs): a job of the same label from another place. */
+export function jobElsewhere({ label = LABEL, file, program, ...opts } = {}) {
+	const text = jobPrint({ label, ...opts });
+	return text !== null && !(text.includes(file) && text.includes(program));
 }

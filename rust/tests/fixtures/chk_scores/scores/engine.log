@@ -1,0 +1,22 @@
+{"at":"2026-11-14T12:00:30.500Z","start":true}
+{"at":"2026-12-24T08:40:30.500Z","act":{"done":true,"act":"remove","rule":"temp","target":"/t/back","freedBytes":1000000000}}
+{"at":"2026-12-24T11:05:30.500Z","act":{"done":true,"act":"remove","rule":"worktrees","target":"/w/one","freedBytes":3000000000}}
+{"at":"2026-12-24T11:10:30.500Z","act":{"done":true,"act":"remove","rule":"temp","target":"/t/back","freedBytes":2000000000}}
+{"at":"2026-12-24T11:15:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"13 (server-c)","freedMb":500,"freedCpuPct":12.5}}
+{"at":"2026-12-24T11:16:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"14 (server-d)","freedMb":100,"freedCpuPct":2}}
+{"at":"2026-12-24T11:20:30.500Z","relief":"respawning","name":"server-d"}
+{"at":"2026-12-24T11:18:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"22 (node back.js)","freedMb":200,"freedCpuPct":5}}
+{"at":"2026-12-24T11:22:30.500Z","relief":"respawning","name":"node /app/back.js --x"}
+{"at":"2026-12-24T11:19:30.500Z","act":{"done":true,"act":"pause","rule":"bulk-work"}}
+{"at":"2026-12-24T11:21:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"23 (twice)","freedMb":40,"freedCpuPct":1.25}}
+{"at":"2026-12-24T11:40:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"23 (twice)","freedMb":50,"freedCpuPct":2.5}}
+{"at":"2026-12-24T11:30:30.500Z","act":{"done":true,"act":"remove","rule":"temp","target":"/t/x","freedBytes":123456789}}
+{"at":"2026-12-24T11:30:30.500Z","act":{"done":false,"act":"remove","rule":"temp","target":"/t/y","freedBytes":5}}
+{"at":"2026-12-24T11:01:30.500Z","self":{"rssMb":40,"peakMb":55,"cpuPct":0.5}}
+{"at":"2026-12-24T11:02:30.500Z","self":{"rssMb":44,"peakMb":60,"cpuPct":1.5}}
+{"at":"2026-12-24T11:25:30.500Z","memorySpell":{"start":"2026-12-24T11:20:30.500Z","end":"2026-12-24T11:25:30.500Z"}}
+{"at":"2026-12-24T11:35:30.500Z","cpuSpell":{"start":"2026-12-24T11:33:30.500Z","end":"2026-12-24T11:35:30.500Z"}}
+null
+7
+[1]
+{"at":

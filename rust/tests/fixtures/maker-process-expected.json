@@ -1,0 +1,134 @@
+[
+ {
+  "rule": "no-rule-process",
+  "command": "/bin/bash -c wait",
+  "maker": {
+   "app": "Bash",
+   "company": "GNU Project",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/opt/tools/bin/limactl hostagent",
+  "maker": {
+   "app": "Lima",
+   "company": "Lima",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/opt/pg/bin/postgres -D /data",
+  "maker": {
+   "app": "PostgreSQL",
+   "company": "PostgreSQL Global Development Group",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/Applications/1Password.app/Contents/MacOS/1Password",
+  "maker": {
+   "app": "1Password",
+   "company": "1Password",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/usr/bin/ssh -N host",
+  "maker": {
+   "app": "OpenSSH",
+   "company": "OpenBSD Project",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/usr/bin/ssh-agent -l",
+  "maker": {
+   "app": "OpenSSH",
+   "company": "OpenBSD Project",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/Applications/Tailscale.app/Contents/PlugIns/IPNExtension.appex/Contents/MacOS/IPNExtension",
+  "maker": {
+   "app": "Tailscale",
+   "company": "Tailscale",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/usr/local/bin/monit -I",
+  "maker": {
+   "app": "Monit",
+   "company": "Tildeslash",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/bin/sleep 5",
+  "maker": {
+   "app": "macOS command",
+   "company": "Apple",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/usr/bin/tee out.log",
+  "maker": {
+   "app": "macOS command",
+   "company": "Apple",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ },
+ {
+  "rule": "no-rule-process",
+  "command": "/opt/x/server --port 1",
+  "maker": {
+   "app": "unknown",
+   "company": "unknown",
+   "type": "process",
+   "source": "unknown",
+   "agent": "unknown",
+   "session": "unknown"
+  }
+ }
+]

@@ -27,6 +27,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 use std::time::Instant;
 use swarmjanitor::cache::{Hit, OwnKeep};
 use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache, Cache};
@@ -688,7 +689,7 @@ fn main() {
                     })
                     .sum()
             };
-            let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+            let (mut rest, mut level) = (|_: Duration| (), || None);
             let job = swarmjanitor::run::WalkJob {
                 roots: vec![],
                 top_names: None,
@@ -696,7 +697,6 @@ fn main() {
                 cache_file: None,
                 owns_cache: false,
                 look: None,
-                hot: &mut hot,
                 level: &mut level,
                 rest: &mut rest,
                 events: Some(&mut events),

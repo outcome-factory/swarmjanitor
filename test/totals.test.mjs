@@ -66,7 +66,7 @@ test("a log filled once gives the same totals as the log, and each full hour get
 	assert.ok(written.every((w) => w.ok === true && w.check === "history-hour"));
 	const results = readFileSync(join(dir, "results.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 	assert.equal(results.length, 6);
-	assert.deepEqual(Object.keys(results[0]).sort(), ["at", "case", "check", "ok"]);
+	assert.deepEqual(Object.keys(results[0]).sort(), ["at", "case", "check", "light", "ok"]);
 	const got = readTotals(dir, { days: 3, now });
 	assert.deepEqual(got.total, plainSum(lines));
 	// The total of each hour equals the plain sum of that hour's lines.
@@ -93,7 +93,7 @@ test("a live hour that differs from the log is written with ok false, then rewri
 		totals.add(l.act, clock);
 	}
 	const written = checkHours(dir, { now: T0 + 2 * HOUR + 60_000, totals });
-	assert.deepEqual(written, [{ check: "history-hour", case: "2026-12-20T01", ok: false }, { check: "history-hour", case: "2026-12-20T01", ok: true }]);
+	assert.deepEqual(written, [{ check: "history-hour", case: "2026-12-20T01", ok: false, light: 0 }, { check: "history-hour", case: "2026-12-20T01", ok: true, light: 0 }]);
 	assert.deepEqual(readTotals(dir, { days: 2, now: T0 + 2 * HOUR }).total, plainSum(lines.slice(0, 20)));
 	rmSync(dir, { recursive: true });
 });
@@ -141,7 +141,7 @@ test("a stored hour that was checked and is wrong is rewritten from the log and 
 	wrong.set("2026-12-20T02", h2.get("2026-12-20T02"));
 	storeHours(dir, wrong);
 	assert.notDeepEqual(readTotals(dir, { days: 2, now }).total, plainSum(lines));
-	assert.deepEqual(checkHours(dir, { now }), [{ check: "history-hour", case: "2026-12-20T02", ok: true }]);
+	assert.deepEqual(checkHours(dir, { now }), [{ check: "history-hour", case: "2026-12-20T02", ok: true, light: 0 }]);
 	assert.deepEqual(readTotals(dir, { days: 2, now }).total, plainSum(lines));
 	const results = readFileSync(join(dir, "results.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.case === "2026-12-20T02");
 	assert.equal(results.at(-1).ok, true);
@@ -292,7 +292,7 @@ test("a wrong kept hour is written false once, repaired from the act file, then 
 	for (const l of lines.filter((x) => hourOf(Date.parse(x.at)) === "2026-12-20T16").slice(1)) addAct(wrong, Date.parse(l.at), l.act);
 	totals.flush();
 	storeHours(dir, wrong);
-	assert.deepEqual(checkHours(dir, { now: clock, totals }), [{ check: "history-hour", case: "2026-12-20T16", ok: false }, { check: "history-hour", case: "2026-12-20T16", ok: true }]);
+	assert.deepEqual(checkHours(dir, { now: clock, totals }), [{ check: "history-hour", case: "2026-12-20T16", ok: false, light: 0 }, { check: "history-hour", case: "2026-12-20T16", ok: true, light: 0 }]);
 	assert.deepEqual(readTotals(dir, { days: 2, now: clock }).total, plainSum(lines));
 	assert.deepEqual(checkHours(dir, { now: clock, totals }), []);
 	rmSync(dir, { recursive: true });
@@ -309,5 +309,47 @@ test("the act file holds no path or name of a target and is pruned at 60 days", 
 	// 61 days later the lines are gone.
 	checkHours(dir, { now: T0 + 61 * 24 * HOUR });
 	assert.equal(readFileSync(join(dir, "acts.jsonl"), "utf8"), "");
+	rmSync(dir, { recursive: true });
+});
+
+const act = (n, done = true) => ({ act: "end", subject: "process", target: `${n} (Alpha helper)`, rule: "dead-run", why: "made up", maker: { app: "Alpha", company: "Alpha Co", type: "process", source: "unknown", agent: "unknown", session: "unknown" }, done, freedMb: 10 });
+const lineAt = (at, rec) => `${JSON.stringify({ at: new Date(at).toISOString(), act: rec })}\n`;
+const selfAt = (at) => `${JSON.stringify({ at: new Date(at).toISOString(), self: { rssMb: 1 } })}\n`;
+
+test("the acts of both logs count in the kept totals, an act in both counts once, and each hour line says how many are the light version's", () => {
+	const dir = tmp();
+	let clock = T0 + 5 * HOUR + 10_000;
+	checkHours(dir, { now: clock });
+	// Hour 6: two acts only in the Node log, one in both logs, three only in the Rust log. Hour 7: no line in either log.
+	// Hour 8: a Rust log self line and no act.
+	writeFileSync(join(dir, "engine.log"), lineAt(T0 + 6 * HOUR + 1000, act(1)) + lineAt(T0 + 6 * HOUR + 2000, act(2)) + lineAt(T0 + 6 * HOUR + 3000, act(3)));
+	writeFileSync(join(dir, "rust.log"), lineAt(T0 + 6 * HOUR + 3000, act(3)) + lineAt(T0 + 6 * HOUR + 4000, act(4)) + lineAt(T0 + 6 * HOUR + 5000, act(5)) + lineAt(T0 + 6 * HOUR + 6000, act(6)) + selfAt(T0 + 8 * HOUR + 1000));
+	clock = T0 + 9 * HOUR + 5000;
+	const written = checkHours(dir, { now: clock });
+	assert.deepEqual(written.filter((w) => w.case === "2026-12-20T06").at(-1), { check: "history-hour", case: "2026-12-20T06", ok: true, light: 4 });
+	assert.deepEqual(written.find((w) => w.case === "2026-12-20T07"), { check: "history-hour", case: "2026-12-20T07", ok: true, missing: true });
+	assert.deepEqual(written.find((w) => w.case === "2026-12-20T08"), { check: "history-hour", case: "2026-12-20T08", ok: true, light: 0 });
+	const got = readTotals(dir, { days: 2, now: clock });
+	assert.equal(got.total.count, 6);
+	assert.equal(got.total.mb, 60);
+	assert.equal(got.hours.find((h) => h.hour === "2026-12-20T07"), undefined);
+	// The Rust log rolls away: the kept acts still hold them.
+	writeFileSync(join(dir, "rust.log"), "");
+	assert.deepEqual(checkHours(dir, { now: clock }), []);
+	assert.equal(readTotals(dir, { days: 2, now: clock }).total.count, 6);
+	rmSync(dir, { recursive: true });
+});
+
+test("500,000 acts in a log end with no stack error", () => {
+	const dir = tmp();
+	checkHours(dir, { now: T0 + 5 * HOUR + 10_000 });
+	const one = act(1);
+	const body = [];
+	for (let i = 0; i < 500_000; i++) body.push(lineAt(T0 + 6 * HOUR + (i % 3_000_000), one));
+	writeFileSync(join(dir, "rust.log"), body.join(""));
+	const clock = T0 + 7 * HOUR + 5000;
+	const written = checkHours(dir, { now: clock });
+	assert.equal(written.at(-1).light, 500_000);
+	assert.equal(readTotals(dir, { days: 2, now: clock }).total.count, 500_000);
 	rmSync(dir, { recursive: true });
 });

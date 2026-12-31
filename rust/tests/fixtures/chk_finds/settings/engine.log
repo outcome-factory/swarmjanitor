@@ -1,0 +1,22 @@
+{"at":"2026-12-22T12:30:00.000Z","disk":{"lowestBytes":60000000000}}
+{"at":"2026-12-24T07:00:00.000Z","disk":{"lowestBytes":50000000000}}
+{"at":"2026-12-24T07:10:00.000Z","act":{"act":"remove","subject":"folder","rule":"dev-caches","target":"/tmp/made-up/a","done":true,"freedBytes":3000000000,"maker":{"company":"Alpha Co","source":"host/team/alpha"}}}
+{"at":"2026-12-24T07:20:00.000Z","act":{"act":"remove","subject":"folder","rule":"dev-caches","target":"/tmp/made-up/b","done":true,"freedBytes":2000000000,"maker":{"company":"Beta Co"}}}
+not json {
+null
+[1,2]
+{"at":"2026-12-24T08:00:00.000Z","act":{"act":"remove","subject":"folder","rule":"dev-caches","target":"/tmp/made-up/b","done":true,"freedBytes":2500000000,"maker":{"company":"Beta Co","source":"host/team/beta"}}}
+{"at":"2026-12-24T08:10:00.000Z","act":{"act":"remove","subject":"folder","rule":"dev-caches","target":"/tmp/made-up/z","done":false,"freedBytes":9000000000}}
+{"at":"2026-12-24T08:15:00.000Z","act":{"act":"remove","subject":"folder","rule":"dev-caches","target":"/tmp/made-up/y","done":true,"freedBytes":0}}
+{"at":"2026-12-24T08:30:00.000Z","act":{"act":"end","subject":"process","rule":"idle-tool-servers","target":"4101 (node serve.mjs)","done":true,"freedMb":600}}
+{"at":"2026-12-24T08:35:00.000Z","relief":"respawning","name":"node serve.mjs"}
+{"at":"2026-12-24T09:00:00.000Z","act":{"act":"end","subject":"process","rule":"idle-tool-servers","target":"4200 (python3 work.py)","done":true,"freedMb":900}}
+{"at":"2026-12-24T09:00:00.000Z","disk":{"lowestBytes":45000000000}}
+{"at":"2026-12-24T09:05:00.000Z","act":{"act":"end","subject":"process","rule":"idle-tool-servers","target":"4200 (python3 work.py)","done":true,"freedMb":900}}
+{"at":"2026-12-24T09:40:00.000Z","act":{"act":"end","subject":"process","rule":"idle-tool-servers","target":"4300 (node other.mjs)","done":true,"freedMb":75}}
+{"at":"garbage","act":{"act":"remove","target":"/tmp/made-up/x","done":true,"freedBytes":7000000000}}
+{"at":"2026-12-24T10:15:00.000Z","memorySpell":{"start":"2026-12-24T10:00:00.000Z","end":"2026-12-24T10:10:00.000Z"}}
+{"at":"2026-12-24T10:20:00.000Z","cpuSpell":{"start":"2026-12-24T10:05:00.000Z","end":"2026-12-24T10:12:00.000Z"}}
+{"at":"2026-12-24T11:05:00.000Z","memorySpell":{"start":"2026-12-24T11:00:00.000Z","end":"2026-12-24T11:03:00.000Z"}}
+{"at":"2026-12-24T12:00:00.000Z","disk":{"lowestBytes":40000000000}}
+{"at":"2026-12-24T12:10:00.000Z","self":{"rssMb":40}}

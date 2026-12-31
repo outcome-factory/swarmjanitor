@@ -353,11 +353,63 @@ export function checkSplits(dir, { now = Date.now() } = {}) {
 
 // --- the check against the log ---------------------------------------------------------------------------------
 
-/** The act lines of the engine log and its older copy (oldest first) and the time of the first line, or null. */
+const slimKey = (at, act) => `${at}|${JSON.stringify(slimAct(act))}`;
+
+/**
+ * Joins lists of `{ at, act }` lines (oldest list first) into one list, oldest line first. An act that two lists hold is
+ * counted once: for each act, the most any one list holds of it. The line of the first list that holds it is kept.
+ */
+function mergeActs(...lists) {
+	const seen = new Map();
+	for (const list of lists) {
+		const mine = new Map();
+		for (const l of list) {
+			const key = slimKey(l.at, l.act);
+			const n = (mine.get(key) ?? 0) + 1;
+			mine.set(key, n);
+			const e = seen.get(key);
+			if (!e) seen.set(key, { line: l, n: 1 });
+			else if (n > e.n) {
+				e.n = n;
+				e.extra = [...(e.extra ?? []), l];
+			}
+		}
+	}
+	const out = [];
+	for (const e of seen.values()) {
+		out.push(e.line);
+		for (const x of e.extra ?? []) out.push(x);
+	}
+	return out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+const isAct = (l) => l.act && typeof l.act === "object";
+
+/**
+ * The act lines of both logs: the engine log of the Node engine and the Rust engine's `rust.log`, each with its older copy
+ * (one act in both counts once), oldest first. `firstAt` is the time of the first line of either log, or null. `light` is
+ * how many acts of the Rust log each hour holds, `held` the hours that any line of either log is in.
+ */
 function readLogActs(dir) {
-	const all = jsonlLog(join(dir, "engine.log")).read();
-	const first = all.map((l) => Date.parse(l.at)).find(Number.isFinite);
-	return { lines: all.filter((l) => l.act && typeof l.act === "object"), firstAt: first ?? null };
+	const node = jsonlLog(join(dir, "engine.log")).read();
+	const light = jsonlLog(join(dir, "rust.log")).read();
+	const times = [];
+	const held = new Set();
+	for (const l of node) times.push(Date.parse(l.at));
+	for (const l of light) times.push(Date.parse(l.at));
+	let firstAt = null;
+	for (const t of times) {
+		if (!Number.isFinite(t)) continue;
+		held.add(hourOf(t));
+		if (firstAt === null || t < firstAt) firstAt = t;
+	}
+	const lightActs = light.filter(isAct);
+	const count = new Map();
+	for (const l of lightActs) {
+		const t = Date.parse(l.at);
+		if (Number.isFinite(t)) count.set(hourOf(t), (count.get(hourOf(t)) ?? 0) + 1);
+	}
+	return { lines: mergeActs(node.filter(isAct), lightActs), firstAt, light: count, held };
 }
 
 /** The act lines of the kept act file from the hour `from` on (a line is `{ at, act }`, oldest first). */
@@ -377,7 +429,7 @@ function actsStart(dir, now) {
 	const before = firstAt === null ? kept : kept.filter((l) => Date.parse(l.at) < firstAt);
 	const at = firstAt ?? (kept.length ? Date.parse(kept[0].at) : now);
 	if (firstAt !== null) {
-		actsLog(dir).write(...before, ...lines.map((l) => ({ at: l.at, act: slimAct(l.act) })));
+		actsLog(dir).writeAll([...before, ...lines.map((l) => ({ at: l.at, act: slimAct(l.act) }))]);
 	}
 	writeJson(startFile(dir), { at });
 	return at;
@@ -395,7 +447,17 @@ export function checkHours(dir, { now = Date.now(), totals = null } = {}) {
 	const current = hourOf(now);
 	const first = hourOf(firstAt);
 	const windowStart = hourOf(Math.max(firstAt, now - CHECK_HOURS * HOUR_MS));
-	const logged = foldActs(readKeptActs(dir, windowStart));
+	// The acts of both logs join the kept act file (one act in both counts once), so a roll of a log loses none.
+	const logs = readLogActs(dir);
+	const keptAll = actsLog(dir).read();
+	const slimLogs = logs.lines.map((l) => ({ at: l.at, act: slimAct(l.act) }));
+	const all = mergeActs(keptAll, slimLogs);
+	if (all.length > keptAll.length) actsLog(dir).writeAll(all);
+	const windowActs = all.filter((l) => typeof l.at === "string" && l.at.slice(0, 13) >= windowStart);
+	const logged = foldActs(windowActs);
+	for (const l of windowActs) logs.held.add(l.at.slice(0, 13));
+	const lines = new Map();
+	for (const r of readResults(dir)) if (r.check === "history-hour" && typeof r.case === "string") lines.set(r.case, r);
 	// Fill: each hour of the log that the store holds nothing for (the current hour too, so the live part goes on from it).
 	const fill = new Map();
 	const days = new Map();
@@ -414,7 +476,8 @@ export function checkHours(dir, { now = Date.now(), totals = null } = {}) {
 		.at(-1);
 	const written = [];
 	const write = (hour, ok) => {
-		const line = { check: "history-hour", case: hour, ok };
+		// An hour that no log holds is missing, never 0: its line says so and has no `light`.
+		const line = logs.held.has(hour) ? { check: "history-hour", case: hour, ok, light: logs.light.get(hour) ?? 0 } : { check: "history-hour", case: hour, ok, missing: true };
 		appendResult(dir, line, { now: () => now });
 		written.push(line);
 	};
@@ -423,7 +486,9 @@ export function checkHours(dir, { now = Date.now(), totals = null } = {}) {
 		const hour = hourOf(t);
 		const seen = done !== undefined && hour <= done;
 		const same = signature(storedDay(dayOf(hour)).get(hour)) === signature(logged.get(hour));
-		if (same && seen) continue;
+		const have = lines.get(hour);
+		// A line written before `light` existed is written again once, with it.
+		if (same && seen && (Number.isInteger(have?.light) || have?.missing === true || !have)) continue;
 		if (same) write(hour, true);
 		else {
 			// The log still holds this whole hour (it starts after the first, partial one): it is the truth. A wrong hour is

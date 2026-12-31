@@ -1,0 +1,5 @@
+{"at":"2026-12-24T11:40:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"7 (server-e)","freedMb":200,"freedCpuPct":4}}
+{"at":"2026-12-24T11:10:30.500Z","act":{"done":true,"act":"end","rule":"idle-tool-servers","subject":"process","target":"7 (server-e)","freedMb":50,"freedCpuPct":1}}
+{"at":"2026-12-24T11:15:30.500Z","relief":"respawning","name":"server-e"}
+{"at":"2026-12-24T11:30:30.500Z","self":{"cpuPct":2.5}}
+{"at":"2026-12-24T11:31:30.500Z","self":{"cpuPct":1}}

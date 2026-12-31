@@ -7,45 +7,61 @@
 //! nothing changed opens nothing. A folder's time changes when an entry of it is added, removed or renamed, so a
 //! file written deeper down is not seen by this pass (docs/rust.md, "Walk pass that reads folder times only").
 //!
-//! The walk rests as Node does: after each slice of work (`SLICE_MS`) it rests (`WALK_REST_MS`), and it waits
-//! while memory is hot, before each folder, so it adds nothing to the pressure. Single thread.
+//! The walk reads the memory pressure level once before its first folder and then once after each slice of work
+//! (`SLICE_MS`). At normal it does not rest (`WALK_REST_MS`). At warn it sleeps briefly after each slice
+//! (`WALK_WARN_REST_MS`), and at critical a longer time (`WALK_CRITICAL_REST_MS`). It goes on at every level and
+//! never stops for memory: low disk space can be what raises the pressure. Single thread.
 
-use crate::consts::SLICE_MS;
-use std::collections::HashSet;
+use crate::consts::{SLICE_MS, WALK_CRITICAL_REST_MS, WALK_REST_MS, WALK_WARN_REST_MS};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// How the walk rests. `hot` says memory is hot; `rest` waits one rest. Both are given by the caller, so a test
-/// runs the walk with no clock and no sleep.
+/// The kernel's memory pressure levels the walk acts on (1 is normal).
+const WARN: i32 = 2;
+const CRITICAL: i32 = 4;
+
+/// How the walk rests. `level` reads the memory pressure level (`None` counts as normal); `rest` does the work of one
+/// rest and sleeps the time it is given. Both are given by the caller, so a test runs the walk with no clock and no
+/// sleep. One pacer serves a whole walk, so the level is read once for each slice.
 pub struct Pacer<'a> {
-    pub hot: &'a mut dyn FnMut() -> bool,
-    pub rest: &'a mut dyn FnMut(),
+    pub level: &'a mut dyn FnMut() -> Option<i32>,
+    pub rest: &'a mut dyn FnMut(Duration),
     pub slice_ms: u64,
-    since: Instant,
+    /// When the present slice began; `None` before the first folder.
+    since: Option<Instant>,
 }
 
 impl<'a> Pacer<'a> {
-    pub fn new(hot: &'a mut dyn FnMut() -> bool, rest: &'a mut dyn FnMut()) -> Pacer<'a> {
+    pub fn new(
+        level: &'a mut dyn FnMut() -> Option<i32>,
+        rest: &'a mut dyn FnMut(Duration),
+    ) -> Pacer<'a> {
         Pacer {
-            hot,
+            level,
             rest,
             slice_ms: SLICE_MS,
-            since: Instant::now(),
+            since: None,
         }
     }
 
-    /// Asked before each folder: waits while memory is hot, and rests once a slice of work is spent.
+    /// Asked before each folder. Does nothing inside a slice. A spent slice ends in one rest, as long as the
+    /// level read then asks. The first folder starts the first slice with no reading and no rest.
     pub fn before_folder(&mut self) {
-        while (self.hot)() {
-            (self.rest)();
-            self.since = Instant::now();
+        let slice_ms = self.slice_ms;
+        if let Some(at) = self.since {
+            if (at.elapsed().as_millis() as u64) < slice_ms {
+                return;
+            }
+            let ms = match (self.level)() {
+                Some(l) if l >= CRITICAL => WALK_CRITICAL_REST_MS,
+                Some(l) if l >= WARN => WALK_WARN_REST_MS,
+                _ => WALK_REST_MS,
+            };
+            (self.rest)(Duration::from_millis(ms));
         }
-        if self.since.elapsed().as_millis() as u64 >= self.slice_ms {
-            (self.rest)();
-            self.since = Instant::now();
-        }
+        self.since = Some(Instant::now());
     }
 }
 
@@ -278,7 +294,7 @@ pub struct Walker {
     shelf: Vec<Tree>,
     cap: usize,
     /// Roots too big for the cap: the time of their last count and the folders it found. A root past the cap has no
-    /// tree to repeat from and each pass reads it whole; `pass_root` and `apply_root` read it again only after
+    /// tree to repeat from and each pass reads it whole; `pass_root` reads it again only after
     /// `big_repeat`.
     big: Vec<(String, Instant, usize)>,
     big_repeat: Duration,
@@ -395,27 +411,6 @@ impl Walker {
         pass
     }
 
-    /// `apply` for a loop that walks many roots: a held big root is not read (its next whole count finds the change),
-    /// and a root that has no tree here is read only in the folders the stream named, never whole.
-    pub fn apply_root(&mut self, root: &str, dirty: &[String], pacer: &mut Pacer) -> Pass {
-        if let Some(held) = self.held(root) {
-            return held;
-        }
-        self.select(root);
-        if self.tree.len() == 0 {
-            let named: Vec<&str> = dirty
-                .iter()
-                .map(|d| d.trim_end_matches('/'))
-                .filter(|d| Path::new(d).starts_with(root))
-                .collect();
-            if named.is_empty() {
-                return Pass::default();
-            }
-            return self.pass_events(&named);
-        }
-        self.apply(root, dirty, pacer)
-    }
-
     /// Bytes the cache holds now.
     pub fn bytes(&self) -> usize {
         self.tree.bytes() + self.shelf.iter().map(Tree::bytes).sum::<usize>()
@@ -445,24 +440,6 @@ impl Walker {
     fn room(&self) -> usize {
         let shelved: usize = self.shelf.iter().map(Tree::len).sum();
         self.cap.min(SHELF_CAP.saturating_sub(shelved))
-    }
-
-    /// The repeat pass fed by the file event stream: `dirty` holds the folders the stream named. Each one that is still
-    /// a folder is opened and named in `changed`; no other folder is read or stat. The cache is not changed, so the
-    /// full pass that runs as the fallback (a rescan request, a restart, the slow cadence) still sees the same times.
-    pub fn pass_events(&self, dirty: &[&str]) -> Pass {
-        let mut out = Pass {
-            folders: self.folders(),
-            ..Pass::default()
-        };
-        for d in dirty {
-            if fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) {
-                let _ = fs::read_dir(d).map(|rd| rd.flatten().count());
-                out.changed.push((*d).to_string());
-                out.opened += 1;
-            }
-        }
-        out
     }
 
     /// One pass over `root` and everything under it (a link is no folder and is not followed). The changed folders are
@@ -498,10 +475,6 @@ impl Walker {
         let old = std::mem::take(&mut self.tree);
         let mut fresh = Tree::default();
         let mut path = PathBuf::from(root);
-        let k = Known {
-            old: &old,
-            only: None,
-        };
         let mut sink = Sink {
             out: &mut out,
             over: false,
@@ -509,66 +482,13 @@ impl Walker {
             streamed: 0,
             on_changed,
         };
-        visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
+        visit(
+            &old, &mut fresh, &mut path, root, old_root, pacer, &mut sink,
+        );
         let (over, streamed) = (sink.over, sink.streamed);
         fresh.shrink();
         out.folders = if over { streamed } else { fresh.len() };
         out.over = over;
-        self.tree = fresh;
-        out
-    }
-
-    /// Feeds the walk from the file event stream: re-reads only the folders in `dirty` (and what lies under a new
-    /// or changed one), and copies every other known folder as it stands with no `lstat`. A path outside `root` is
-    /// ignored. With no known tree for `root` it does one full pass. The stream names the folder whose entries
-    /// changed; a rescan request (`MustScanSubDirs`) is the caller's call to `pass`.
-    pub fn apply(&mut self, root: &str, dirty: &[String], pacer: &mut Pacer) -> Pass {
-        self.select(root);
-        if self.tree.len() == 0 {
-            return self.pass_with(root, pacer, &mut |_| {});
-        }
-        // The dirty folders and each folder above them, up to the root: the only folders the walk goes into.
-        let mut mark: HashSet<PathBuf> = HashSet::new();
-        for d in dirty {
-            let mut p = Path::new(d.trim_end_matches('/'));
-            if !p.starts_with(root) {
-                continue;
-            }
-            mark.insert(p.to_path_buf());
-            while p != Path::new(root) {
-                match p.parent() {
-                    Some(up) => {
-                        p = up;
-                        mark.insert(p.to_path_buf());
-                    }
-                    None => break,
-                }
-            }
-        }
-        let cap = self.room();
-        let old = std::mem::take(&mut self.tree);
-        let mut fresh = Tree::default();
-        let mut out = Pass::default();
-        let mut path = PathBuf::from(root);
-        let k = Known {
-            old: &old,
-            only: Some(&mark),
-        };
-        // Only the dirty folders are opened, so the list is as long as the event batch, never the tree.
-        let mut changed = Vec::new();
-        let mut collect = |p: &std::path::Path| changed.push(p.to_string_lossy().into_owned());
-        let mut sink = Sink {
-            out: &mut out,
-            over: false,
-            cap,
-            streamed: 0,
-            on_changed: &mut collect,
-        };
-        visit(&k, &mut fresh, &mut path, root, Some(0), pacer, &mut sink);
-        let (over, streamed) = (sink.over, sink.streamed);
-        out.changed = changed;
-        fresh.shrink();
-        out.folders = if over { streamed } else { fresh.len() };
         self.tree = fresh;
         out
     }
@@ -594,18 +514,6 @@ fn unchanged(t: &Tree, i: usize, path: &mut PathBuf, pacer: &mut Pacer) -> bool 
         j = t.end.get(j) as usize;
     }
     true
-}
-
-/// Copies the known subtree at `o` into `fresh` as it stands, with no system call.
-fn copy_subtree(old: &Tree, fresh: &mut Tree, o: usize) {
-    let base = fresh.len();
-    let end = old.end.get(o) as usize;
-    for i in o..end {
-        let me = fresh.push(&String::from_utf8_lossy(old.name(i)), old.mtime.get(i));
-        fresh
-            .end
-            .set(me, (base + old.end.get(i) as usize - o) as u32);
-    }
 }
 
 fn epoch_s() -> u64 {
@@ -644,12 +552,6 @@ fn count_visit(path: &mut PathBuf, pacer: &mut Pacer, sink: &mut Sink) {
     }
 }
 
-/// What `visit` reads: the known tree, and the folders to go into (all of them when `only` is `None`).
-struct Known<'a> {
-    old: &'a Tree,
-    only: Option<&'a HashSet<PathBuf>>,
-}
-
 /// Where a pass reports: its counts, and the callback each changed folder goes to.
 struct Sink<'a> {
     out: &'a mut Pass,
@@ -663,7 +565,7 @@ struct Sink<'a> {
 }
 
 fn visit(
-    k: &Known,
+    old: &Tree,
     fresh: &mut Tree,
     path: &mut PathBuf,
     name: &str,
@@ -671,13 +573,6 @@ fn visit(
     pacer: &mut Pacer,
     sink: &mut Sink,
 ) {
-    let (old, only) = (k.old, k.only);
-    if let (Some(mark), Some(o)) = (only, old_idx) {
-        if !mark.contains(&*path) {
-            copy_subtree(old, fresh, o);
-            return;
-        }
-    }
     pacer.before_folder();
     let Ok(meta) = fs::symlink_metadata(&*path) else {
         return;
@@ -703,7 +598,7 @@ fn visit(
         for c in old.children(o) {
             let child = String::from_utf8_lossy(old.name(c)).into_owned();
             path.push(&child);
-            visit(k, fresh, path, &child, Some(c), pacer, sink);
+            visit(old, fresh, path, &child, Some(c), pacer, sink);
             path.pop();
         }
     } else {
@@ -719,7 +614,7 @@ fn visit(
                 .ok()
                 .map(|p| kids[p]);
             path.push(n);
-            visit(k, fresh, path, n, known, pacer, sink);
+            visit(old, fresh, path, n, known, pacer, sink);
             path.pop();
         }
     }
@@ -781,9 +676,9 @@ mod tests {
             fs::create_dir_all(root.join(d)).unwrap();
         }
         let r = root.to_str().unwrap().to_string();
-        let (mut hot, mut rest) = (|| false, || ());
+        let (mut level, mut rest) = (|| None, |_: Duration| ());
         let mut w = Walker::new();
-        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        let mut pacer = Pacer::new(&mut level, &mut rest);
         no_rest(&mut pacer);
         assert_eq!(w.pass(&r, &mut pacer).folders, 4);
         let before = w.tree.mtime.blocks[0].as_ptr();
@@ -815,9 +710,9 @@ mod tests {
                 base.join(n).to_str().unwrap().to_string()
             })
             .collect();
-        let (mut hot, mut rest) = (|| false, || ());
+        let (mut level, mut rest) = (|| None, |_: Duration| ());
         let mut w = Walker::new();
-        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        let mut pacer = Pacer::new(&mut level, &mut rest);
         no_rest(&mut pacer);
         let sweep = |w: &mut Walker, pacer: &mut Pacer| {
             roots.iter().fold((0, 0), |(o, f), r| {
@@ -844,9 +739,9 @@ mod tests {
             fs::create_dir_all(root.join(format!("d{i:02}/x"))).unwrap();
         }
         let r = root.to_str().unwrap().to_string();
-        let (mut hot, mut rest) = (|| false, || ());
+        let (mut level, mut rest) = (|| None, |_: Duration| ());
         let mut w = Walker::new();
-        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        let mut pacer = Pacer::new(&mut level, &mut rest);
         no_rest(&mut pacer);
         let n = w.pass(&r, &mut pacer).folders;
         // A byte each for the name's length and the subtree's size, 4 for the folded time, 4 for each 16th folder's
@@ -873,8 +768,8 @@ mod tests {
             fs::create_dir_all(root.join(format!("d{i}/x/y"))).unwrap();
         }
         let r = root.to_str().unwrap().to_string();
-        let (mut hot, mut rest) = (|| false, || ());
-        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        let (mut level, mut rest) = (|| None, |_: Duration| ());
+        let mut pacer = Pacer::new(&mut level, &mut rest);
         no_rest(&mut pacer);
         let whole = Walker::new().pass(&r, &mut pacer);
         assert_eq!(whole.folders, 31);
@@ -894,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn a_big_root_is_counted_once_and_a_root_with_no_tree_is_read_only_where_named() {
+    fn a_big_root_is_counted_once_until_its_wait_is_over() {
         let base = std::env::temp_dir().join(format!("sj-big-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         for i in 0..10 {
@@ -905,8 +800,8 @@ mod tests {
             base.join("big").to_str().unwrap().to_string(),
             base.join("small").to_str().unwrap().to_string(),
         );
-        let (mut hot, mut rest) = (|| false, || ());
-        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        let (mut level, mut rest) = (|| None, |_: Duration| ());
+        let mut pacer = Pacer::new(&mut level, &mut rest);
         no_rest(&mut pacer);
         let mut w = Walker::with_cap(8);
         w.big_repeat = Duration::from_secs(3600);
@@ -916,12 +811,7 @@ mod tests {
         fs::create_dir(base.join("big/d0/new")).unwrap();
         let held = w.pass_root(&big, &mut pacer, &mut |_| ());
         assert_eq!((held.folders, held.opened, held.over), (31, 0, true));
-        let dirty = vec![format!("{big}/d0")];
-        assert_eq!(w.apply_root(&big, &dirty, &mut pacer).opened, 0);
-        // The small root has no tree: the stream's folders are opened and no more; nothing named reads nothing.
         assert_eq!(w.pass_root(&small, &mut pacer, &mut |_| ()).folders, 2);
-        let other = vec![format!("{big}/d1")];
-        assert_eq!(w.apply_root(&small, &other, &mut pacer).opened, 0);
         // A held root is read again once its wait is over.
         let mut quick = Walker::with_big_repeat(Duration::ZERO);
         quick.cap = 8;
@@ -939,8 +829,8 @@ mod tests {
         }
         let big = base.join("big").to_str().unwrap().to_string();
         let state = base.join(crate::bigroots::BIG_FILE);
-        let (mut hot, mut rest) = (|| false, || ());
-        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        let (mut level, mut rest) = (|| None, |_: Duration| ());
+        let mut pacer = Pacer::new(&mut level, &mut rest);
         no_rest(&mut pacer);
         let mut first = Walker::with_state(state.clone());
         first.cap = 8;
@@ -958,32 +848,5 @@ mod tests {
         third.cap = 8;
         assert_eq!(third.pass_root(&big, &mut pacer, &mut |_| ()).opened, 31);
         let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn apply_reads_only_the_dirty_folders() {
-        let root = std::env::temp_dir().join(format!("sj-apply-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        for d in ["a/x", "a/y", "b/z"] {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        let r = root.to_str().unwrap().to_string();
-        let (mut hot, mut rest) = (|| false, || ());
-        let mut w = Walker::new();
-        let mut pacer = Pacer::new(&mut hot, &mut rest);
-        no_rest(&mut pacer);
-        assert_eq!(w.pass(&r, &mut pacer).folders, 6);
-        // A new folder under a, and a change in b that the event stream names; a folder it does not name stays.
-        fs::create_dir(root.join("a/new")).unwrap();
-        let dirty = vec![format!("{r}/a"), "/elsewhere".to_string()];
-        let got = w.apply(&r, &dirty, &mut pacer);
-        assert_eq!(got.folders, 7);
-        assert_eq!(got.opened, 2);
-        assert_eq!(got.changed, vec![format!("{r}/a"), format!("{r}/a/new")]);
-        // A change the stream did not name is not seen by apply, and is seen by the next full pass.
-        fs::create_dir(root.join("b/late")).unwrap();
-        assert_eq!(w.apply(&r, &[], &mut pacer).folders, 7);
-        assert_eq!(w.pass(&r, &mut pacer).folders, 8);
-        let _ = fs::remove_dir_all(&root);
     }
 }

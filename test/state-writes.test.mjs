@@ -22,6 +22,7 @@ const NODE_OK = new Set([
 const RUST_OK = new Set([
 	"rust/src/replace.rs", // the writer
 	"rust/src/owners/transcripts.rs", // a rebuilt packed list in a temp file, not a state file
+	"rust/src/chk_outside.rs", // the outside check shares no code with the cleaning: it writes its own lock and size cache itself
 ]);
 const RUST_OK_DIR = "rust/src/bin/"; // measurement programs that make fixtures
 

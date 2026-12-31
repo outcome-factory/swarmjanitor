@@ -212,7 +212,7 @@
 		]
 	},
 	{
-		"id": "private-tmp-folders: an old folder goes, a recent one and one in use stay, a plain file is not a folder",
+		"id": "private-tmp-folders: an old folder goes, a recent one and one in use stay, an old loose file goes",
 		"rule": "private-tmp-folders",
 		"ctx": {
 			"sharedTempRoot": "$ROOT/shared",
@@ -258,10 +258,13 @@
 		"openFiles": [
 			"shared/busy-run/f"
 		],
-		"left": [
-			"shared/a-file"
-		],
+		"left": [],
 		"expect": [
+			{
+				"path": "shared/a-file",
+				"verdict": "go",
+				"act": "remove"
+			},
 			{
 				"path": "shared/busy-run",
 				"verdict": "keep",

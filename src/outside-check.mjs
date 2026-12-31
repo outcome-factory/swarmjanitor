@@ -222,16 +222,25 @@ async function outsideNumbers({ dir, from, to, probes }) {
 	const counted = rows.reduce((n, r) => n + (Number.isFinite(r.counts?.clearable) ? r.counts.clearable : 0), 0);
 	const stillThere = listed.filter((p) => probes.pathExists(p)).length;
 	const walked = Date.parse(status?.at) >= from && Date.parse(status?.at) <= to;
-	const pid = await probes.enginePid(dir);
+	// memory-used and processor-used: the median of the Rust engine's own lines in the window, as the app reads them (one
+	// window, one statistic: a peak in the window moves neither). With no line in the window, one reading of the engine now.
+	const selfs = rawLines(dir, "rust.log").filter((l) => l.self && (l.engine === undefined || l.engine === "rust") && Date.parse(l.at) >= from && Date.parse(l.at) < to).map((l) => l.self);
+	const mid = (xs) => {
+		const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+		return v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
+	};
+	const memLines = mid(selfs.map((x) => x.rssMb));
+	const cpuLines = mid(selfs.map((x) => x.cpuPct));
+	const pid = memLines === null || cpuLines === null ? await probes.enginePid(dir) : null;
 	const use = pid ? await probes.usage(pid) : null;
 	return {
 		right,
 		wrong: total - right,
-		missed: walked && listed.length ? Math.round((stillThere / listed.length) * Math.max(counted, listed.length)) : null,
+		missed: walked && !listed.length && counted === 0 ? 0 : walked && listed.length ? Math.round((stillThere / listed.length) * Math.max(counted, listed.length)) : null,
 		"left-alone": walked ? leftAloneGb({ dir, rows, probes }) : null,
 		"disk-freed": sum(goneFolders.map((a) => a.freedBytes)),
-		"memory-used": use ? Math.round(use.footprintMb) : null,
-		"processor-used": use?.windowSec > 0 ? Math.round((use.windowCpuSec / use.windowSec) * 10_000) / 100 : null,
+		"memory-used": memLines !== null ? memLines : use ? Math.round(use.footprintMb) : null,
+		"processor-used": cpuLines !== null ? Math.round(cpuLines * 100) / 100 : use?.windowSec > 0 ? Math.round((use.windowCpuSec / use.windowSec) * 10_000) / 100 : null,
 		"memory-cleared": sum(goneEnds.map((a) => a.freedMb)),
 		"programs-stopped": stopped.length,
 		"processor-recovered": Math.round(sum(goneEnds.map((a) => a.freedCpuPct)) * 10) / 10,

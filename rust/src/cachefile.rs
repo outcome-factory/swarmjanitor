@@ -334,65 +334,69 @@ fn read_cache_with(
 /// the walk starts from and the git names it kept.
 const HEAD_WANTED: &[&str] = &["format", "keeps", "roots", "git"];
 
-/// The members `wanted` of the one-line object at the start of `from`, in file order, read a byte at a time: every
-/// other member is stepped over and never stored, so memory is the size of the members kept. `None` when the line is
-/// not one whole object.
-fn head_members(from: &mut impl BufRead, wanted: &[&str]) -> Option<Vec<(String, Json)>> {
-    fn peek(r: &mut impl BufRead) -> Option<u8> {
-        r.fill_buf().ok()?.first().copied()
+fn peek(r: &mut impl BufRead) -> Option<u8> {
+    r.fill_buf().ok()?.first().copied()
+}
+
+fn ws(r: &mut impl BufRead) {
+    while matches!(peek(r), Some(b' ' | b'\t')) {
+        r.consume(1);
     }
-    fn ws(r: &mut impl BufRead) {
-        while matches!(peek(r), Some(b' ' | b'\t')) {
-            r.consume(1);
+}
+
+fn eat(r: &mut impl BufRead, want: u8) -> Option<()> {
+    ws(r);
+    (peek(r)? == want).then(|| r.consume(1))
+}
+
+/// One JSON value's bytes, copied into `keep` when given: a string, an object or array to its close, or a scalar.
+fn value(r: &mut impl BufRead, mut keep: Option<&mut dyn Write>) -> Option<()> {
+    ws(r);
+    let (mut depth, mut quoted, mut escaped, mut first) = (0usize, false, false, true);
+    loop {
+        let c = peek(r)?;
+        if !quoted && depth == 0 && !first && matches!(c, b',' | b'}' | b']' | b' ') {
+            return Some(());
         }
-    }
-    fn eat(r: &mut impl BufRead, want: u8) -> Option<()> {
-        ws(r);
-        (peek(r)? == want).then(|| r.consume(1))
-    }
-    // One value's bytes, into `keep` when given: a string, an object or array to its close, or a scalar.
-    fn value(r: &mut impl BufRead, mut keep: Option<&mut Vec<u8>>) -> Option<()> {
-        ws(r);
-        let (mut depth, mut quoted, mut escaped, mut first) = (0usize, false, false, true);
-        loop {
-            let c = peek(r)?;
-            if !quoted && depth == 0 && !first && matches!(c, b',' | b'}' | b']' | b' ') {
-                return Some(());
+        if c == b'\n' {
+            return None;
+        }
+        r.consume(1);
+        if let Some(k) = keep.as_deref_mut() {
+            k.write_all(&[c]).ok()?;
+        }
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == b'\\' {
+                escaped = true;
+            } else if c == b'"' {
+                quoted = false;
+                if depth == 0 {
+                    return Some(());
+                }
             }
-            if c == b'\n' {
-                return None;
-            }
-            r.consume(1);
-            if let Some(k) = keep.as_deref_mut() {
-                k.push(c);
-            }
-            if quoted {
-                if escaped {
-                    escaped = false;
-                } else if c == b'\\' {
-                    escaped = true;
-                } else if c == b'"' {
-                    quoted = false;
+        } else {
+            match c {
+                b'"' => quoted = true,
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    depth -= 1;
                     if depth == 0 {
                         return Some(());
                     }
                 }
-            } else {
-                match c {
-                    b'"' => quoted = true,
-                    b'{' | b'[' => depth += 1,
-                    b'}' | b']' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(());
-                        }
-                    }
-                    _ => {}
-                }
+                _ => {}
             }
-            first = false;
         }
+        first = false;
     }
+}
+
+/// The members `wanted` of the one-line object at the start of `from`, in file order, read a byte at a time: every
+/// other member is stepped over and never stored, so memory is the size of the members kept. `None` when the line is
+/// not one whole object.
+fn head_members(from: &mut impl BufRead, wanted: &[&str]) -> Option<Vec<(String, Json)>> {
     eat(from, b'{')?;
     let mut out = Vec::new();
     ws(from);
@@ -428,6 +432,94 @@ fn head_members(from: &mut impl BufRead, wanted: &[&str]) -> Option<Vec<(String,
             _ => return None,
         }
     }
+}
+
+/// Copies the one-line object at the start of `from` to `out` with its `keeps` member replaced by `keeps`, member by
+/// member, so the megabytes of Node's records on that line are never held.
+fn splice_keeps(from: &mut impl BufRead, out: &mut dyn Write, keeps: &str) -> Option<()> {
+    eat(from, b'{')?;
+    out.write_all(b"{").ok()?;
+    loop {
+        ws(from);
+        match peek(from)? {
+            b'}' => break,
+            b',' => {
+                from.consume(1);
+                continue;
+            }
+            b'"' => {}
+            _ => return None,
+        }
+        let mut key = Vec::new();
+        value(from, Some(&mut key))?;
+        eat(from, b':')?;
+        if key == b"\"keeps\"" {
+            value(from, None)?;
+            continue;
+        }
+        out.write_all(&key).ok()?;
+        out.write_all(b":").ok()?;
+        value(from, Some(&mut *out))?;
+        out.write_all(b",").ok()?;
+    }
+    write!(out, "\"keeps\":{keeps}}}").ok()
+}
+
+/// The write of the engine that owns the file, made from the file itself a line at a time, so the verdicts are never
+/// held whole: each verdict `pick` accepts (it may change it) and then each of `added`. The first line is carried over,
+/// with its `keeps` replaced by `keeps` when given. A file that is missing or no format 4 cache starts a new one.
+pub fn write_owned(
+    file: &Path,
+    keeps: Option<&Json>,
+    pick: &mut dyn FnMut(&str, &mut Hit) -> bool,
+    added: &Verdicts,
+) -> std::io::Result<()> {
+    let old = open_after_head(file);
+    crate::replace::replace(file, |out| {
+        let failed = || std::io::Error::other("cache not written");
+        let mut line = Line::default();
+        match old {
+            Some(mut from) => {
+                from.rewind()?;
+                match keeps {
+                    Some(k) => splice_keeps(&mut from, out, &k.render()).ok_or_else(failed)?,
+                    None => copy_head(&mut from, out).ok_or_else(failed)?,
+                }
+                from.skip_until(b'\n')?;
+                let mut lines = LineBuf::new(from);
+                while let Some(text) = lines.next_line()? {
+                    let mut ok = true;
+                    let whole = json::each_pair(text, &mut |dir, name, _, v| {
+                        let Some(mut hit) = hit_of(&v) else {
+                            return;
+                        };
+                        if ok && pick(&joined(dir, name), &mut hit) {
+                            ok = line.put(out, dir, name, &json_of(&hit).render()).is_some();
+                        }
+                    });
+                    if !ok {
+                        return Err(failed());
+                    }
+                    if whole.is_none() {
+                        break;
+                    }
+                }
+            }
+            None => {
+                let mut first = vec![("format".to_string(), Json::Num(FORMAT))];
+                first.extend(keeps.map(|k| ("keeps".to_string(), k.clone())));
+                out.write_all(Json::Obj(first).render().as_bytes())?;
+            }
+        }
+        let mut new: Vec<(&String, &Hit)> = added.iter().collect();
+        new.sort_by(|a, b| split(a.0).cmp(&split(b.0)));
+        for (path, hit) in new {
+            let (dir, name) = split(path);
+            line.put(out, dir, name, &json_of(hit).render())
+                .ok_or_else(failed)?;
+        }
+        line.flush(out).ok_or_else(failed)
+    })
 }
 
 /// How many verdicts one line holds, as in `src/cache.mjs`.
@@ -635,9 +727,8 @@ fn write_kept(
                 dropped += 1;
                 return;
             }
-            line.add(dir, name, &v.render());
             kept += 1;
-            failed = line.full() && line.flush(&mut out).is_none();
+            failed = line.put(&mut out, dir, name, &v.render()).is_none();
         })?;
         if failed {
             return None;
@@ -645,11 +736,8 @@ fn write_kept(
     }
     for (path, hit) in added.iter() {
         let (dir, name) = split(path);
-        line.add(dir, name, &json_of(hit).render());
+        line.put(&mut out, dir, name, &json_of(hit).render())?;
         kept += 1;
-        if line.full() {
-            line.flush(&mut out)?;
-        }
     }
     line.flush(&mut out)?;
     out.flush().ok()?;
@@ -662,6 +750,8 @@ fn write_kept(
 struct Line {
     text: String,
     dir: Option<String>,
+    /// The folders already in the line.
+    dirs: HashSet<String>,
     n: usize,
 }
 
@@ -675,11 +765,22 @@ impl Line {
             Json::Str(dir.to_string()).write(&mut self.text);
             self.text.push_str(":{");
             self.dir = Some(dir.to_string());
+            self.dirs.insert(dir.to_string());
         }
         Json::Str(name.to_string()).write(&mut self.text);
         self.text.push(':');
         self.text.push_str(verdict);
         self.n += 1;
+    }
+
+    /// Adds one verdict, first starting a new line when this one is full or already holds `dir` further back (a
+    /// repeated key in one object is read as its last value only).
+    fn put(&mut self, out: &mut impl Write, dir: &str, name: &str, verdict: &str) -> Option<()> {
+        if self.full() || (self.dir.as_deref() != Some(dir) && self.dirs.contains(dir)) {
+            self.flush(out)?;
+        }
+        self.add(dir, name, verdict);
+        Some(())
     }
 
     fn full(&self) -> bool {
@@ -695,6 +796,7 @@ impl Line {
         }
         self.text.clear();
         self.dir = None;
+        self.dirs.clear();
         self.n = 0;
         Some(())
     }
@@ -756,6 +858,46 @@ mod tests {
         assert_eq!(lines.next_line().unwrap(), Some("last"));
         assert_eq!(lines.next_line().unwrap(), None);
         assert_eq!((lines.buf.as_ptr(), lines.buf.capacity()), (ptr, cap));
+    }
+
+    #[test]
+    fn an_owned_write_carries_the_picked_verdicts_and_the_first_line_but_for_its_keeps() {
+        let dir = std::env::temp_dir().join(format!("sj-rs-owned-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cache.json");
+        // The folder /a comes back on a later line, after another one.
+        let text = "{\"format\":4,\"keeps\":[{\"look\":\"old\"}],\"records\":{\"k\":\"}\\\"{\"},\"walkedAt\":7}\n{\"/a\":{\"one\":0,\"gone\":0},\"/b\":{\"two\":[1,9]}}\n{\"/a\":{\"three\":3}}\n";
+        fs::write(&file, text).unwrap();
+        let mut added = Verdicts::default();
+        added.put("/b/new", Hit::Look(5));
+        added.put("/a/new", Hit::Look(4));
+        let keeps = Json::Arr(vec![Json::Num(1.0)]);
+        write_owned(&file, Some(&keeps), &mut |p, _| p != "/a/gone", &added).unwrap();
+        let out = fs::read_to_string(&file).unwrap();
+        let mut lines = out.lines();
+        assert_eq!(
+            lines.next().unwrap(),
+            "{\"format\":4,\"records\":{\"k\":\"}\\\"{\"},\"walkedAt\":7,\"keeps\":[1]}"
+        );
+        // No object names a folder twice: Node would read only the last.
+        for line in lines {
+            let Some(Json::Obj(dirs)) = parse(line) else {
+                panic!("{out}");
+            };
+            let mut names: Vec<&String> = dirs.iter().map(|d| &d.0).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), dirs.len(), "{line}");
+        }
+        let v = read_verdicts(&file).unwrap();
+        assert_eq!(v.len(), 5, "{out}");
+        assert!(!v.contains("/a/gone"));
+        assert!(v.contains("/a/one") && v.contains("/a/three") && v.contains("/a/new"));
+        // With no file, a new one holds what was judged.
+        let fresh = dir.join("new.json");
+        write_owned(&fresh, None, &mut |_, _| false, &added).unwrap();
+        assert_eq!(read_verdicts(&fresh).unwrap().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

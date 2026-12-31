@@ -79,9 +79,11 @@ test("idle-node-modules: a folder git does not ignore, or tracks files in, stays
 	assert.match(v[s.nm(tracked)], /^(not ignored by git|git tracks files in it)$/);
 });
 
-test("idle-node-modules: a main checkout's node_modules and a link are never found", async () => {
+test("idle-node-modules: a main checkout's node_modules is found for the deep proof only", async () => {
 	const s = scene();
 	fill(join(s.repo.repo, "node_modules"));
+	// The install record is the deep proof a node_modules folder is found by.
+	writeFileSync(join(s.repo.repo, "node_modules", ".package-lock.json"), "{}\n");
 	const found = await rule.find(s.repo.ctx(IDLE), rule.marks);
-	assert.equal(found.length, 0);
+	assert.deepEqual(found.map((f) => [f.path, f.deep?.kind]), [[s.nm(s.repo.repo), "node_modules"]]);
 });

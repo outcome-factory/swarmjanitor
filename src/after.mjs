@@ -173,7 +173,7 @@ export function afterNumbers(lines, { from, to }) {
 		removed: { total: removes.length, byKind },
 		alerts: { total: stays + lost.length, stays, canary: lost.length },
 		self: mem.length
-			? { peakMb: most(mem), medianMb: rss.length ? median(rss) : null, meanCpuPct: cpuPct.length ? Math.round((cpuPct.reduce((n, p) => n + p, 0) / cpuPct.length) * 100) / 100 : null, peakCpuPct: cpuPct.length ? most(cpuPct) : null }
+			? { peakMb: most(mem), medianMb: rss.length ? median(rss) : null, medianCpuPct: cpuPct.length ? Math.round(median(cpuPct) * 100) / 100 : null, meanCpuPct: cpuPct.length ? Math.round((cpuPct.reduce((n, p) => n + p, 0) / cpuPct.length) * 100) / 100 : null, peakCpuPct: cpuPct.length ? most(cpuPct) : null }
 			: null,
 		canaries: { runs: canaryRuns.length, planted: canaryRuns.reduce((n, c) => n + c.planted, 0), lost: lost.reduce((n, c) => n + c.lost.length, 0) },
 		partial,

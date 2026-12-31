@@ -1,0 +1,11 @@
+{"at":"2026-12-24T11:00:00.000Z","start":true}
+{"at":"2026-12-24T11:05:00.000Z","act":{"done":true,"act":"end","subject":"process","rule":"orphan","target":"4000021 (zzfixture-nothing)","freedMb":40,"freedCpuPct":3}}
+{"at":"2026-12-24T11:08:00.000Z","relief":"respawning","name":"/usr/bin/zzfixture-nothing --flag"}
+{"at":"2026-12-24T11:06:00.000Z","act":{"done":true,"act":"end","subject":"process","rule":"orphan","target":"4000022 (kappa)","freedMb":30,"freedCpuPct":1.25}}
+{"at":"2026-12-24T11:07:00.000Z","act":{"done":true,"act":"remove","subject":"folder","rule":"temp","target":"/swarmjanitor-fixture/node-gone","freedBytes":4096}}
+{"at":"2026-12-24T11:30:00.000Z","self":{"rssMb":80,"peakMb":95,"cpuPct":1.5}}
+{"at":"2026-12-24T11:40:00.000Z","self":{"rssMb":82,"cpuPct":2}}
+{"at":"2026-12-24T11:41:00.000Z","disk":{"lowestBytes":123456}}
+{"at":"2026-12-24T11:42:00.000Z","cpuSpell":{"start":"2026-12-24T11:41:00.000Z","end":"2026-12-24T11:42:00.000Z"}}
+null
+not json

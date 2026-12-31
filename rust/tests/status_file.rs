@@ -44,7 +44,7 @@ fn walk(engine: &str) -> PathBuf {
         format!("{{\"engine\":\"{engine}\"}}\n"),
     )
     .unwrap();
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let (mut rest, mut level) = (|_: std::time::Duration| (), || None);
     let mut judge = Planted;
     let job = WalkJob {
         roots: vec![base.join("repos").to_string_lossy().into_owned()],
@@ -52,7 +52,6 @@ fn walk(engine: &str) -> PathBuf {
         cache_file: Some(state.join("cache.json")),
         owns_cache: true,
         look: Some(walk_look_spec(&state)),
-        hot: &mut hot,
         rest: &mut rest,
         level: &mut level,
         events: None,

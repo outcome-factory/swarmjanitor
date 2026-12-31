@@ -35,7 +35,7 @@
 
 import { lstatSync, opendirSync, readFileSync, readdirSync } from "node:fs";
 import { watchJsonChecked } from "./state-file.mjs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
 import { KINDS, OTHER_KIND } from "./kinds.mjs";
@@ -43,6 +43,7 @@ import { askOnce, jobKeep } from "./launchd.mjs";
 import { realMb } from "./memreader.mjs";
 import { commandName } from "./names.mjs";
 import { under } from "./probes.mjs";
+import { platform } from "./platform/index.mjs";
 import { pidMap } from "./proc.mjs";
 import { DEFAULT_PROTECTED, userProtected } from "./protected.mjs";
 
@@ -141,7 +142,9 @@ function applySettings(rules, user = {}) {
 			else marks[key] = value;
 		}
 		if ("marks" in set && !isObject(set.marks)) refused.push({ file: "rules.json", why: `${rule.name}.marks is not an object` });
-		return { rule, on, marks };
+		// `idleSet`: the user set this rule's idle days, so low space never shortens them.
+		const idleSet = Object.hasOwn(rule.marks, "idleDays") && typeof set.marks?.idleDays === "number";
+		return { rule, on, marks, ...(idleSet ? { idleSet } : {}) };
 	});
 	return { active, refused, protected: [...DEFAULT_PROTECTED, ...added.entries] };
 }
@@ -235,11 +238,13 @@ function* foldersIn(roots) {
 }
 
 /** A slow-loop item: its print, and its check, the judge's verdict. */
-const folderItem = (c, kind, look) => ({
+const folderItem = (c, kind, look, recheck) => ({
 	...c,
 	rule: kind,
 	print: () => folderPrint(c.path),
 	check: () => judge(kind, { ...c, look: look(), now: Date.now() }),
+	// The check just before a removal: judged on processes and open files read again then (src/daemon.mjs freshLook).
+	...(recheck && { recheck: async () => judge(kind, { ...c, look: await recheck(), now: Date.now() }) }),
 });
 
 /**
@@ -250,12 +255,29 @@ const folderItem = (c, kind, look) => ({
  * Last, every folder right inside `ctx.backstopRoots` (the temp, scratch and code folders) that no rule found is
  * judged as `no-rule-folder`: by the owner questions and the backstop alone.
  */
-export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {}, only = null } = {}) {
+export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {}, only = null, recheck = null } = {}) {
 	const found = new Set();
 	// Each finder carries its rule's name, for the walk's stage times.
 	const named = (rule, find) => Object.assign(find, { rule });
 	// `only(rule)`: the rules this walk asks (a session end's walk: the rules whose owner is a session), and no backstop.
-	const finders = onRules(view, "folder").filter(({ rule }) => !only || only(rule)).map(({ rule, marks }) => named(rule.name, async () => {
+	const roots = only ? [] : (ctx.backstopRoots ?? []);
+	const scratch = ctx.scratchRoot ?? platform.scratchRoot?.();
+	const boardDirs = (ctx.boards ?? []).flatMap((b) => [b.worktrees, b.work]).filter(Boolean);
+	// Every folder above a root, a board folder or a found item that has an owner of its own: one that holds such a
+	// place is never taken whole. Kept as the folders above, so one look answers for each of 50,000 candidates.
+	const above = new Set();
+	const holdsPlace = (path) => {
+		for (let up = dirname(path); !above.has(up); up = dirname(up)) {
+			above.add(up);
+			if (up === dirname(up)) break;
+		}
+	};
+	for (const dir of boardDirs) holdsPlace(dir);
+	// The temp rules go last, so they see what every other rule found.
+	const temps = new Set(["temp-entries", "private-tmp-folders"]);
+	const on = onRules(view, "folder").filter(({ rule }) => !only || only(rule));
+	const ordered = [...on.filter(({ rule }) => !temps.has(rule.name)), ...on.filter(({ rule }) => temps.has(rule.name))];
+	const finders = ordered.map(({ rule, marks }) => named(rule.name, async () => {
 		let items;
 		try {
 			items = await rule.find(ctx, marks);
@@ -264,15 +286,23 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 			return [];
 		}
 		items = Array.isArray(items) ? items : [];
-		for (const c of items) found.add(c.path);
+		if (temps.has(rule.name)) items = items.filter((c) => !above.has(c.path));
+		for (const c of items) {
+			found.add(c.path);
+			if (!rule.rebuildable) holdsPlace(c.path);
+		}
 		// One item at a time, as the walk reads them: the walk never holds a made item for every candidate at once.
 		return (function* () {
-			for (const c of items) yield folderItem(c, rule.name, look);
+			for (const c of items) yield folderItem(c, rule.name, look, recheck);
 		})();
 	}));
-	const roots = only ? [] : (ctx.backstopRoots ?? []);
+	// A scratch group folder holds sessions' folders, and a folder that holds a root or an owned item has its own rules.
 	function* unruled() {
-		for (const path of foldersIn(roots)) if (!found.has(path) && !roots.includes(path)) yield folderItem({ path }, "no-rule-folder", look);
+		for (const root of roots) holdsPlace(root);
+		for (const path of foldersIn(roots.filter((r) => r !== scratch))) {
+			if (found.has(path) || roots.includes(path) || above.has(path)) continue;
+			yield folderItem({ path, ...(scratch && { scratchRoot: scratch }) }, "no-rule-folder", look, recheck);
+		}
 	}
 	if (roots.length) finders.push(named("no-rule-folder", async () => unruled()));
 	return finders;

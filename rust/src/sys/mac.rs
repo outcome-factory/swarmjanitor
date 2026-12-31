@@ -162,9 +162,9 @@ pub fn proc_table() -> Option<Vec<u8>> {
 
 /// `(cpu_ms, footprint_kb)` of one process: CPU time so far (user plus system) and the physical footprint.
 pub fn pid_cpu_footprint(pid: i32) -> Option<(u64, u64)> {
-    // `struct rusage_info_v4` is 464 bytes; the fields read are at 16 (user time), 24 (system time) and 72 (footprint).
+    // `struct rusage_info_v4` is 296 bytes; the fields read are at 16 (user time), 24 (system time) and 72 (footprint).
     let mut buf = [0u64; 128];
-    // SAFETY: `buf` is 1,024 bytes, more than `rusage_info_v4` (464 bytes), and the call writes no more.
+    // SAFETY: `buf` is 1,024 bytes, more than `rusage_info_v4` (296 bytes), and the call writes no more.
     let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
     if rc != 0 {
         return None;

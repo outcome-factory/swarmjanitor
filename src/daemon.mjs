@@ -79,7 +79,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readJson, writeJson, writeText } from "./state-file.mjs";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
-import { folderPrint, realAct } from "./act.mjs";
+import { FRESH_MS, folderPrint, realAct } from "./act.mjs";
+import { openFilePaths } from "./probes.mjs";
 import { createCanary } from "./canary.mjs";
 import { createHeavyTrial } from "./heavy-trial.mjs";
 import { heavyCommands } from "./rules/runaway-agent-command.mjs";
@@ -88,11 +89,12 @@ import { createGuards } from "./guards.mjs";
 import { realMb } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
-import { ensureFindsFinishedJob, findsFinishedConfig } from "./finds-finished-job.mjs";
-import { ensureOutsideCheckJob, outsideCheckConfig } from "./outside-check-job.mjs";
+import { ensureFindsFinishedJob, findsFinishedAlarm, findsFinishedConfig } from "./finds-finished-job.mjs";
+import { ensureOutsideCheckJob, outsideCheckAlarm, outsideCheckConfig } from "./outside-check-job.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
+import { repairMakers } from "./repair-makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -202,6 +204,22 @@ export async function engineLook({ processes = readProcesses, dir = platform.set
 	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
 	if (!owners) log({ owners: "unreadable", reader: answers.unreadable[0], error: answers.error });
 	return { cwds: await cwds, openPaths: [], procs, owners, answers };
+}
+
+/**
+ * The look for the check just before a removal: `base` (the walk's look) with the working folders, the processes and
+ * their command lines, and the open files read again. One read serves for FRESH_MS after it ends, then they are read
+ * again; a list that cannot be read is null, so the judge keeps.
+ */
+export function freshLook(base, { cwds, processes, openFiles }) {
+	let held = null;
+	let at = 0;
+	return async () => {
+		if (held && performance.now() - at < FRESH_MS) return held;
+		const [now, procs, openPaths] = await Promise.all([cwds(), processes().catch(() => null), openFiles()]);
+		at = performance.now();
+		return (held = { ...base, cwds: now, procs, openPaths });
+	};
 }
 
 /** The sum of a walk's stage times (`stages` of its log line, the rules' among them), in ms. */
@@ -350,6 +368,20 @@ async function ensureFindsJobAtHome({ home, dir }) {
 	return config ? ensureFindsFinishedJob({ home, root, config }) : {};
 }
 
+/** The alarm text of the finds-finished job on a checkout (a bad last exit, or no result for 2 hours), or null. */
+function findsAlarmAtHome({ home, dir }) {
+	if (home !== homedir()) return null;
+	const config = findsFinishedConfig(dir, dirname(dirname(fileURLToPath(import.meta.url))));
+	return config && !config.error ? findsFinishedAlarm({ dir }) : null;
+}
+
+/** The alarm text of the outside-check job on a checkout (a bad last exit, or no result for 3 hours), or null. */
+function outsideAlarmAtHome({ home, dir }) {
+	if (home !== homedir()) return null;
+	const config = outsideCheckConfig(dir, dirname(dirname(fileURLToPath(import.meta.url))));
+	return config && !config.error ? outsideCheckAlarm({ dir }) : null;
+}
+
 /** Keeps the hourly outside-check job loaded on a checkout (src/outside-check-job.mjs) and runs it after an update. */
 async function ensureOutsideJobAtHome({ home, dir, commit }) {
 	if (home !== homedir()) return {};
@@ -362,7 +394,7 @@ async function ensureOutsideJobAtHome({ home, dir, commit }) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, outsideJob = ensureOutsideJobAtHome } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: (metricsOn(dir) && releaseVersion()) || VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob, findsJob = ensureFindsJobAtHome, findsAlarm = findsAlarmAtHome, outsideAlarm = outsideAlarmAtHome, outsideJob = ensureOutsideJobAtHome, heavy = process.env.SWARMJANITOR_NO_HEAVY_TRIAL !== "1" } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	let lastSelf = null;
 	const log = (o) => {
@@ -413,6 +445,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sizer = createSizer({ dir, store: folders, hot: () => stopped || engine.state.verdict === "hot", onEnd: () => packHeap?.() });
 	// The hourly totals (totals.mjs): the hours the log holds are filled first, then each act adds to its hour.
 	const totals = createTotals({ dir });
+	// Old act lines that hold an unknown maker are named once (src/repair-makers.mjs); a second run changes nothing.
+	try {
+		repairMakers(dir);
+	} catch {}
 	try {
 		checkHours(dir, { totals });
 	} catch {}
@@ -747,6 +783,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		}
 		// Low space is read once for the walk: it shortens the backstop, so the walk asks again the keeps it can lift.
 		const seen = { ...looked, lowSpace: memory || diskMark.pressed() };
+		// The walk judges on `seen`; a folder about to be removed is judged again on a fresh read.
+		const recheck = freshLook(seen, { cwds: platform.liveCwds, processes: listProcesses, openFiles: openFilePaths });
 		// A canary walk judges the canaries alone, against a cache of its own: after each restart on new code, a full walk for
 		// them cost 6 to 11 minutes at 30 to 60 percent of a core. The real folders wait for the next real walk, whose verdicts
 		// stay cached. An engine with no walk on record (a first start) has no next real walk soon: its canary walk is a
@@ -758,7 +796,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs);
 		// the walk's process list tells a finder which processes to ask (src/rules/uv-cache-entries.mjs).
 		const realFinders = async () =>
-			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
+			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, recheck, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
 		const status = statusRows({ store: folders, sizes: sizer.sizes, boardRoots: settings.current().boards.flatMap((b) => [b.worktrees, b.work].filter(Boolean)) });
 		const held = { kept: [], unmatched: [] };
@@ -895,19 +933,50 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
 	const startedAt = new Date().toISOString();
 	const api = createApi({ dir, kindOf: (rule) => plainKind(registry.current(), rule), run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
-	if (!(await api.listen())) log({ warn: "api socket not opened" });
+	// The engine that cleans owns the socket: while the `engine` setting names rust, the Rust engine answers on it and this one stays off it.
+	let apiUp = !rustCleans() && (await api.listen());
+	if (!rustCleans() && !apiUp) log({ warn: "api socket not opened" });
+	let apiBusy = false;
+	const apiFollow = () => {
+		if (apiBusy || stopped) return;
+		const want = !rustCleans();
+		if (want === apiUp) return;
+		apiBusy = true;
+		(want ? api.listen() : api.close().then(() => false)).then((up) => (apiUp = want ? up : false)).finally(() => (apiBusy = false));
+	};
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateEngineLogs(dir);
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
-	outsideJob({ home: dirname(dir), dir, commit })
-		.then((r) => r.error && log({ outsideJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
-		.catch((e) => log({ outsideJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
-	findsJob({ home: dirname(dir), dir })
-		.then((r) => r.error && log({ findsJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
-		.catch((e) => log({ findsJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
-	checkTickets();
+	// While the setting names the Rust engine, its `checks` and `errtickets` programs hold these jobs (rust/src/bin/checks.rs): the engine loads no Node job.
+	if (!rustCleans()) {
+		outsideJob({ home: dirname(dir), dir, commit })
+			.then((r) => r.error && log({ outsideJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
+			.catch((e) => log({ outsideJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
+		findsJob({ home: dirname(dir), dir })
+			.then((r) => r.error && log({ findsJob: "not loaded", error: r.error, class: "update:NotLoaded" }))
+			.catch((e) => log({ findsJob: "not loaded", error: String(e?.message ?? e), class: errorClass("update", e) }));
+		checkTickets();
+	}
+	const alarmFinds = () => {
+		try {
+			const text = findsAlarm({ home: dirname(dir), dir });
+			if (text) log({ alarm: text, class: "update:FindsFinishedStale" });
+		} catch (e) {
+			log({ findsAlarm: "failed", error: String(e?.message ?? e) });
+		}
+	};
+	const alarmOutside = () => {
+		try {
+			const text = outsideAlarm({ home: dirname(dir), dir });
+			if (text) log({ alarm: text, class: "update:OutsideCheckStale" });
+		} catch (e) {
+			log({ outsideAlarm: "failed", error: String(e?.message ?? e) });
+		}
+	};
+	alarmFinds();
+	alarmOutside();
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
 	const held = { load: () => readJson(peakFile), save: (o) => writeJson(peakFile, o) };
@@ -935,6 +1004,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	if (!stopped)
 		timer = setInterval(() => {
 			if (!holdsLock(dir)) return stop(1, "lock lost");
+			apiFollow();
 			self.tick();
 			totals.due();
 			if (stopped) return;
@@ -950,7 +1020,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes, memStays: memLeft && memSpells.longerThan(SPELL.endWithinMs) });
 			metrics.tick();
-			if (!canary.halted() && heavyTrial.tick()) {
+			if (heavy && !canary.halted() && heavyTrial.tick()) {
 				cache.data.heavyAt = Date.now();
 				job("heavy", () => heavyTrial.run()).catch((e) => log({ heavyTrial: { error: String(e?.message ?? e) } }));
 			}
@@ -965,13 +1035,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	if (!(Number.isFinite(cache.data.hourAt) && cache.data.hourAt <= Date.now())) cache.data.hourAt = Date.now();
 	const hourJob = () =>
 		job("hour", async () => {
-			cache.data.hourAt = Date.now();
-			const line = await hour();
-			if (line && !stopped) log({ selfHour: line });
-			self.hour();
-			await sampleNode().catch(() => {});
-			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
-			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
 			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
 			const attempt = async (key, fn) => {
 				try {
@@ -980,6 +1043,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 					log({ [key]: "failed", error: String(e?.message ?? e) });
 				}
 			};
+			// The score check goes first: a throw or a stall in a step below must not leave the 11 numbers unwritten for hours.
+			if (!rustCleans()) await attempt("scoreHour", () => scoreHour({ dir }));
+			cache.data.hourAt = Date.now();
+			const line = await hour();
+			if (line && !stopped) log({ selfHour: line });
+			self.hour();
+			await sampleNode().catch(() => {});
+			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
+			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
+			if (!stopped) alarmFinds();
+			if (!stopped) alarmOutside();
 			if (!stopped)
 				await attempt("choiceHour", async () => {
 					await plantPrograms(dir);
@@ -1000,11 +1074,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (claimed && !stopped) log({ claimHour: claimed });
 			rotateEngineLogs(dir);
 			removals.hour();
-			await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
-			await attempt("scoreHour", () => scoreHour({ dir }));
-			await attempt("spaceHour", () => spaceHour({ dir }));
-			await attempt("helpHour", () => checkHelp(dir));
-			if (!stopped) await checkTickets();
+			// While the setting names the Rust engine, the `checks` program (rust/src/bin/checks.rs) runs these five checks and the error-ticket program runs the tickets, each in its own process.
+			if (!rustCleans()) {
+				await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
+				await attempt("spaceHour", () => spaceHour({ dir }));
+				await attempt("helpHour", () => checkHelp(dir));
+				if (!stopped) await checkTickets();
+			}
 		});
 	const hourNext = () => {
 		if (stopped) return;

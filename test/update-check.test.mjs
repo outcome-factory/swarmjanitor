@@ -50,7 +50,7 @@ test("each update that builds the Rust engine adds one line; one with no build a
 	const tree = { id: "t1" };
 	const c = copy(tree);
 	let refused = [];
-	const run = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, launchctl: () => {}, uid: 501, dry, swift: () => {}, readFolders: () => refused });
+	const run = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, signing: () => "", launchctl: () => {}, uid: 501, dry, swift: () => {}, readFolders: () => refused });
 	run();
 	tree.id = "t2";
 	run();

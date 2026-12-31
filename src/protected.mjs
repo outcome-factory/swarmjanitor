@@ -15,7 +15,10 @@
  *   program   a pattern on the program and its first argument (each path part), never the rest of the command line
  *   command   a pattern on the whole command line
  *   tree      true: every process under a match is protected too
- * A user's entry is an app name: `"Notes Plus"` is `{ name: "Notes Plus", app: "Notes Plus" }`.
+ *   path      a folder of the user's: it, all inside it and a folder that holds it are never removed, and a process
+ *             whose command line names it is never touched
+ * A user's entry is an app name (`"Notes Plus"` is `{ name: "Notes Plus", app: "Notes Plus" }`) or a folder path that
+ * starts with `/` or `~/`.
  */
 
 import { readFileSync, realpathSync } from "node:fs";
@@ -56,7 +59,7 @@ const inOrEqual = (a, b) => a === b || a.startsWith(b === "/" ? "/" : `${b}/`);
 
 function real(p) {
 	try {
-		return realpathSync(p);
+		return realpathSync.native(p);
 	} catch {
 		return p;
 	}
@@ -77,9 +80,12 @@ function reachedRoots(opts) {
 	return roots;
 }
 
-/** The never-reached folder `path` is in, equals or holds, as `{ name, holds }` (`holds`: path only holds it), or null. Links are followed. */
+/**
+ * The never-reached folder `path` is in, equals or holds, as `{ name, holds }` (`holds`: path only holds it), or null.
+ * Links are followed; `opts.real` is the path already resolved, when the caller has it.
+ */
 function neverReachedAt(path, opts = {}) {
-	const paths = [...new Set([path, real(path)].map(key))];
+	const paths = [...new Set([path, opts.real ?? real(path)].map(key))];
 	if (paths.some((p) => TRASH.test(p))) return { name: "the Trash", holds: false };
 	for (const [name, roots] of reachedRoots(opts)) {
 		if (paths.some((p) => roots.some((r) => inOrEqual(p, r)))) return { name, holds: false };
@@ -117,10 +123,26 @@ export function userProtected(value) {
 	const entries = [];
 	const refused = [];
 	value.forEach((v, i) => {
-		if (typeof v === "string" && v.trim()) entries.push({ name: v.trim(), about: "an app the user added", app: v.trim() });
+		const text = typeof v === "string" ? v.trim() : "";
+		if (text === "~" || text.startsWith("/") || text.startsWith("~/")) {
+			const path = (text.startsWith("~") ? join(homedir(), text.slice(1)) : text).replace(/(?<=.)\/+$/, "");
+			entries.push({ name: path, about: "a folder the user added", path });
+		} else if (text) entries.push({ name: text, about: "an app the user added", app: text });
 		else refused.push(`protected entry ${i + 1} is not an app name`);
 	});
 	return { entries, refused };
+}
+
+/**
+ * The protected folder that `path` is, is inside, or holds, or null: the list's `path` entries, compared as the
+ * never-reached folders are (no case, links followed).
+ */
+export function protectedFolder(path, list) {
+	const entries = Array.isArray(list) ? list.filter((e) => typeof e?.path === "string") : [];
+	if (!entries.length) return null;
+	const paths = [...new Set([path, real(path)].map(key))];
+	const covers = (e) => [...new Set([e.path, real(e.path)].map(key))].some((r) => paths.some((p) => inOrEqual(p, r) || inOrEqual(r, p)));
+	return entries.find(covers)?.name ?? null;
 }
 
 const HEADLESS = /\s--headless(?:=|\s|$)/;
@@ -130,7 +152,9 @@ function matcher(entry, home) {
 	const cache = compiled.get(entry);
 	if (cache?.home === home) return cache.test;
 	let test;
-	if (entry.app === "*") {
+	if (typeof entry.path === "string") {
+		test = (cmd) => cmd.includes(entry.path);
+	} else if (entry.app === "*") {
 		const apps = new RegExp(`^(?:/System|${esc(home)})?/Applications/(?:[^/]+/)*?[^/]+\\.app/Contents/`);
 		test = (cmd) => apps.test(cmd) && !HEADLESS.test(cmd);
 	} else if (typeof entry.app === "string") {

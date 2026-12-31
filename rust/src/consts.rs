@@ -72,9 +72,13 @@ pub const GIT_POINTERS: [&str; 7] = [
 pub const AGING_MS: i64 = 15 * 60_000;
 /// The longest a keep given by a failed check is held (`FAILED_MAX_MS`).
 pub const FAILED_MAX_MS: i64 = 24 * 60 * 60_000;
-/// The walk rests this long after each slice of work (`walkRestMs`).
-pub const WALK_REST_MS: u64 = 1_000;
-/// The longest stretch the walk runs before it rests (`SLICE_MS`).
+/// The walk rests this long after each slice of work at normal memory pressure (`walkRestMs`).
+pub const WALK_REST_MS: u64 = 0;
+/// The longest stretch the walk runs before it reads the memory pressure level and rests (`SLICE_MS`).
 pub const SLICE_MS: u64 = 50;
+/// The walk sleeps this long after each slice while memory pressure is at warn.
+pub const WALK_WARN_REST_MS: u64 = 100;
+/// The walk sleeps this long after each slice while memory pressure is critical.
+pub const WALK_CRITICAL_REST_MS: u64 = 250;
 /// Git answers unused for this long leave the memo (`MEMO_DAYS_MS`).
 pub const MEMO_MS: i64 = 24 * 60 * 60_000;

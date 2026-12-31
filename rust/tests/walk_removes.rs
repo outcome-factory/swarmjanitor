@@ -17,6 +17,8 @@ struct Planted;
 impl Judge for Planted {
     fn begin(&mut self) {}
     fn ask(&mut self, path: &str) -> Verdict {
+        // Longer than one slice of the walk, so a rest falls between two questions.
+        std::thread::sleep(Duration::from_millis(60));
         if path.ends_with("/finished") {
             Verdict::Remove("session over".to_string())
         } else {
@@ -29,6 +31,12 @@ impl Judge for Planted {
 }
 
 fn walk(tag: &str, engine: &str) -> (PathBuf, Vec<String>, String) {
+    let (dir, acts, walk, _) = walk_at(tag, engine, None);
+    (dir, acts, walk)
+}
+
+/// As `walk`, at a memory pressure level, and gives the rests the walk asked for.
+fn walk_at(tag: &str, engine: &str, now: Option<i32>) -> (PathBuf, Vec<String>, String, Vec<u128>) {
     let base = std::env::temp_dir().join(format!("sj-walkrm-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let state = base.join("state");
@@ -52,14 +60,15 @@ fn walk(tag: &str, engine: &str) -> (PathBuf, Vec<String>, String) {
     )));
     let mut walking = CleaningJudge::shared(Planted, cleaner.clone());
     walking.size = |_| Some(7);
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let mut waits = Vec::new();
+    let mut rest = |d: Duration| waits.push(d.as_millis());
+    let mut level = || now;
     let job = WalkJob {
         roots: vec![base.join("repos").to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: Some(state.join("cache.json")),
         owns_cache: true,
         look: Some(walk_look_spec(&state)),
-        hot: &mut hot,
         rest: &mut rest,
         level: &mut level,
         events: None,
@@ -84,7 +93,7 @@ fn walk(tag: &str, engine: &str) -> (PathBuf, Vec<String>, String) {
         .find(|l| l.contains("\"event\":\"walk\""))
         .unwrap_or_default()
         .to_string();
-    (scratch.join("s"), acts, walk)
+    (scratch.join("s"), acts, walk, waits)
 }
 
 fn gone(dir: &Path) {
@@ -117,4 +126,16 @@ fn the_walk_removes_nothing_while_the_setting_names_node() {
         "{walk}"
     );
     gone(&s);
+}
+
+#[test]
+fn the_walk_removes_at_warn_and_at_critical_memory_pressure() {
+    for (tag, level, wait) in [("warn", 2, 100), ("critical", 4, 250)] {
+        let (s, acts, walk, waits) = walk_at(tag, "rust", Some(level));
+        assert!(!s.join("finished").exists(), "{walk}");
+        assert!(s.join("live").join("work.txt").exists());
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(waits.contains(&wait), "{tag}: {waits:?}");
+        gone(&s);
+    }
 }
