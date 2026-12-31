@@ -107,9 +107,8 @@ pub fn dispatch(args: &[String], ctx: &Ctx, out: &mut String, err: &mut String) 
             out.push_str(&help());
             0
         }
-        Some("report") if !rest.iter().any(|a| a == "--since") => {
-            report_before(rest, ctx, out, err)
-        }
+        Some("report") if rest.iter().any(|a| a == "--since") => report_since(rest, ctx, out, err),
+        Some("report") => report_before(rest, ctx, out, err),
         Some("session-end") => session_end(rest, ctx, err),
         Some("metrics") => metrics(rest, ctx, out, err),
         Some("stats") => stats(rest, ctx, out, err),
@@ -403,6 +402,38 @@ fn services(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i
             64
         }
     }
+}
+
+/// `report --since`: this Mac's numbers from its engine log, then the old tools' numbers for the 7 days before.
+fn report_since(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i32 {
+    use crate::after;
+    let ((from, to), (bfrom, bto)) = match after::windows_of(rest, ctx.now_ms as f64) {
+        Ok(w) => w,
+        Err(why) => {
+            err.push_str(&format!("swarmjanitor: {why}\n"));
+            return 64;
+        }
+    };
+    let mac = crate::sys::hostname().map(|h| h.strip_suffix(".local").unwrap_or(&h).to_string());
+    let home = ctx.dir.parent().unwrap_or(ctx.dir);
+    let numbers = after::after_numbers(&after::read_engine_log(ctx.dir), from, to);
+    let before = crate::before::before_numbers(&crate::before::read_old_logs(home), bfrom, bto);
+    if rest.iter().any(|a| a == "--json") {
+        let mut m = String::new();
+        crate::log::json_string(mac.as_deref().unwrap_or(""), &mut m);
+        out.push_str(&format!(
+            "{{\"mac\":{m},\"after\":{},\"before\":{}}}\n",
+            after::after_json(&numbers),
+            crate::before::to_json(&before).trim_end()
+        ));
+    } else if numbers.covered {
+        out.push_str(&after::format_after(&numbers, mac.as_deref()));
+        out.push('\n');
+        out.push_str(&crate::before::format_before(&before));
+    } else {
+        out.push_str(&after::format_after(&numbers, mac.as_deref()));
+    }
+    0
 }
 
 /// `report --before`: the old tools' numbers. The home folder is the parent of the settings folder.

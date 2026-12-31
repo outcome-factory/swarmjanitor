@@ -12,6 +12,7 @@
 #![deny(unsafe_code)]
 
 pub mod act;
+pub mod after;
 pub mod alarms;
 pub mod api;
 pub mod apilog;
