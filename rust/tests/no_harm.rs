@@ -105,6 +105,8 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     files.retain(|f| !f.ends_with("owners/command.rs"));
     // The plain-copy judge's git reader starts git; its own check below limits it to reads.
     files.retain(|f| !f.ends_with("gitcli.rs"));
+    // The notice shower starts `osascript` with fixed words; its own check below limits it.
+    files.retain(|f| !f.ends_with("notify.rs"));
     // The hourly checks (`chk_*.rs`) run in the `checks` program, a process of its own that is not the engine: they only measure, and the outside check removes nothing but its own lock file.
     files.retain(|f| !is_check(f));
     // The one file the engine writes has its own, narrower check below.
@@ -159,7 +161,7 @@ fn the_engine_starts_no_ps() {
 }
 
 #[test]
-fn only_the_owner_command_reader_starts_a_program() {
+fn only_the_three_readers_start_a_program() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
@@ -179,7 +181,7 @@ fn only_the_owner_command_reader_starts_a_program() {
         .collect();
     let mut starters = starters;
     starters.sort();
-    assert_eq!(starters, ["command.rs", "gitcli.rs"]);
+    assert_eq!(starters, ["command.rs", "gitcli.rs", "notify.rs"]);
     // The git reader runs only read subcommands, in the folder of a known repository, and removes or writes nothing.
     let git = fs::read_to_string(src.join("gitcli.rs")).unwrap();
     let git = git.split("#[cfg(test)]").next().unwrap();
@@ -207,6 +209,22 @@ fn only_the_owner_command_reader_starts_a_program() {
     ] {
         assert!(!git.contains(w), "gitcli.rs runs {w}");
     }
+    // The notice shower starts one fixed program, shows a notice and removes or writes nothing.
+    let notify = fs::read_to_string(src.join("notify.rs")).unwrap();
+    let notify = notify.split("#[cfg(test)]").next().unwrap();
+    for w in [
+        "remove_",
+        "fs::write",
+        "SIGKILL",
+        "libc::",
+        "unlink",
+        "kill",
+        "File::create",
+    ] {
+        assert!(!notify.contains(w), "notify.rs names {w}");
+    }
+    assert_eq!(notify.matches("Command::new").count(), 1);
+    assert!(notify.contains("Command::new(\"/usr/bin/osascript\")"));
     // It may end only its own child, and holds no removal or write.
     let text = fs::read_to_string(src.join("owners/command.rs")).unwrap();
     for w in ["remove_", "fs::write", "SIGKILL", "libc::", "unlink"] {
