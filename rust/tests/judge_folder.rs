@@ -567,6 +567,8 @@ fn a_look_keep_under_the_loops_own_look_answers_and_the_folder_is_not_asked() {
         out.contains("\"cached\":1") && out.contains("\"checked\":0"),
         "{out}"
     );
+    // The status may take the look to name an owner (`begin`); no folder is asked.
+    let calls: Vec<_> = calls.into_iter().filter(|c| *c != "begin").collect();
     assert_eq!(calls, vec!["print"], "no folder is asked");
 }
 
