@@ -46,8 +46,8 @@ test("scorecard: each number of a window equals the report's number for the same
 	assert.equal(six.memoryFreedMb, after.freedMb);
 	assert.equal(six.processesStopped, after.ended);
 	assert.equal(six.stepIns, after.ended + after.paused + after.removed.total);
-	assert.equal(six.ownMemoryMb, after.self.peakMb);
-	assert.equal(six.ownCpuPct, after.self.meanCpuPct);
+	assert.equal(six.ownMemoryMb, after.self.medianMb);
+	assert.equal(six.ownCpuPct, after.self.medianCpuPct);
 	assert.equal(six.hotTimes, after.memory.count + after.cpu.count);
 	assert.equal(six.hotTimes, 1);
 	// The week holds the older removal too; the 6 hours do not.

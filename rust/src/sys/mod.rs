@@ -1,5 +1,6 @@
 //! Shared measuring helpers for the trial programs: CPU and memory read from the kernel.
 
+pub mod apisock;
 #[cfg(target_os = "macos")]
 pub mod fsevents;
 pub mod mmap;
@@ -12,6 +13,11 @@ pub mod sqlite;
 /// The bytes free for a user on the volume that holds `path` (`bavail` times the block size, as `diskSpace` of
 /// `src/platform/darwin.mjs` reads it); `None` when the volume cannot be read.
 pub fn free_bytes_of(path: &str) -> Option<u64> {
+    volume_of(path).map(|(free, _)| free)
+}
+
+/// The free bytes and the size of the volume that holds `path`; `None` when it cannot be read.
+pub fn volume_of(path: &str) -> Option<(u64, u64)> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         /// The head of `struct statfs`: macOS (64-bit) puts the block size first, Linux the type; the rest is padding.
@@ -43,7 +49,13 @@ pub fn free_bytes_of(path: &str) -> Option<u64> {
         // SAFETY: the buffer was zeroed and the call succeeded, so every field holds a value.
         let b = unsafe { buf.assume_init() };
         let _ = (b.f_blocks, b.f_bfree, &b.rest);
-        (b.f_blocks > 0).then(|| b.f_bavail.saturating_mul(b.f_bsize as u64))
+        (b.f_blocks > 0).then(|| {
+            let size = b.f_bsize as u64;
+            (
+                b.f_bavail.saturating_mul(size),
+                b.f_blocks.saturating_mul(size),
+            )
+        })
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {

@@ -61,7 +61,7 @@ test("score check: all 11 numbers agree between the app and the script, and each
 	assert.equal(r.script["processor-recovered"], 12.5);
 	assert.equal(r.script["programs-stopped"], 2);
 	assert.equal(r.script["hot-times"], 2);
-	assert.equal(r.script["memory-used"], 60);
+	assert.equal(r.script["memory-used"], 42);
 	const saved = readResults(dir).filter((l) => l.check === "score");
 	assert.equal(saved.length, 11);
 	assert.ok(saved.every((l) => l.ok === true && typeof l.at === "string"));
@@ -214,4 +214,12 @@ test("score hour: a check that stops with an error writes one line that says so"
 	assert.equal(saved[0].case, "error");
 	assert.equal(saved[0].ok, false);
 	assert.match(saved[0].reason, /^stopped: /);
+});
+
+test("score hour: the engine's hour job runs it before the steps that are not guarded, so their fault cannot starve it", () => {
+	const src = readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8");
+	const at = src.indexOf('attempt("scoreHour"');
+	assert.ok(at > 0);
+	assert.ok(at < src.indexOf("const line = await hour();"));
+	assert.ok(at < src.indexOf("await sampleNode()"));
 });

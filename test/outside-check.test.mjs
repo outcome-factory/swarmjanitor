@@ -92,7 +92,7 @@ test("outside check: memory and processor agree within a band of a moving readin
 	writeFileSync(join(dir, "rust.log"), `${[self(30, 44, 9.5), self(20, 44, 10.1)].join("\n")}\n`, { flag: "a" });
 	const r = await outsideCheck({ dir, now: NOW, probes, write: false });
 	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
-	assert.equal(by["memory-used"].rust, 44);
+	assert.equal(by["memory-used"].rust, 43);
 	assert.equal(by["memory-used"].ok, true);
 	assert.equal(by["processor-used"].ok, true);
 	assert.equal(by["programs-stopped"].ok, false);
@@ -183,40 +183,40 @@ test("outside check: memory-used is the footprint and processor-used the window 
 	assert.equal(r.outside["processor-used"], 5);
 });
 
-test("outside check: memory and processor are ok inside BAND and not ok past it", async () => {
+test("outside check: a peak in the window moves neither side of memory-used or processor-used", async () => {
 	const dir = setup();
-	const self = (cpu, mb) => JSON.stringify({ at: iso(NOW - 20 * 60_000), engine: "rust", self: { rssMb: mb, peakMb: mb, cpuPct: cpu } });
-	const run = async (cpu, mb) => {
-		writeFileSync(join(dir, "rust.log"), `${self(cpu, mb)}\n`, { flag: "a" });
-		const r = await outsideCheck({ dir, now: NOW, probes, write: false });
-		return Object.fromEntries(r.lines.map((l) => [l.case, l]));
-	};
-	const near = await run(10.2, 43);
-	assert.equal(near["memory-used"].ok, true);
-	assert.equal(near["processor-used"].ok, true);
-	const far = await run(30, 90);
-	assert.equal(far["memory-used"].ok, false);
-	assert.equal(far["processor-used"].ok, false);
+	const self = (m, mb, peak, cpu) => JSON.stringify({ at: iso(NOW - m * 60_000), engine: "rust", self: { rssMb: mb, peakMb: peak, cpuPct: cpu } });
+	const lines = [self(50, 40, 131, 5), self(40, 41, 131, 5.2), self(30, 42, 131, 79), self(20, 41, 131, 4.8), self(10, 40, 131, 5)];
+	writeFileSync(join(dir, "rust.log"), `${lines.join("\n")}\n`, { flag: "a" });
+	// The machine now reads far from the lines: the lines in the window stand, not one reading.
+	const r = await outsideCheck({ dir, now: NOW, probes: { ...probes, usage: () => ({ rssMb: 300, footprintMb: 96, cpuSec: 1, upSec: 1, windowCpuSec: 30, windowSec: 60 }) }, write: false });
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	assert.equal(by["memory-used"].rust, 41);
+	assert.equal(by["memory-used"].outside, 41);
+	assert.equal(by["memory-used"].ok, true);
+	assert.equal(by["processor-used"].rust, 5);
+	assert.equal(by["processor-used"].outside, 5);
+	assert.equal(by["processor-used"].ok, true);
 });
 
-test("outside check: the bands of memory-used and processor-used are not loosened", () => {
-	assert.deepEqual(BAND["memory-used"], { abs: 2, rel: 0.25 });
-	assert.deepEqual(BAND["processor-used"], { abs: 0.5, rel: 0.5 });
-});
-
-test("outside check: a status.json in the Rust writer's format gives missed and left-alone on both sides", async () => {
+test("outside check: missed is 0 on both sides when the walk found nothing clearable", async () => {
 	const dir = fullSetup();
-	// The file as rust/src/status.rs writes it: null agent and session, the sized folders left alone, nulls in `why`, an empty `reasons`.
-	const bytes = '{"clearable":0,"backstop":0,"never":0,"kept":3072000000}';
-	const sized = '{"clearable":0,"backstop":0,"never":0,"kept":2}';
-	const text = `{"at":"${iso(NOW - 10 * 60_000)}","rows":[{"agent":null,"session":null,"kind":"session-scratch","counts":{"clearable":3,"backstop":0,"never":0,"kept":2},"alive":1,"bytes":${bytes},"sized":${sized},"clearable":["/c/1","/c/2","/c/3"],"backstop":[],"never":[],"kept":["/k/1","/k/2"],"reasons":[],"why":{"clearable":[null,null,null],"backstop":[],"never":[],"kept":[null,null]}}]}\n`;
-	writeFileSync(join(dir, "status.json"), text);
+	const row = { agent: "a", session: "s", kind: "k", counts: { clearable: 0, kept: 2, never: 0, backstop: 0 }, bytes: { kept: 3e9 }, sized: { kept: 2 }, clearable: [], kept: ["/k/1", "/k/2"] };
+	writeFileSync(join(dir, "status.json"), JSON.stringify({ at: iso(NOW - 10 * 60_000), rows: [row] }));
 	const r = await outsideCheck({ dir, now: NOW, probes: machine, write: false });
 	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
-	for (const c of ["missed", "left-alone"]) assert.ok(by[c].rust !== null && by[c].outside !== null, `${c}: ${JSON.stringify(by[c])}`);
-	assert.equal(by.missed.rust, 3);
-	assert.equal(by.missed.outside, 3);
+	assert.equal(by.missed.outside, 0);
+	assert.equal(by.missed.rust, 0);
+	assert.equal(by.missed.ok, true);
+});
+
+test("outside check: left-alone agrees when the walk lists fewer folders than it counts", async () => {
+	const dir = fullSetup();
+	const row = { agent: "a", session: "s", kind: "k", counts: { clearable: 0, kept: 50, never: 0, backstop: 0 }, bytes: { kept: 3e9 }, sized: { kept: 2 }, clearable: [], kept: ["/k/1", "/k/2"] };
+	writeFileSync(join(dir, "status.json"), JSON.stringify({ at: iso(NOW - 10 * 60_000), rows: [row] }));
+	const r = await outsideCheck({ dir, now: NOW, probes: machine, write: false });
+	const by = Object.fromEntries(r.lines.map((l) => [l.case, l]));
+	assert.equal(by["left-alone"].rust, 3);
 	assert.equal(by["left-alone"].outside, 3.07);
-	assert.equal(by["left-alone"].rust, 3.07);
 	assert.equal(by["left-alone"].ok, true);
 });

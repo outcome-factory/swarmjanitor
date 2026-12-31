@@ -93,6 +93,7 @@ import { ensureOutsideCheckJob, outsideCheckAlarm, outsideCheckConfig } from "./
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass, metricsOn } from "./metrics.mjs";
 import { makerOf } from "./makers.mjs";
+import { repairMakers } from "./repair-makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -427,6 +428,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sizer = createSizer({ dir, store: folders, hot: () => stopped || engine.state.verdict === "hot", onEnd: () => packHeap?.() });
 	// The hourly totals (totals.mjs): the hours the log holds are filled first, then each act adds to its hour.
 	const totals = createTotals({ dir });
+	// Old act lines that hold an unknown maker are named once (src/repair-makers.mjs); a second run changes nothing.
+	try {
+		repairMakers(dir);
+	} catch {}
 	try {
 		checkHours(dir, { totals });
 	} catch {}
@@ -909,7 +914,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
 	const startedAt = new Date().toISOString();
 	const api = createApi({ dir, kindOf: (rule) => plainKind(registry.current(), rule), run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
-	if (!(await api.listen())) log({ warn: "api socket not opened" });
+	// The engine that cleans owns the socket: while the `engine` setting names rust, the Rust engine answers on it and this one stays off it.
+	let apiUp = !rustCleans() && (await api.listen());
+	if (!rustCleans() && !apiUp) log({ warn: "api socket not opened" });
+	let apiBusy = false;
+	const apiFollow = () => {
+		if (apiBusy || stopped) return;
+		const want = !rustCleans();
+		if (want === apiUp) return;
+		apiBusy = true;
+		(want ? api.listen() : api.close().then(() => false)).then((up) => (apiUp = want ? up : false)).finally(() => (apiBusy = false));
+	};
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateEngineLogs(dir);
 	updateJob({ home: dirname(dir), dir })
@@ -970,6 +985,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	if (!stopped)
 		timer = setInterval(() => {
 			if (!holdsLock(dir)) return stop(1, "lock lost");
+			apiFollow();
 			self.tick();
 			totals.due();
 			if (stopped) return;
@@ -1000,6 +1016,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	if (!(Number.isFinite(cache.data.hourAt) && cache.data.hourAt <= Date.now())) cache.data.hourAt = Date.now();
 	const hourJob = () =>
 		job("hour", async () => {
+			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
+			const attempt = async (key, fn) => {
+				try {
+					return await fn();
+				} catch (e) {
+					log({ [key]: "failed", error: String(e?.message ?? e) });
+				}
+			};
+			// The score check goes first: a throw or a stall in a step below must not leave the 11 numbers unwritten for hours.
+			if (!rustCleans()) await attempt("scoreHour", () => scoreHour({ dir }));
 			cache.data.hourAt = Date.now();
 			const line = await hour();
 			if (line && !stopped) log({ selfHour: line });
@@ -1009,14 +1035,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
 			if (!stopped) alarmFinds();
 			if (!stopped) alarmOutside();
-			// Each check of the hour: a fault is one log line under its own key, and the next check still runs.
-			const attempt = async (key, fn) => {
-				try {
-					return await fn();
-				} catch (e) {
-					log({ [key]: "failed", error: String(e?.message ?? e) });
-				}
-			};
 			if (!stopped)
 				await attempt("choiceHour", async () => {
 					await plantPrograms(dir);
@@ -1040,7 +1058,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// While the setting names the Rust engine, the `checks` program (rust/src/bin/checks.rs) runs these five checks and the error-ticket program runs the tickets, each in its own process.
 			if (!rustCleans()) {
 				await attempt("historyHour", () => (checkHours(dir, { totals }), checkSplits(dir)));
-				await attempt("scoreHour", () => scoreHour({ dir }));
 				await attempt("spaceHour", () => spaceHour({ dir }));
 				await attempt("helpHour", () => checkHelp(dir));
 				if (!stopped) await checkTickets();

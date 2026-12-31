@@ -9,13 +9,15 @@
  * given an old change time, which is what lets a folder with no owner go.
  */
 
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { engineLook, runDaemon } from "../../src/daemon.mjs";
 import { MARKS } from "../../src/engine.mjs";
 
 const [dir, root, rules = "", gone] = process.argv.slice(2);
+// The Node engine is the one under test: while the setting names the Rust engine, it leaves the socket alone.
+if (!existsSync(join(dir, "settings.json"))) writeFileSync(join(dir, "settings.json"), `${JSON.stringify({ engine: "node" })}\n`);
 const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 const named = !rules.includes("/");
 const rulesDir = named ? mkdtempSync(join(tmpdir(), "rules-")) : rules;
