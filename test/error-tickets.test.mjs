@@ -204,3 +204,16 @@ test("a ticket read that ends on page 20 with a next page throws", async () => {
 	};
 	await assert.rejects(run({ fetchImpl }), /cut/);
 });
+
+test("a Linear rate limit (HTTP 400, RATELIMITED) is retried, so the pass does not fail with PassFailed", async () => {
+	const f = fakes({ rows: [["error-tickets:EACCES", ago(120)]] });
+	const inner = f.fetchImpl;
+	let limited = 0;
+	f.fetchImpl = async (url, init) => {
+		if (url === LINEAR_URL && limited++ < 2) return { ok: false, status: 400, json: async () => ({ errors: [{ message: "rate limited", extensions: { code: "RATELIMITED" } }] }) };
+		return inner(url, init);
+	};
+	const r = await run(f, { sleep: async () => {} });
+	assert.equal(r.failed, 0);
+	assert.equal(f.created.length, 1);
+});

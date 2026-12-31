@@ -59,7 +59,7 @@ pub fn render(at_ms: i64, pass: &Pass, node_cpu_ms: Option<f64>) -> String {
 }
 
 /// The end of `file` as text (a cut first line is dropped by the line scan). Empty when it cannot be read.
-fn tail(file: &Path) -> String {
+pub(crate) fn tail(file: &Path) -> String {
     let Ok(mut f) = std::fs::File::open(file) else {
         return String::new();
     };
@@ -76,8 +76,14 @@ fn tail(file: &Path) -> String {
 
 /// Appends the line of `pass` to `results.jsonl` in `dir`. A line that cannot be written is lost, never an error.
 pub fn append(dir: &Path, at_ms: i64, pass: &Pass) {
+    let line = render(at_ms, pass, node_reference(&tail(&dir.join(FILE))));
+    append_line(dir, &line);
+}
+
+/// Appends one finished line (newline included) to `results.jsonl` in `dir`: the one writer of the file for every
+/// check the Rust engine writes. A line that cannot be written is lost, never an error.
+pub fn append_line(dir: &Path, line: &str) {
     let file = dir.join(FILE);
-    let line = render(at_ms, pass, node_reference(&tail(&file)));
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
