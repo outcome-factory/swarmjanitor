@@ -27,7 +27,7 @@ function objectEnd(text, from) {
 }
 
 /** The line with its unknown maker fields named, or the same line when nothing changes. */
-export function repairLine(line) {
+function repairLine(line) {
 	if (!line.includes('"app":"unknown"')) return line;
 	let rec;
 	try {
