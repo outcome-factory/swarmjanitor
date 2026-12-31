@@ -21,7 +21,7 @@ const script = (root) => join(root, "ops", "outside-check.mjs");
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** True when `root` is a git checkout that holds the check: only such a Mac runs it. */
-export const isCheckout = (root) => existsSync(join(root, ".git")) && existsSync(script(root));
+const isCheckout = (root) => existsSync(join(root, ".git")) && existsSync(script(root));
 
 /** The `outsideCheck` setting: null when off, `{ error }` when not usable, else `{}`. With no setting it is on exactly on a checkout. */
 export function outsideCheckConfig(dir, root) {
