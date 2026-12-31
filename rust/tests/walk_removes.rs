@@ -100,7 +100,7 @@ fn the_walk_removes_the_finished_folder_and_keeps_the_live_one_while_the_setting
     assert!(acts[0].contains("finished"), "{acts:?}");
     assert!(walk.contains("\"keptByJudge\":1"), "{walk}");
     assert!(
-        walk.contains("\"keptByReason\":\"its owner is alive=1\""),
+        walk.contains("\"keptByReason\":\"its owner is alive [session-scratch]=1\""),
         "{walk}"
     );
     gone(&s);
@@ -113,7 +113,7 @@ fn the_walk_removes_nothing_while_the_setting_names_node() {
     assert!(s.join("live").exists());
     assert!(acts.is_empty(), "{acts:?}");
     assert!(
-        walk.contains("\"keptByReason\":\"its owner is alive=1\""),
+        walk.contains("\"keptByReason\":\"its owner is alive [session-scratch]=1\""),
         "{walk}"
     );
     gone(&s);
