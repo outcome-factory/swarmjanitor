@@ -26,6 +26,17 @@ pub const LIST_TOTAL: usize = 200;
 pub const ROWS_MAX: usize = 200;
 /// The most time one status spends sizing the folders left alone.
 const SIZE_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long the size of a listed folder is kept for the next walks: a walk that runs out of its budget goes on from the
+/// sizes the walks before it took, so the listed folders are all sized after a few walks.
+const SIZE_KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+type SizeMemo = std::collections::HashMap<String, (u64, std::time::Instant)>;
+
+/// The sizes taken by the walks of this process, by path. A size older than `SIZE_KEEP` goes, and the whole memo goes past 4 times the listed folders.
+fn memo() -> &'static std::sync::Mutex<SizeMemo> {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<SizeMemo>> = std::sync::OnceLock::new();
+    MEMO.get_or_init(Default::default)
+}
 
 /// The states of a folder, in the order the file writes them.
 const STATES: [&str; 4] = ["clearable", "backstop", "never", "kept"];
@@ -136,13 +147,22 @@ impl Status {
             }
             false
         };
+        let mut kept = memo().lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, (_, at)| at.elapsed() < SIZE_KEEP);
+        if kept.len() > 4 * LIST_TOTAL {
+            kept.clear();
+        }
         for row in self.rows.values_mut() {
             for state in 1..4 {
                 for p in &row.lists[state] {
                     if inside(p) {
                         row.sized[state] += 1;
+                    } else if let Some((n, _)) = kept.get(p) {
+                        row.bytes[state] += n;
+                        row.sized[state] += 1;
                     } else if start.elapsed() < SIZE_BUDGET {
                         if let Some(n) = size(Path::new(p)) {
+                            kept.insert(p.clone(), (n, std::time::Instant::now()));
                             row.bytes[state] += n;
                             row.sized[state] += 1;
                         }
@@ -360,5 +380,37 @@ mod tests {
             .unwrap()
             .contains("silent"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn sized_of(s: &Status) -> (u64, u64) {
+        s.rows
+            .values()
+            .fold((0, 0), |(b, n), r| (b + r.bytes[3], n + r.sized[3]))
+    }
+
+    #[test]
+    fn a_walk_that_runs_out_of_time_goes_on_from_the_sizes_of_the_walks_before() {
+        let walk = || {
+            let mut s = Status::default();
+            for p in ["/memo-t/a", "/memo-t/b"] {
+                s.seen(p, Some("r"), None, &Verdict::keep("alive"), 2);
+            }
+            s.seen(
+                "/memo-t/x",
+                Some("r"),
+                Some(("a".into(), "s".into())),
+                &Verdict::keep("alive"),
+                2,
+            );
+            s
+        };
+        // The first walk can size only /memo-t/x, so it leaves two folders unsized...
+        let mut first = walk();
+        first.size_left(&|p| (p == Path::new("/memo-t/x")).then_some(5));
+        assert_eq!(sized_of(&first), (5, 1));
+        // ...and the next walk, which can size nothing, still has the size the first one took.
+        let mut next = walk();
+        next.size_left(&|_| None);
+        assert_eq!(sized_of(&next), (5, 1));
     }
 }
