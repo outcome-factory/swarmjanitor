@@ -20,7 +20,8 @@
  *         new engine runs the canary self-test at once on the new code (daemon.mjs) and brings an older update job's
  *         file up to date (`refreshUpdateJob`).
  *
- * Every outside call is a seam: `launchctl` and `uid` (the job loader), `npm`, `git`, `quitApp`, `appDirs`.
+ * Every outside call is a seam: `launchctl` and `uid` (the job loader), `npm`, `git`, `quitApp`, `appDirs`, `signing`
+ * (`security` and `codesign`).
  */
 
 import { execFileSync } from "node:child_process";
@@ -41,7 +42,7 @@ import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
 import { rustInputRevs } from "./rust-inputs.mjs";
 import { readSetting, writeSettings, writeSettingsSync } from "./settings.mjs";
-import { readJsonChecked, readJsonHead, writeJson, writeText } from "./state-file.mjs";
+import { readJsonChecked, readJsonHead, writeAtomic, writeJson, writeText } from "./state-file.mjs";
 import { listDirStrict } from "./walk.mjs";
 
 /** The npm scope of the old Trash Panda package, written in two parts so the file holds no whole owner name. */
@@ -250,6 +251,30 @@ function defaultCargo({ cwd, home = homedir() }) {
 	const { file, args } = rustBuildCommand(cargo);
 	execFileSync(file, args, { cwd, stdio: "ignore", timeout: 30 * 60_000, env: { ...process.env, PATH: `${dirname(cargo)}:/usr/bin:/bin` } });
 }
+/** The self-made certificate a Mac may hold; signed with it and one identifier, every build is the same program to macOS. */
+export const SIGNING_IDENTITY = "Swarm Janitor local signing";
+/** Runs `security` and `codesign`. codesign can wait on a keychain password box, so each call has a time limit. */
+const defaultSigning = (file, args) => execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, killSignal: "SIGKILL" });
+/**
+ * Signs `binary` when the keychain holds SIGNING_IDENTITY, so a folder permission macOS gave it stays through a rebuild;
+ * without that identity it changes nothing. A copy is signed and renamed over the binary, so a half-signed file is never
+ * left in place. Gives the problem line, or undefined.
+ */
+function signRust(binary, signing) {
+	const copy = `${binary}.signing`;
+	try {
+		// Without -v: the certificate is self-made and not trusted, so it is never listed as valid.
+		if (!signing("/usr/bin/security", ["find-identity", "-p", "codesigning"]).includes(`"${SIGNING_IDENTITY}"`)) return;
+		writeAtomic(binary, () => {
+			// The copy keeps the binary's mode.
+			copyFileSync(binary, copy);
+			signing("/usr/bin/codesign", ["--force", "--sign", SIGNING_IDENTITY, "--identifier", RUST_LABEL, copy]);
+		}, { tmp: copy });
+	} catch (e) {
+		const why = e?.code === "ETIMEDOUT" ? "timed out" : String(e.message).split("\n")[0];
+		return `rust engine built but signing failed (${why}): a folder permission box may appear`;
+	}
+}
 /** The walk roots Node keeps in the first line of cache.json (`roots.list`); none when the file or key is missing. */
 function cachedRoots(dir) {
 	const head = readJsonHead(join(dir, "cache.json"));
@@ -274,10 +299,10 @@ export const rustStatus = (dir) => readJsonChecked(rustStatusFile(dir)).value;
 /**
  * Builds the Rust engine in the installed copy `root` with the locked dependencies, only when rust/ or the two json files it embeds changed (their git
  * ids differ from the one last built) or no binary exists. Never throws and never stops the Node engine: a missing
- * cargo or a failed build leaves the last good binary where it is, and rust.json says why (the status). Gives
- * `{ built, problem }`.
+ * cargo or a failed build leaves the last good binary where it is, and rust.json says why (the status). A build is
+ * then signed (signRust) before any job restarts on it. Gives `{ built, problem, unsigned }`.
  */
-function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
+function buildRust({ root, dir, git, cargo = defaultCargo, signing = defaultSigning, now = Date.now() }) {
 	if (!existsSync(join(root, "rust", "Cargo.toml"))) return {};
 	let tree = null;
 	try {
@@ -299,8 +324,9 @@ function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
 		record("failed", "the build made no binary");
 		return { problem: "rust engine not built: the build made no binary" };
 	}
+	const unsigned = signRust(rustBinary(root), signing);
 	record("built", "built from the locked dependencies");
-	return { built: true };
+	return { built: true, unsigned };
 }
 
 /**
@@ -340,7 +366,7 @@ const ourApp = (dirs) => dirs.map((d) => join(d, "Swarm Janitor.app")).find((a) 
 /**
  * `swarmjanitor setup`. `nodePath` and `scriptPath` are the node and the swarmjanitor script the jobs and hook run.
  */
-export async function setup({ home, nodePath = process.execPath, scriptPath, launchctl, uid, apps = appDirs(home), swift = defaultSwift, cargo, git = defaultGit }) {
+export async function setup({ home, nodePath = process.execPath, scriptPath, launchctl, uid, apps = appDirs(home), swift = defaultSwift, cargo, signing, git = defaultGit }) {
 	const dir = settingsDir(home);
 	const opts = { launchctl, uid };
 	const changes = keepOld(home, "settings").map((l) => l.replace(/^kept/, "moved"));
@@ -367,7 +393,7 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 	}
 
 	// The Rust engine is built beside the probe; a failed build keeps the last good binary and the setting picks the engine.
-	const rust = buildRust({ root, dir, git, cargo });
+	const rust = buildRust({ root, dir, git, cargo, signing });
 	if (rust.problem) {
 		problems.push(rust.problem);
 		// A Mac that cannot run Rust keeps the Node engine: the setting names it once, so something cleans (the rust.json says why).
@@ -378,6 +404,7 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 			changes.push("set the engine to node: the Rust engine could not be built");
 		}
 	} else if (rust.built) changes.push("built the Rust engine (rust/target/release/swarmjanitor-rs)");
+	if (rust.unsigned) problems.push(rust.unsigned);
 
 	const jobs = [
 		[LABEL, jobPlist({ nodePath, scriptPath, dir })],
@@ -598,7 +625,7 @@ const logUpdateProblem = (dir) => (kind, error) => {
  * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
-export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir) }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, signing, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir) }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
 	const state = { ...readJsonChecked(stateFile).value };
@@ -653,7 +680,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 	}
 	const out = (r, withRust = true) => {
 		save();
-		const rust = withRust ? buildRust({ root, dir, git, cargo, now }) : {};
+		const rust = withRust ? buildRust({ root, dir, git, cargo, signing, now }) : {};
+		if (rust.unsigned) early.push(problem("SignFailed", rust.unsigned));
 		const changes = [...r.changes];
 		if (rust.built) {
 			changes.push("built the Rust engine");

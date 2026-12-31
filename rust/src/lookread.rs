@@ -47,8 +47,23 @@ impl SessionPaths {
     }
 }
 
-/// The folders no rule reaches, as (name, root): `neverReachedRoots` of `src/protected.mjs`.
+/// `plain_roots`, each also as it resolves (`CLAUDE_CONFIG_DIR` may be named through a link).
 pub fn never_reached_roots(home: &str, claude_config: Option<&str>) -> Vec<(String, String)> {
+    let mut out = plain_roots(home, claude_config);
+    let real: Vec<_> = out
+        .iter()
+        .filter_map(|(name, root)| {
+            let real = std::fs::canonicalize(root).ok()?;
+            let real = real.to_str()?;
+            (real != root).then(|| (name.clone(), real.to_string()))
+        })
+        .collect();
+    out.extend(real);
+    out
+}
+
+/// The folders no rule reaches, as (name, root): `neverReachedRoots` of `src/protected.mjs`.
+fn plain_roots(home: &str, claude_config: Option<&str>) -> Vec<(String, String)> {
     let lib = format!("{home}/Library");
     let mut out: Vec<(String, String)> = vec![
         ("Downloads".into(), format!("{home}/Downloads")),
@@ -191,6 +206,15 @@ impl Owners {
             .as_ref()
             .filter(|(p, _, _)| p == path)
             .map(|(_, agent, session)| (agent.clone(), session.clone()))
+    }
+
+    /// Whether a board's records name the folder, as a run or a ticket folder.
+    pub fn board_names(&self, path: &str) -> bool {
+        let item = OwnerItem {
+            path: path.to_string(),
+            ..OwnerItem::default()
+        };
+        !matches!(self.boards.ask(&item), Answer::NotMine)
     }
 
     /// `askOwners` of `src/judge.mjs`: one `no` is enough, else one `yes` is over, else no reader claims it.
@@ -372,9 +396,6 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
 
 // ── git, file flags ─────────────────────────────────────────────────────────
 
-const SCAN_DEPTH: usize = 8;
-const SCAN_ENTRIES: usize = 20_000;
-
 thread_local! {
     static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -387,6 +408,59 @@ fn count_scan() {
 /// folder kept by an early question was never scanned.
 pub fn scans_on_this_thread() -> usize {
     SCANS.with(|c| c.get())
+}
+
+/// What `scan_tree` hands each entry to: the folder, the name, whether it is a folder, and its flags; `true` stops.
+type Seen<'a> = dyn FnMut(&std::path::Path, &[u8], bool, u32) -> bool + 'a;
+
+/// Reads every entry of the folder `root` and of every folder inside it, however many or deep, depth first, until `each`
+/// says to stop. Only the names of the folders still
+/// to be read are held, in one buffer, never their paths or the files. `false` when a folder cannot be read whole.
+fn scan_tree(root: &str, flags: bool, each: &mut Seen) -> bool {
+    let mut dir = std::path::PathBuf::from(root);
+    // The names still to be read, each ended by a 0, and for each open level where its names begin.
+    let mut names: Vec<u8> = Vec::new();
+    let mut levels: Vec<usize> = Vec::new();
+    loop {
+        let start = names.len();
+        let mut stop = false;
+        let ok = crate::sys::each_entry(&dir, flags, &mut |name, is_dir, flags| {
+            stop = stop || each(&dir, name, is_dir, flags);
+            if is_dir {
+                names.extend_from_slice(name);
+                names.push(0);
+            }
+        });
+        if !ok {
+            return false;
+        }
+        if stop {
+            return true;
+        }
+        levels.push(start);
+        // The next folder: the last name of the deepest level that has one left.
+        loop {
+            let Some(&from) = levels.last() else {
+                return true;
+            };
+            if names.len() > from {
+                break;
+            }
+            levels.pop();
+            if levels.is_empty() {
+                return true;
+            }
+            dir.pop();
+        }
+        let from = levels[levels.len() - 1];
+        let end = names.len() - 1;
+        let at = names[from..end]
+            .iter()
+            .rposition(|&b| b == 0)
+            .map_or(from, |z| from + z + 1);
+        dir.push(std::ffi::OsStr::from_bytes(&names[at..end]));
+        names.truncate(at);
+    }
 }
 
 /// What git says of `path` with no program started: `NotARepo` only when neither the folder, nor anything inside it,
@@ -403,31 +477,16 @@ pub fn git_of_folder(path: &str) -> GitAnswer {
             None => break,
         }
     }
-    let mut seen = 0;
-    let mut stack = vec![(std::path::PathBuf::from(path), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        let mut found = false;
-        let mut subs: Vec<std::path::PathBuf> = Vec::new();
-        let mut too_deep = false;
-        let ok = crate::sys::each_entry(&dir, false, &mut |name, is_dir, _| {
-            seen += 1;
-            if seen > SCAN_ENTRIES || name == b".git" {
-                found = true;
-            }
-            if is_dir {
-                if depth + 1 >= SCAN_DEPTH {
-                    too_deep = true;
-                } else {
-                    subs.push(dir.join(std::ffi::OsStr::from_bytes(name)));
-                }
-            }
-        });
-        if !ok || found || too_deep {
-            return GitAnswer::Unknown;
-        }
-        stack.extend(subs.into_iter().map(|d| (d, depth + 1)));
+    let mut found = false;
+    let whole = scan_tree(path, false, &mut |_, name, _, _| {
+        found = name == b".git";
+        found
+    });
+    if whole && !found {
+        GitAnswer::NotARepo
+    } else {
+        GitAnswer::Unknown
     }
-    GitAnswer::NotARepo
 }
 
 /// `uchg`, `uappnd` (user) and `schg`, `sappnd` (system) file flags: each forbids removal. `sunlnk` has no value
@@ -464,27 +523,15 @@ pub fn flagged_in(path: &str) -> Vec<String> {
     if !m.is_dir() {
         return out;
     }
-    let mut seen = 0;
-    let mut stack = vec![std::path::PathBuf::from(path)];
-    while let Some(dir) = stack.pop() {
-        let mut over = false;
-        let ok = crate::sys::each_entry(&dir, true, &mut |name, is_dir, flags| {
-            seen += 1;
-            over |= seen > SCAN_ENTRIES;
-            if !is_dir && !forbids_removal(flags) {
-                return;
-            }
+    let whole = scan_tree(path, true, &mut |dir, name, _, flags| {
+        if forbids_removal(flags) {
             let child = dir.join(std::ffi::OsStr::from_bytes(name));
-            if forbids_removal(flags) {
-                out.push(child.to_string_lossy().into_owned());
-            }
-            if is_dir {
-                stack.push(child);
-            }
-        });
-        if !ok || over {
-            return vec![path.to_string()];
+            out.push(child.to_string_lossy().into_owned());
         }
+        false
+    });
+    if !whole {
+        return vec![path.to_string()];
     }
     out
 }
@@ -495,6 +542,8 @@ pub fn flagged_in(path: &str) -> Vec<String> {
 pub struct Taken {
     pub look: Look,
     owners: Option<Owners>,
+    /// The user's own protected entries, joined again to each new reading of the processes.
+    own: Option<Vec<String>>,
     /// Set while the processes are not read yet (see `take_owners_look`): the user's own protected entries, which the
     /// shipped ones read from the process list are joined to once it is read.
     pending: Option<Option<Vec<String>>>,
@@ -524,11 +573,38 @@ impl Taken {
             return;
         };
         let p = read_processes(uid, &mut kept.procs);
-        self.look.protected = joined_protected(&own, &p.procs, &self.look.home);
+        self.take_processes(&own, p);
+    }
+
+    fn take_processes(&mut self, own: &Option<Vec<String>>, p: Processes) {
+        self.look.protected = joined_protected(own, &p.procs, &self.look.home);
         self.look.cwds = p.cwds;
         self.look.open_paths = p.open_paths;
         self.look.unreadable_may_be_in = p.unreadable_may_be_in;
         self.look.procs = p.procs;
+    }
+
+    /// Reads the processes, working folders, command lines and open files again, all of them: nothing kept from an
+    /// earlier read answers, so a process that moved in since is seen.
+    fn read_again(&mut self, uid: u32) {
+        self.pending = None;
+        let mut p = read_processes(uid, &mut LookReader::default());
+        full_lines(p.procs.iter_mut().flatten(), uid);
+        let own = self.own.take();
+        self.take_processes(&own, p);
+        self.own = own;
+    }
+}
+
+/// Puts the whole command line on each process of `uid`, read through one buffer.
+fn full_lines<'a>(procs: impl Iterator<Item = &'a mut ProcRef>, uid: u32) {
+    let mut buf = Vec::new();
+    for p in procs.filter(|p| p.uid == uid) {
+        if crate::sys::kern_procargs_into(p.pid, &mut buf) {
+            if let Some(line) = crate::readings::parse_procargs(&buf) {
+                p.command = line;
+            }
+        }
     }
 }
 
@@ -571,6 +647,18 @@ pub fn take_look(
     take_look_with(paths, kept, now_ms, boot_ms, uid, claude_config, &conf)
 }
 
+/// The temp folders as they resolve: the user's, `/private/tmp` and Claude's scratch root (`lowTempRoots` of
+/// `src/judge.mjs`). Low space shortens the idle time only inside them.
+pub fn temp_places() -> Vec<String> {
+    let user = crate::sys::user_temp_dir();
+    [user, Some("/tmp".into()), Some(crate::run::scratch_root())]
+        .into_iter()
+        .flatten()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// Takes the look: the clock, the processes, the session readers, the boards, the protected list and the folders no
 /// rule reaches.
 pub fn take_look_with(
@@ -593,6 +681,8 @@ pub fn take_look_with(
             boot_ms,
             idle_days: crate::judge::DEFAULT_IDLE_DAYS,
             low_space: false,
+            temp_roots: temp_places(),
+            idle_set: false,
             user_id: uid,
             owners_readable: owners.is_some(),
             cwds: p.cwds,
@@ -607,6 +697,7 @@ pub fn take_look_with(
             marks: Default::default(),
         },
         owners,
+        own: conf.protected.clone(),
         pending: None,
     }
 }
@@ -631,6 +722,7 @@ pub fn take_owners_look(
             boot_ms,
             idle_days: crate::judge::DEFAULT_IDLE_DAYS,
             low_space: false,
+            temp_roots: temp_places(),
             user_id: uid,
             owners_readable: owners.is_some(),
             home: Some(paths.home.clone()),
@@ -639,6 +731,7 @@ pub fn take_owners_look(
             ..Look::default()
         },
         owners,
+        own: conf.protected.clone(),
         pending: Some(conf.protected.clone()),
     }
 }
@@ -705,16 +798,15 @@ pub fn judge_plain_asked(
     (out.verdict, out.question)
 }
 
-/// The verdict of the `session-scratch` rule for the folder at `path`: its owner is asked with the folder's name as the
-/// session id (and as the short scratch number inside the `s` group), as `scratchCandidates` names them.
-pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
+/// A session scratch folder as its owner readers are asked about it.
+fn scratch_item(path: &str) -> OwnerItem {
     let p = std::path::Path::new(path);
     let name = p.file_name().map(|n| n.to_string_lossy().to_string());
     let group = p
         .parent()
         .and_then(|g| g.file_name())
         .map(|n| n.to_string_lossy().to_string());
-    let item = OwnerItem {
+    OwnerItem {
         path: path.to_string(),
         id: name.clone(),
         short_scratch: if group.as_deref() == Some("s") {
@@ -723,7 +815,13 @@ pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
             None
         },
         ..OwnerItem::default()
-    };
+    }
+}
+
+/// The verdict of the `session-scratch` rule for the folder at `path`: its owner is asked with the folder's name as the
+/// session id (and as the short scratch number inside the `s` group), as `scratchCandidates` names them.
+pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
+    let item = scratch_item(path);
     let owner = taken
         .owners
         .as_mut()
@@ -764,7 +862,7 @@ pub fn judge_temp_asked(taken: &mut Taken, path: &str, rule: &str) -> (Verdict, 
     // A session that is over lets an entry go at once, but not while something in it changed in the last 10 minutes.
     let cutoff = match age {
         TempAge::Over => taken.look.now_ms - 600_000,
-        _ => crate::temprules::cutoff_ms(&age, &taken.look),
+        _ => crate::temprules::cutoff_ms(&age, &taken.look, path),
     };
     let mut walk = walk_entry(path, cutoff, taken.look.user_id, &[]);
     // The file flags are read last, only for an entry that may go.
@@ -808,6 +906,28 @@ pub struct Judging {
     boot_ms: i64,
     /// A test's answer for the process list: no process runs and none is unreadable (Linux cannot read processes).
     no_processes: bool,
+    /// The items of the rules the walk does not list on its own.
+    extras: crate::extrarules::Extras,
+    /// Whether this judge finds the extra items at all (the engine's loop does).
+    with_extras: bool,
+    /// The disk is under the low mark, as read when the extra items were found.
+    low: bool,
+    /// Claude's scratch root, as it resolves: its own folders are group folders, never items.
+    scratch_root: Option<String>,
+    /// The folders that hold items with rules of their own, as they resolve: the temp places and the boards' folders.
+    held: Vec<String>,
+    /// The temp places, each with the temp rule whose idle days hold inside it; the narrower place first.
+    places: Vec<(String, &'static str)>,
+    /// A test's answer for the low mark, in place of the disk's.
+    low_planted: Option<bool>,
+    /// A test's clock: this much later than the real one.
+    ahead_ms: i64,
+    /// When the processes were last read again for a removal.
+    fresh_at: Option<std::time::Instant>,
+    /// The `idleDays` mark of each rule that has one, as `rules.json` left them at this walk's look.
+    idle_marks: HashMap<String, i64>,
+    /// The rules whose `idleDays` the user set in `rules.json`: low space never shortens it.
+    idle_set: std::collections::HashSet<String>,
 }
 
 impl Judging {
@@ -828,12 +948,49 @@ impl Judging {
             plain: HashMap::new(),
             boot_ms: crate::sys::boot_ms().unwrap_or(0),
             no_processes: false,
+            extras: Default::default(),
+            low: false,
+            low_planted: None,
+            ahead_ms: 0,
+            fresh_at: None,
+            idle_marks: HashMap::new(),
+            idle_set: Default::default(),
+            held: Vec::new(),
+            places: Vec::new(),
+            scratch_root: std::fs::canonicalize(crate::run::scratch_root())
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            with_extras: false,
         }
     }
 
     /// Plants an empty, readable process list in each look, for a test on a machine that cannot read processes.
     pub fn with_no_processes(mut self) -> Judging {
         self.no_processes = true;
+        self
+    }
+
+    /// Says whether space is low, for a test, in place of the disk's own answer.
+    pub fn with_low_space(mut self, low: bool) -> Judging {
+        self.low_planted = Some(low);
+        self
+    }
+
+    /// Takes `root` for Claude's scratch root, for a test.
+    pub fn with_scratch_root(mut self, root: &str) -> Judging {
+        self.scratch_root = Some(root.to_string());
+        self
+    }
+
+    /// Takes each look this much later than the real clock (a test makes a new folder old so).
+    pub fn with_clock_ahead_ms(mut self, ahead_ms: i64) -> Judging {
+        self.ahead_ms = ahead_ms;
+        self
+    }
+
+    /// Also finds and judges the items of the rules the walk does not list on its own.
+    pub fn with_extras(mut self) -> Judging {
+        self.with_extras = true;
         self
     }
 
@@ -869,7 +1026,8 @@ impl Judging {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+            .unwrap_or(0)
+            + self.ahead_ms;
         // The backstop is the later of the last restart and the idle days, as in Node: a folder unchanged since the
         // restart may go. A boot time left at 0 kept every folder that changed within the idle days.
         let conf = match self.dir.as_deref() {
@@ -885,6 +1043,57 @@ impl Judging {
             protected: shipped,
             ..conf
         };
+        self.fresh_at = None;
+        let user = self.dir.as_deref().and_then(|d| {
+            crate::lookconf::read_json(&d.join("rules.json"))
+                .ok()
+                .flatten()
+        });
+        self.idle_set = crate::rulejudge::rules()
+            .iter()
+            .filter(|r| {
+                user.as_ref()
+                    .and_then(|u| u.get(&r.name)?.get("marks")?.get("idleDays"))
+                    .and_then(crate::json::Json::as_f64)
+                    .is_some()
+            })
+            .map(|r| r.name.clone())
+            .collect();
+        let real = |p: &str| {
+            std::fs::canonicalize(p)
+                .map_or_else(|_| p.to_string(), |c| c.to_string_lossy().into_owned())
+        };
+        let boards = self
+            .dir
+            .as_deref()
+            .map(|d| read_conf(d).boards)
+            .unwrap_or_default();
+        self.held = temp_places();
+        self.held.extend(
+            boards
+                .iter()
+                .flat_map(|b| std::iter::once(&b.worktrees).chain(b.work.iter()))
+                .map(|p| real(p)),
+        );
+        self.places = [
+            (self.scratch_root.clone(), "session-scratch"),
+            (
+                crate::sys::user_temp_dir().map(|p| real(&p)),
+                "temp-entries",
+            ),
+            (Some(real("/tmp")), "private-tmp-folders"),
+        ]
+        .into_iter()
+        .filter_map(|(root, rule)| Some((root?, rule)))
+        .collect();
+        self.idle_marks = crate::rules::folder_entries(user.as_ref())
+            .0
+            .iter()
+            .filter_map(|e| {
+                let days = e.marks.as_ref()?.get("idleDays")?.as_int()?;
+                Some((e.name.clone(), days))
+            })
+            .collect();
         self.taken = Some(take(
             &self.paths,
             &mut self.kept,
@@ -894,6 +1103,10 @@ impl Judging {
             self.claude_config.as_deref(),
             &conf,
         ));
+        // Under the low mark a folder in a temp folder takes the low-space idle time, as in Node.
+        if let Some(t) = self.taken.as_mut() {
+            t.look.low_space = self.low_planted.unwrap_or_else(crate::sys::disk_is_low);
+        }
     }
 
     /// Reads the processes into the look when a folder is about to be asked and they are not read yet.
@@ -906,6 +1119,57 @@ impl Judging {
                 t.look.open_paths = Some(Default::default());
                 t.look.unreadable_may_be_in = false;
             }
+        }
+    }
+}
+
+impl crate::index::Facts for Judging {
+    fn now_ms(&self) -> i64 {
+        crate::log::now_ms() + self.ahead_ms
+    }
+
+    fn context(&mut self) -> u64 {
+        let file = |name: &str| {
+            self.dir
+                .as_deref()
+                .and_then(|d| fs::read_to_string(d.join(name)).ok())
+                .unwrap_or_default()
+        };
+        let low = self.low_planted.unwrap_or_else(crate::sys::disk_is_low);
+        // Another build may judge differently, so the program's own file is part of the context.
+        let build = std::env::current_exe()
+            .and_then(fs::metadata)
+            .map(|m| {
+                (
+                    m.len(),
+                    std::os::unix::fs::MetadataExt::mtime(&m),
+                    std::os::unix::fs::MetadataExt::ino(&m),
+                )
+            })
+            .unwrap_or_default();
+        crate::owners::fnv1a(&format!(
+            "{build:?}\0{}\0{}\0{}\0{low}\0{}",
+            self.boot_ms / 600_000,
+            file("rules.json"),
+            file("settings.json"),
+            self.with_extras,
+        ))
+    }
+
+    fn owner_mark(&mut self, path: &str, rule: Option<&str>) -> u8 {
+        let Some(owners) = self.taken.as_mut().and_then(|t| t.owners.as_mut()) else {
+            return 0;
+        };
+        let answer = if rule == Some("session-scratch") {
+            owners.ask_item(&scratch_item(path))
+        } else {
+            owners.ask(path)
+        };
+        match answer {
+            OwnerAnswer::Unknown => 1,
+            OwnerAnswer::Mine { .. } => 2,
+            OwnerAnswer::Over { .. } => 3,
+            OwnerAnswer::NotMine => 4,
         }
     }
 }
@@ -948,11 +1212,16 @@ impl crate::run::Judge for Judging {
             taken.procs_readable(),
             &entries,
             boot,
-            look.low_space,
+            false,
         ))
     }
 
+    fn low_space(&self) -> bool {
+        self.taken.as_ref().is_some_and(|t| t.look.low_space)
+    }
+
     fn end(&mut self) {
+        self.fresh_at = None;
         self.taken = None;
         self.fresh = false;
         self.kept.procs = Default::default();
@@ -966,30 +1235,156 @@ impl crate::run::Judge for Judging {
         self.ask_asked(path).0
     }
 
+    fn find_extra(&mut self) -> Vec<(String, &'static str)> {
+        if !self.with_extras {
+            return Vec::new();
+        }
+        if self.taken.is_none() {
+            self.begin_with(take_look_with);
+        }
+        self.read_procs();
+        let user = self.dir.as_deref().and_then(|d| {
+            crate::lookconf::read_json(&d.join("rules.json"))
+                .ok()
+                .flatten()
+        });
+        let (entries, _) = crate::rules::folder_entries(user.as_ref());
+        let repo_roots = entries
+            .iter()
+            .find_map(|e| e.marks.as_ref()?.get("repoRoots")?.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mark = |rule: &str, name: &str| {
+            entries
+                .iter()
+                .find(|e| e.name == rule)
+                .and_then(|e| e.marks.as_ref()?.get(name))
+        };
+        let text = |rule: &str, name: &str| {
+            mark(rule, name)
+                .and_then(crate::json::Json::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let test_dirs = text("test-folders", "testDirs");
+        let module_dirs = text("module-caches", "moduleCacheDirs");
+        let boards = self
+            .dir
+            .as_deref()
+            .map(|d| read_conf(d).boards)
+            .unwrap_or_default();
+        let low = self.low_planted.unwrap_or_else(crate::sys::disk_is_low);
+        let Some(t) = self.taken.as_mut() else {
+            return Vec::new();
+        };
+        // With the records unreadable no board folder is found, as in Node.
+        let (mut works, mut worktrees) = (Vec::new(), Vec::new());
+        if t.owners.is_some() {
+            works = boards.iter().filter_map(|b| b.work.clone()).collect();
+            worktrees = boards.iter().map(|b| b.worktrees.clone()).collect();
+        }
+        // A cache or a checkout is in use when a process names it, so every one of the user's command lines is read
+        // whole; the loop's own reading holds only some of them.
+        full_lines(t.look.procs.iter_mut().flatten(), self.uid);
+        let owners = t.owners.as_ref();
+        let names_run = |p: &str| owners.is_some_and(|o| o.board_names(p));
+        let sources = crate::extrarules::Sources {
+            test_dirs: &test_dirs,
+            module_dirs: &module_dirs,
+            playwright_root: Some(format!("{}/Library/Caches/ms-playwright", self.paths.home)),
+            works,
+            worktrees,
+            names_run: &names_run,
+            home: &self.paths.home,
+            registry: &self.paths.registry,
+            repo_roots: &repo_roots,
+            uid: self.uid,
+            on: entries
+                .iter()
+                .filter(|e| e.on)
+                .map(|e| e.name.clone())
+                .collect(),
+        };
+        // Only these rules read the low space mark here; the cached look of the other rules stays as it was.
+        let found = self.extras.find(&sources, &t.look);
+        self.low = low;
+        found
+    }
+
+    fn recheck_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        self.read_procs();
+        let stale = self.fresh_at.is_none_or(|at| at.elapsed() >= FRESH_FOR);
+        if stale && !self.no_processes {
+            if let Some(t) = self.taken.as_mut() {
+                // Dated from before the read, so a slow read is not counted as young.
+                self.fresh_at = Some(std::time::Instant::now());
+                t.read_again(self.uid);
+            }
+        }
+        let (verdict, question) = self.ask_rule(path, rule);
+        // A scratch numbers row kept from before the restart never lets a folder go alone.
+        let numbered = rule == Some("session-scratch")
+            && std::path::Path::new(path)
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|g| g == "s");
+        if matches!(verdict, Verdict::Remove(_))
+            && numbered
+            && self
+                .kept
+                .transcripts
+                .as_ref()
+                .is_some_and(|t| t.borrow_mut().drop_saved())
+        {
+            return (Verdict::keep("its session records are being read again"), 1);
+        }
+        // The gate every rule passes on its way to a removal, whatever its own checks read.
+        if let (Verdict::Remove(_), Some(t)) = (&verdict, self.taken.as_ref()) {
+            let held = match (t.look.cwds.as_ref(), t.look.procs.as_ref()) {
+                (Some(cwds), Some(procs)) => {
+                    crate::ownnow::in_use(path, cwds, procs.iter().map(|p| p.command.as_str()))
+                }
+                _ => (!self.no_processes).then_some("processes could not be checked"),
+            };
+            if let Some(why) = held {
+                return (Verdict::keep(why), 1);
+            }
+        }
+        (verdict, question)
+    }
+
     fn ask_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
         self.read_procs();
-        if rule == Some("session-scratch") {
-            if let Some(t) = self.taken.as_mut() {
-                return judge_scratch_asked(t, path);
-            }
+        let real = std::fs::canonicalize(path)
+            .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
+        let place = self.place_of(&real);
+        // A folder no rule matches in a temp place waits as that place's own entries do.
+        let marks_of = match rule {
+            None | Some("no-rule-folder") => place.or(rule),
+            _ => rule,
+        };
+        let days = marks_of.and_then(|r| self.idle_marks.get(r).copied());
+        // Idle days the user set, on the rule or on the temp place, are never shortened by low space.
+        let set = [rule, place]
+            .into_iter()
+            .flatten()
+            .any(|r| self.idle_set.contains(r));
+        if let Some(t) = self.taken.as_mut() {
+            t.look.idle_days = days.unwrap_or(crate::judge::DEFAULT_IDLE_DAYS);
+            t.look.idle_set = set;
         }
-        if let Some(r @ ("temp-entries" | "private-tmp-folders")) = rule {
-            if let Some(t) = self.taken.as_mut() {
-                return judge_temp_asked(t, path, r);
-            }
+        // The gates every rule passes, whatever judges it: the protected list, the folders no rule reaches, and a folder
+        // that holds items with rules of their own.
+        let out = self
+            .protected_gate(path)
+            .or_else(|| self.never_gate(path))
+            .or_else(|| self.holds_gate(&real, rule))
+            .unwrap_or_else(|| self.ask_ruled(path, rule));
+        if let Some(t) = self.taken.as_mut() {
+            t.look.idle_days = crate::judge::DEFAULT_IDLE_DAYS;
+            t.look.idle_set = false;
         }
-        if rule == Some("plain-copies") {
-            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.get(path)) {
-                let git = crate::gitcli::GitCli::new(repo);
-                // The plain-copy judge is the whole rule: no other folder judge speaks for a copy.
-                return judge_plain_asked(t, path, &git);
-            }
-        }
-        let (verdict, question) = self.ask_asked(path);
-        match rule {
-            Some(r) => (crate::rulejudge::gate_folder(r, verdict), question),
-            None => (verdict, question),
-        }
+        out
     }
 
     fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
@@ -1007,6 +1402,127 @@ impl crate::run::Judge for Judging {
                 ),
                 &crate::judge::Look::default(),
             ),
+        }
+    }
+}
+
+/// How long one fresh read of the processes serves the removals of a batch.
+const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl Judging {
+    /// A keep when the protected list names the folder, what holds it or what is inside it, links followed; also when
+    /// that list cannot be read.
+    fn protected_gate(&self, path: &str) -> Option<(Verdict, u8)> {
+        let look = &self.taken.as_ref()?.look;
+        let real = std::fs::canonicalize(path).ok();
+        let real = real.as_deref().and_then(std::path::Path::to_str);
+        for p in [Some(path), real].into_iter().flatten() {
+            match crate::judge::protected_hit(look, Some(p), "") {
+                Err(()) => return Some((Verdict::keep("the protected list cannot be read"), 5)),
+                Ok(Some(hit)) => {
+                    return Some((Verdict::keep(&format!("it is protected ({hit})")), 5))
+                }
+                Ok(None) => {}
+            }
+        }
+        None
+    }
+
+    /// A keep when the folder is in, is or holds a folder no rule reaches.
+    fn never_gate(&self, path: &str) -> Option<(Verdict, u8)> {
+        let look = &self.taken.as_ref()?.look;
+        crate::judge::never_reached(path, &look.never_reached)
+            .map(|name| (Verdict::Keep(format!("no rule reaches {name}")), 0))
+    }
+
+    /// The temp rule of the temp place `real` is inside.
+    fn place_of(&self, real: &str) -> Option<&'static str> {
+        let p = std::path::Path::new(real);
+        self.places
+            .iter()
+            .find(|(root, _)| p != std::path::Path::new(root) && p.starts_with(root))
+            .map(|(_, rule)| *rule)
+    }
+
+    /// A keep, under the rules that take a folder whole for its age alone, when it holds a temp place, a board's folder
+    /// or a plain copy, or is a group folder of the scratch root: what is inside has rules of its own.
+    fn holds_gate(&self, real: &str, rule: Option<&str>) -> Option<(Verdict, u8)> {
+        if !matches!(
+            rule,
+            None | Some("no-rule-folder" | "temp-entries" | "private-tmp-folders")
+        ) {
+            return None;
+        }
+        let p = std::path::Path::new(real);
+        let group = self
+            .scratch_root
+            .as_deref()
+            .is_some_and(|s| p.parent() == Some(std::path::Path::new(s)));
+        let holds = self
+            .held
+            .iter()
+            .chain(self.scratch_root.iter())
+            .chain(self.plain.keys())
+            .any(|h| std::path::Path::new(h).starts_with(p));
+        (group || holds).then(|| {
+            (
+                Verdict::keep("it holds folders that have their own rules"),
+                0,
+            )
+        })
+    }
+
+    /// The verdict of the rule that found the folder.
+    fn ask_ruled(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        use crate::run::Judge as _;
+        if let Some(t) = self.taken.as_mut() {
+            let was = std::mem::replace(&mut t.look.low_space, self.low);
+            let extra = self.extras.judge_as(path, rule.unwrap_or(""), &t.look);
+            t.look.low_space = was;
+            if let Some(v) = extra {
+                return (crate::rulejudge::gate_folder(rule.unwrap_or(""), v), 0);
+            }
+        }
+        if rule == Some("session-scratch") {
+            if let Some(t) = self.taken.as_mut() {
+                return judge_scratch_asked(t, path);
+            }
+        }
+        if let Some(r @ ("temp-entries" | "private-tmp-folders")) = rule {
+            if let Some(t) = self.taken.as_mut() {
+                return judge_temp_asked(t, path, r);
+            }
+        }
+        if rule == Some("plain-copies") {
+            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.get(path)) {
+                let git = crate::gitcli::GitCli::new(repo);
+                // The plain-copy judge is the whole rule: no other folder judge speaks for a copy.
+                return judge_plain_asked(t, path, &git);
+            }
+        }
+        // A board's folder is asked the owner questions, as in Node: under the low mark its idle days are shorter, and
+        // its reason names the rule.
+        let board = rule.filter(|r| crate::extrarules::BOARD_RULES.contains(r));
+        let low = self.low;
+        let was = self
+            .taken
+            .as_mut()
+            .filter(|_| board.is_some())
+            .map(|t| std::mem::replace(&mut t.look.low_space, low));
+        let (mut verdict, question) = self.ask_asked(path);
+        if let (Some(was), Some(t)) = (was, self.taken.as_mut()) {
+            t.look.low_space = was;
+        }
+        if let Some(r) = board {
+            if let Verdict::Remove(why) = &verdict {
+                let about = crate::rulejudge::rule(r).map_or("", |x| x.about.as_str());
+                let tail = why.split_once("; ").map_or("", |(_, t)| t);
+                verdict = Verdict::Remove(format!("rule {r}: {about}; {tail}"));
+            }
+        }
+        match rule {
+            Some(r) => (crate::rulejudge::gate_folder(r, verdict), question),
+            None => (verdict, question),
         }
     }
 }

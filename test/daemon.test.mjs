@@ -1024,13 +1024,41 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 	}
 });
 
+test("recheck: a process started after the walk's look that names a folder keeps it: the processes are read again before the removal", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "recheck-"));
+	const root = realpathSync(makeTempDir(join(tmpdir(), "recheck-root-")));
+	for (const name of ["busy", "idle"]) mkdirSync(join(root, name));
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	noteSessionEnd(dir, spawnSync("/usr/bin/true").pid);
+	// It names the folder in its command line only, with no file or working folder there: the open-file list cannot see it.
+	const worker = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", join(root, "busy")], { stdio: "ignore" });
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const canary = { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
+	const lines = [];
+	// The walk's own look saw no process at all, as one taken before the process moved in.
+	const look = async () => ({ cwds: [], openPaths: [], procs: [], owners: [() => "yes"] });
+	const engine = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [root], look, marks: { ...MARKS, diskLowPct: 100 }, log: (o) => lines.push(o), guards, canary });
+	try {
+		await waitFor(() => !existsSync(join(root, "idle")) || lines.some((o) => o.stop), 100_000);
+	} finally {
+		worker.kill();
+		process.emit("SIGTERM");
+		await engine;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	assert.equal(existsSync(join(root, "idle")), false);
+	assert.equal(existsSync(join(root, "busy")), true, "a folder a process names is not removed");
+});
+
 test("heavy-trial-daemon: the running engine logs a heavy trial line on its first tick, with the real rules, and one more only after 10 minutes", async () => {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	const dir = mkdtempSync(join(tmpdir(), "heavy-daemon-"));
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const lines = [];
-	const running = runDaemon({ dir, log: (o) => lines.push(o), guards, canary: { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} } });
+	const running = runDaemon({ dir, log: (o) => lines.push(o), guards, heavy: true, canary: { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} } });
 	try {
 		await waitFor(() => lines.some((o) => o.heavyTrial), 90_000);
 	} catch (e) {

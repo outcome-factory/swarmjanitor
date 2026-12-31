@@ -250,9 +250,9 @@ function fill() {
 
 const devCtx = { goBin: GO };
 
-test("dev-caches: the macOS list is the ten caches", () => {
+test("dev-caches: the macOS list is the eleven caches", () => {
 	const at = (p) => join(process.env.HOME, p);
-	const want = [".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build", "go/pkg/mod", "Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface"];
+	const want = [".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build", "go/pkg/mod", "Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface/hub", "Library/Caches/Homebrew"];
 	assert.deepEqual(dirs, want.map(at));
 	assert.equal(platform.goModCacheDir({ GOMODCACHE: "/m" }), "/m");
 	assert.equal(platform.goModCacheDir({ GOPATH: "/g:/h" }), join("/g", "pkg", "mod"));
@@ -407,6 +407,17 @@ test("dev-caches: an npm cache stays while npm runs, even when idle, and goes wh
 	assert.equal(running.get(gh).act, "remove", "a cache of another tool is not held by npm");
 	const quiet = await sweep(devCaches, devCtx, quietLook({ procs: [{ started: 0, command: "/usr/bin/vim notes.txt" }] }));
 	assert.equal(quiet.get(npmCache).act, "remove");
+});
+
+test("dev-caches: the Homebrew cache stays while brew runs, however its shell or ruby starts it", async () => {
+	fill();
+	const idle = new Date(Date.now() - 2 * 3_600_000);
+	const brewCache = dirs.find((d) => d.endsWith("/Library/Caches/Homebrew"));
+	for (const p of [join(brewCache, "sub", "f"), join(brewCache, "sub"), brewCache]) utimesSync(p, idle, idle);
+	for (const command of ["/bin/bash -p /opt/homebrew/Library/Homebrew/brew.sh install x", "/opt/ruby/bin/ruby -W1 --disable=gems /opt/homebrew/Library/Homebrew/brew.rb install x"]) {
+		const v = await sweep(devCaches, devCtx, quietLook({ procs: [{ started: 0, command }] }));
+		assert.equal(v.get(brewCache).keep, "a program that makes it again is running", command);
+	}
 });
 
 test("dev-caches: a cache written 3 minutes ago stays, since its tool makes it again at once", async () => {

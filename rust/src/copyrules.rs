@@ -56,6 +56,7 @@ pub fn inspect(path: &str, cutoff: i64, uid: u32) -> Result<Seen, String> {
     let mut stack = vec![(std::path::PathBuf::from(path), top.clone(), false)];
     while let Some((at, st, in_git)) = stack.pop() {
         if changed_all(&st) >= cutoff {
+            crate::due::note(changed_all(&st), cutoff);
             return Err(TOO_YOUNG.into());
         }
         if st.dev() != top.dev() {
@@ -141,7 +142,7 @@ pub fn judge_scratch(path: &str, owner: &OwnerAnswer, look: &Look) -> (Verdict, 
         OwnerAnswer::Over { .. } => true,
         OwnerAnswer::NotMine => false,
     };
-    let cutoff = if over { i64::MAX } else { backstop(look) };
+    let cutoff = if over { i64::MAX } else { backstop(look, path) };
     let seen = match inspect(path, cutoff, look.user_id) {
         Ok(s) => s,
         Err(why) => return (Verdict::Keep(why), 7),

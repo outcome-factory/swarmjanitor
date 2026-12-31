@@ -421,12 +421,12 @@ test("the shared /tmp: an idle folder of this user goes; one in use, the scratch
 	mkdirSync(scratchRoot);
 	const userTemp = join(at("holder"), "T");
 	mkdirSync(userTemp);
-	// Loose folders only: a file and a link are not found.
+	// Loose folders and files; a link is not found.
 	writeFileSync(at("note.txt"), "x");
 	symlinkSync(root, at("link"));
 	const own = await shared(root, { now: Date.now() + 31 * DAY, ctx: { skip: [scratchRoot, userTemp] }, look: { openPaths: [join(at("busy-y"), "f")] } });
-	assert.deepEqual(own.found.sort(), ["busy-y", "idle-x"], "the scratch root, the user temp folder, files and links are not candidates");
-	assert.deepEqual(own.goes, ["idle-x"]);
+	assert.deepEqual(own.found.sort(), ["busy-y", "idle-x", "note.txt"], "the scratch root, the user temp folder and links are not candidates");
+	assert.deepEqual(own.goes.sort(), ["idle-x", "note.txt"]);
 	assert.deepEqual(own.kept, { [HELD_OPEN]: 1 });
 	assert.ok(existsSync(scratchRoot) && existsSync(userTemp));
 	// The shared root is the system's: the folders of another user are never found.
@@ -462,4 +462,12 @@ test("no-rule-folder: a folder of a session that is over stays while something i
 	const ask = (now) => user(root, { now, ctx: { bootMs: Date.now() - HOUR }, look: { owners: [() => "yes"] } });
 	assert.deepEqual((await ask(Date.now() + 2 * 60_000)).kept, { "changed too recently": 1 });
 	assert.deepEqual((await ask(Date.now() + 20 * 60_000)).goes, ["copy"]);
+});
+
+test("an entry with a process working inside it and no open file stays", async () => {
+	const { root, at } = scene(["inside", "gone"]);
+	mkdirSync(join(at("inside"), "deep"), { recursive: true });
+	utimesSync(at("inside"), new Date(0), new Date(0));
+	const r = await unlisted(root, { look: { cwds: [join(at("inside"), "deep")], openPaths: [] } });
+	assert.deepEqual([r.goes, r.kept], [["gone"], { "a process works inside it": 1 }]);
 });

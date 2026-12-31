@@ -124,12 +124,15 @@ fn a_package_folder_three_levels_deep_in_a_separate_clone_goes_and_the_unsaved_f
 }
 
 #[test]
-fn the_main_checkout_of_a_repository_the_app_works_in_is_never_read() {
+fn the_main_checkout_of_a_repository_the_app_works_in_is_read_for_deep_kinds_only() {
     let w = world("worked");
     let nm = format!("{}/code/app/a/node_modules", w.home);
     fs::create_dir_all(&nm).unwrap();
     fs::write(format!("{nm}/.package-lock.json"), "{}").unwrap();
-    assert!(found(&w, &["node_modules"]).is_empty());
+    assert!(found(&w, &[]).is_empty());
+    let all = found(&w, &["node_modules"]);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].deep.as_deref(), Some("node_modules"));
     let _ = fs::remove_dir_all(&w.root);
 }
 
@@ -219,6 +222,11 @@ fn a_folder_that_holds_a_git_repository_keeps_it() {
     }
     let r = &found(&w, &["node_modules"])[0];
     assert!(why(&judge_idle_node_modules(r, &git(), &look())).contains("holds a git repository"));
+    // The question before git reads no folder through, so it cannot see the repository; the other checks still keep.
+    assert!(goes(&keeps_unread(r, &git(), &look(), true)));
+    let mut g = git();
+    g.ignored = Some(false);
+    assert!(why(&keeps_unread(r, &g, &look(), true)).contains("not ignored by git"));
     let _ = fs::remove_dir_all(&w.root);
 }
 
@@ -319,5 +327,34 @@ fn each_deep_folder_belongs_to_one_rule_only() {
     want.sort();
     assert_eq!(a, vec![nm]);
     assert_eq!(b, want);
+    let _ = fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_cache_or_swift_build_written_in_the_last_10_minutes_keeps_it() {
+    let w = world("recent");
+    let tag = format!("{}/a/cache", w.clone);
+    fs::create_dir_all(&tag).unwrap();
+    fs::write(format!("{tag}/CACHEDIR.TAG"), CACHEDIR_SIGNATURE).unwrap();
+    let swift = format!("{}/b", w.clone);
+    fs::create_dir_all(format!("{swift}/.build")).unwrap();
+    fs::write(format!("{swift}/Package.swift"), "").unwrap();
+    let all = found(&w, &["cachedir", "swift"]);
+    assert_eq!(all.len(), 2, "{all:?}");
+    let l = look();
+    for r in &all {
+        assert!(goes(&judge_rebuildable_folder(r, &git(), &l)), "{r:?}");
+        // One file written a minute before the look.
+        let f = format!("{}/out", r.path);
+        fs::write(&f, "x").unwrap();
+        fs::File::open(&f)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(l.now_ms as u64 - 60_000))
+            .unwrap();
+        let v = judge_rebuildable_folder(r, &git(), &l);
+        assert!(why(&v).contains("last 10 minutes"), "{v:?}");
+        // Gone again, so the other folder is judged in a quiet checkout.
+        fs::remove_file(&f).unwrap();
+    }
     let _ = fs::remove_dir_all(&w.root);
 }

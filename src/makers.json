@@ -45,6 +45,7 @@
 		{ "rule": "chrome-copies", "app": "Chrome", "company": "Google" },
 		{ "rule": "claude-vm-images", "app": "Claude", "company": "Anthropic" },
 		{ "rule": "uv-cache-entries", "app": "uv", "company": "unknown" },
+		{ "match": "/caches/homebrew|(^|/)brew( |$)", "app": "Homebrew", "company": "Homebrew" },
 		{ "match": "/\\.cache/huggingface", "app": "Hugging Face", "company": "Hugging Face" },
 		{ "match": "/node_modules(/|$)", "app": "npm", "company": "npm", "fallback": true },
 		{ "match": "/\\.build(/|$)", "app": "Swift", "company": "Apple", "fallback": true },

@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CACHEDIR_SIGNATURE } from "../../../src/deepfolders.mjs";
 import { makeRepo, realLook } from "../rebuildables-fixtures.mjs";
@@ -20,6 +20,9 @@ export default {
 			writeFileSync(join(dir, "CACHEDIR.TAG"), `${CACHEDIR_SIGNATURE}\n# made by a tool\n`);
 			writeFileSync(join(dir, "x", "o"), "x".repeat(2048));
 			appendFileSync(exclude, `${rel}/\n`);
+			// Made days ago: a file written in the last 10 minutes would keep the folder.
+			const old = new Date(Date.now() - 3 * 86_400_000);
+			for (const f of ["x/o", "x", "CACHEDIR.TAG", ""]) utimesSync(join(dir, f), old, old);
 			return dir;
 		};
 		const finished = made("a/b/out-cache");

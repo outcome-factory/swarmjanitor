@@ -57,15 +57,18 @@ fn a_missing_cut_or_other_format_file_is_no_cache() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn quiet<'a>(hot: &'a mut dyn FnMut() -> bool, rest: &'a mut dyn FnMut()) -> Pacer<'a> {
-    Pacer::new(hot, rest)
+fn quiet<'a>(
+    level: &'a mut dyn FnMut() -> Option<i32>,
+    rest: &'a mut dyn FnMut(Duration),
+) -> Pacer<'a> {
+    Pacer::new(level, rest)
 }
 
 #[test]
 fn an_own_keep_before_its_time_holds_without_a_look_and_the_rest_are_asked() {
     let mut verdicts = read_verdicts(&fixture()).unwrap();
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut pacer = quiet(&mut hot, &mut rest);
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
+    let mut pacer = quiet(&mut level, &mut rest);
     let cands = vec![
         // until is far ahead: held, and its print reader is never called (it would say "other").
         cand("/w/own", Some("other")),
@@ -95,8 +98,8 @@ fn an_own_keep_before_its_time_holds_without_a_look_and_the_rest_are_asked() {
 #[test]
 fn an_own_keep_past_its_time_is_asked_when_its_print_changed_or_cannot_be_read() {
     let mut verdicts = read_verdicts(&fixture()).unwrap();
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut pacer = quiet(&mut hot, &mut rest);
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
+    let mut pacer = quiet(&mut level, &mut rest);
     let out = slow_pass(
         vec![cand("/w/aged", Some("changed"))],
         &mut verdicts,
@@ -121,33 +124,31 @@ fn a_repeat_slow_pass_over_the_same_items_asks_nothing_new() {
                 question: 5,
                 print: "p".into(),
                 until: NOW + 1,
-                ..Default::default()
+                extra: vec![("at".into(), NOW.to_string())],
             }),
         );
     }
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut pacer = quiet(&mut hot, &mut rest);
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
+    let mut pacer = quiet(&mut level, &mut rest);
     let cands = (0..1000).map(|i| cand(&format!("/w/r{i}"), None));
     let out = slow_pass(cands, &mut verdicts, NOW, &mut pacer);
     assert_eq!((out.cached, out.checked), (1000, 0));
 }
 
 #[test]
-fn the_slow_pass_waits_while_memory_is_hot() {
+fn the_slow_pass_goes_on_while_memory_is_critical() {
     let mut verdicts = Verdicts::default();
-    let mut hot_reads = 0;
-    let mut rests = 0;
-    {
-        // Hot for the first three questions, then cool.
-        let mut hot = || {
-            hot_reads += 1;
-            hot_reads <= 3
-        };
-        let mut rest = || rests += 1;
-        let mut pacer = quiet(&mut hot, &mut rest);
-        slow_pass(vec![cand("/w/a", None)], &mut verdicts, NOW, &mut pacer);
-    }
-    assert_eq!(rests, 3, "one rest for each hot answer before the item");
+    let mut waits = Vec::new();
+    let pass = {
+        let mut level = || Some(4);
+        let mut rest = |d: Duration| waits.push(d.as_millis());
+        let mut pacer = quiet(&mut level, &mut rest);
+        pacer.slice_ms = 0;
+        let both = vec![cand("/w/a", None), cand("/w/b", None)];
+        slow_pass(both, &mut verdicts, NOW, &mut pacer)
+    };
+    assert_eq!(pass.asked, ["/w/a", "/w/b"]);
+    assert_eq!(waits, [250], "one rest between the two items");
 }
 
 fn tree_with_repos(tag: &str) -> PathBuf {
@@ -177,8 +178,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     fs::create_dir_all(&state).unwrap();
     let cache = state.join("cache.json");
     fs::copy(fixture(), &cache).unwrap();
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut level = || None;
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -188,7 +188,6 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         cache_file: Some(cache.clone()),
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -231,18 +230,11 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
 }
 
 #[test]
-fn the_loop_walk_rests_while_memory_is_hot() {
+fn the_loop_walk_ends_while_memory_stays_critical() {
     let root = tree_with_repos("hotloop");
-    let mut asked = 0;
-    let mut rests = 0;
-    {
-        // Hot from the start for a few questions.
-        let mut hot = || {
-            asked += 1;
-            asked <= 4
-        };
-        let mut rest = || rests += 1;
-        let mut level = || None;
+    let text = {
+        let mut level = || Some(4);
+        let mut rest = |_: Duration| ();
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
             scratch_root: None,
@@ -252,7 +244,6 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             cache_file: None,
             owns_cache: false,
             look: None,
-            hot: &mut hot,
             level: &mut level,
             rest: &mut rest,
             events: None,
@@ -263,8 +254,9 @@ fn the_loop_walk_rests_while_memory_is_hot() {
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
-    }
-    assert_eq!(rests, 4);
+        String::from_utf8(log.into_inner()).unwrap()
+    };
+    assert!(text.contains("\"event\":\"walk\""), "{text}");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -330,8 +322,8 @@ fn look_keeps_answer_only_under_the_walks_look_and_rule_and_before_their_time() 
     };
     let run = |look: &str, low: bool| {
         let mut verdicts = read_cache(&file).unwrap().verdicts;
-        let (mut hot, mut rest) = (|| false, || ());
-        let mut pacer = quiet(&mut hot, &mut rest);
+        let (mut level, mut rest) = (|| None, |_: Duration| ());
+        let mut pacer = quiet(&mut level, &mut rest);
         let l = Look {
             look,
             keeps: &keeps,
@@ -353,8 +345,8 @@ fn look_keeps_answer_only_under_the_walks_look_and_rule_and_before_their_time() 
     assert_eq!(run("L1", true).0, 0);
     // With no look the pass reuses no look keep.
     let mut verdicts = read_cache(&file).unwrap().verdicts;
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut pacer = quiet(&mut hot, &mut rest);
+    let (mut level, mut rest) = (|| None, |_: Duration| ());
+    let mut pacer = quiet(&mut level, &mut rest);
     let out = slow_pass(vec![cand("/w/a", None)], &mut verdicts, NOW, &mut pacer);
     assert_eq!(out.cached, 0);
     let _ = fs::remove_dir_all(&dir);
@@ -363,9 +355,13 @@ fn look_keeps_answer_only_under_the_walks_look_and_rule_and_before_their_time() 
 #[test]
 fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let root = tree_with_repos("pressure");
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut readings = [1, 1, 2, 2].into_iter();
-    let mut level = || readings.next();
+    let mut rest = |_: Duration| ();
+    // Normal for the first readings, warn after them.
+    let mut reads = 0;
+    let mut level = || {
+        reads += 1;
+        Some(if reads <= 2 { 1 } else { 2 })
+    };
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         scratch_root: None,
@@ -375,7 +371,6 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         cache_file: None,
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -679,8 +674,7 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
     let walk = |look: &str, with_look: bool| {
         let cache = state.join("cache.json");
         fs::write(&cache, cache_text(look)).unwrap();
-        let (mut hot, mut rest) = (|| false, || ());
-        let mut level = || None;
+        let (mut rest, mut level) = (|_: Duration| (), || None);
         let mut rules_of = || rules.to_string();
         let job = WalkJob {
             scratch_root: None,
@@ -689,7 +683,6 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
             roots: vec![dir.clone()],
             every_turns: 100,
             cache_file: Some(cache),
-            hot: &mut hot,
             level: &mut level,
             rest: &mut rest,
             events: None,
@@ -816,7 +809,7 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
     let cache = state.join("cache.json");
     let dir = root.to_string_lossy().into_owned();
     let own = |name: &str| {
-        format!("\"{name}\":{{\"keep\":\"k\",\"print\":\"p\",\"until\":9000000000000000}}")
+        format!("\"{name}\":{{\"keep\":\"k\",\"print\":\"p\",\"at\":9000000000000000,\"until\":9000000000000000}}")
     };
     // The folders g0, g1, g3 and g4 are named in three different lines, with 2,000 verdicts of other folders
     // between them; g2 is named in none.
@@ -833,8 +826,7 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
     text.push_str(&filler(1_000));
     text.push_str(&format!("\n{{\"{dir}\":{{{}}}}}", own("g4")));
     fs::write(&cache, text).unwrap();
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut level = || None;
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let mut judge = Counting {
         begun: 0,
         asked: Vec::new(),
@@ -844,7 +836,6 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
         roots: vec![dir.clone()],
         every_turns: 1,
         cache_file: Some(cache.clone()),
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
@@ -896,8 +887,7 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
         root.display()
     );
     fs::write(&cache, body).unwrap();
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut level = || None;
+    let (mut rest, mut level) = (|_: Duration| (), || None);
     let job = WalkJob {
         top_names: None,
         roots: vec![root.to_string_lossy().into_owned()],
@@ -905,7 +895,6 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
         cache_file: Some(cache.clone()),
         owns_cache: false,
         look: None,
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,

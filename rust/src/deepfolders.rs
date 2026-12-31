@@ -75,10 +75,18 @@ fn kind_of(dir: &Path, name: &str) -> Option<&'static str> {
 
 /// The folders of the checkout at `root` that carry a proof. `skip_top` names folders of the checkout's top level that
 /// another finder owns; `kinds` limits which kinds are found. Stops at the depth and folder limits.
-pub fn find_deep(root: &str, skip_top: &[&str], kinds: &[&str]) -> Vec<Found> {
+pub fn find_deep(root: &str, skip_top: &[&str], not_in: &[String], kinds: &[&str]) -> Vec<Found> {
     let mut out = Vec::new();
     let mut seen = 0usize;
-    walk(Path::new(root), 0, skip_top, kinds, &mut seen, &mut out);
+    walk(
+        Path::new(root),
+        0,
+        skip_top,
+        not_in,
+        kinds,
+        &mut seen,
+        &mut out,
+    );
     out
 }
 
@@ -86,6 +94,7 @@ fn walk(
     dir: &Path,
     depth: usize,
     skip_top: &[&str],
+    not_in: &[String],
     kinds: &[&str],
     seen: &mut usize,
     out: &mut Vec<Found>,
@@ -114,7 +123,12 @@ fn walk(
             }
             continue; // nothing inside a found folder is found again
         }
-        walk(&dir.join(&name), depth + 1, skip_top, kinds, seen, out);
+        let sub = dir.join(&name);
+        // Another worktree inside this checkout is read as its own.
+        if not_in.iter().any(|p| Path::new(p) == sub) {
+            continue;
+        }
+        walk(&sub, depth + 1, skip_top, not_in, kinds, seen, out);
     }
 }
 

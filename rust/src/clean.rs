@@ -103,6 +103,10 @@ fn read_list(path: &Path) -> HashMap<String, i64> {
 
 /// The folder's size in bytes as `du` counts it: blocks of 512 bytes, links not followed, a file with several links once.
 pub fn tree_bytes(path: &Path) -> Option<u64> {
+    let top = path.symlink_metadata().ok()?;
+    if !top.is_dir() {
+        return Some(top.blocks() * 512);
+    }
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
@@ -690,8 +694,14 @@ impl<J: Judge> Judge for CleaningJudge<J> {
     fn look_print(&mut self) -> Option<String> {
         self.inner.look_print()
     }
+    fn low_space(&self) -> bool {
+        self.inner.low_space()
+    }
     fn ask_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
         self.inner.ask_rule(path, rule)
+    }
+    fn recheck_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        self.inner.recheck_rule(path, rule)
     }
     fn print(&mut self, path: &str) -> Option<String> {
         self.inner.print(path)
@@ -711,10 +721,27 @@ impl<J: Judge> Judge for CleaningJudge<J> {
     fn note_unmatched(&mut self, folders: Vec<String>) {
         self.cleaner.borrow_mut().note_unmatched_folders(folders);
     }
+    fn find_extra(&mut self) -> Vec<(String, &'static str)> {
+        self.inner.find_extra()
+    }
     fn act_removes(&mut self, goes: Vec<crate::run::Go>, now: i64) -> Vec<String> {
+        self.act_removes_checked(goes, now, &mut |_, _| None)
+    }
+    fn act_removes_checked(
+        &mut self,
+        goes: Vec<crate::run::Go>,
+        now: i64,
+        may: &mut crate::run::MayRemove,
+    ) -> Vec<String> {
+        // Listed before any check: a large folder takes long to list, and the check must be the last thing before
+        // the removal.
+        let listed: HashMap<&str, Option<u64>> = goes
+            .iter()
+            .map(|g| (g.path.as_str(), (self.size)(Path::new(&g.path))))
+            .collect();
         let sized: Vec<(String, u64)> = goes
             .iter()
-            .map(|g| (g.path.clone(), (self.size)(Path::new(&g.path)).unwrap_or(0)))
+            .map(|g| (g.path.clone(), listed[g.path.as_str()].unwrap_or(0)))
             .collect();
         let order = self.cleaner.borrow().relief_order(&sized, now);
         let mut lines = Vec::new();
@@ -724,8 +751,14 @@ impl<J: Judge> Judge for CleaningJudge<J> {
             };
             let inner = RefCell::new(&mut self.inner);
             let rule = g.rule.as_deref();
-            let mut check = || match inner.borrow_mut().ask_rule(&g.path, rule).0 {
-                Verdict::Remove(_) => Ok(Check::Go { bytes: None }),
+            let bytes = listed[g.path.as_str()];
+            // `may` comes last: its read of the tree is the nearest to the delete, and `Acts` compares the folder's
+            // identity and times after it.
+            let mut check = || match inner.borrow_mut().recheck_rule(&g.path, rule).0 {
+                Verdict::Remove(_) => Ok(match may(&g.path, rule) {
+                    Some(why) => Check::Keep(why.to_string()),
+                    None => Check::Go { bytes },
+                }),
                 Verdict::Keep(w) | Verdict::Pause(w) => Ok(Check::Keep(w)),
             };
             let owner = g.owner.as_ref().map(|(a, s)| (a.as_str(), s.as_str()));
@@ -752,7 +785,7 @@ impl<J: Judge> Judge for CleaningJudge<J> {
     ) -> Option<String> {
         // The fresh check asks the judge again: a keep now keeps the folder.
         let inner = RefCell::new(&mut self.inner);
-        let mut check = || match inner.borrow_mut().ask_rule(path, rule).0 {
+        let mut check = || match inner.borrow_mut().recheck_rule(path, rule).0 {
             Verdict::Remove(_) => Ok(Check::Go { bytes: None }),
             Verdict::Keep(w) | Verdict::Pause(w) => Ok(Check::Keep(w)),
         };

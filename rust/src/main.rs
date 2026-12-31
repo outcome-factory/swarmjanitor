@@ -5,7 +5,7 @@
 use std::io::stdout;
 use std::time::Duration;
 use swarmjanitor::consts::{
-    PROCESS_LIST_EVERY_S, REPORT_FILE, TRANSCRIPT_EVERY_S, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+    PROCESS_LIST_EVERY_S, REPORT_FILE, TRANSCRIPT_EVERY_S, WALK_EVERY_S, WATCH_MS,
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
@@ -167,14 +167,14 @@ fn main() {
         );
         return;
     }
-    // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
-    let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
     let mut level = swarmjanitor::pressure_level;
     // The walk's rest also keeps the report's figures current: a first walk can outlast the hour the compare reads.
-    let mut rest = || {
+    // How long it sleeps is the walk's choice, by the memory pressure level (`walk::Pacer`).
+    let mut rest = |wait: Duration| {
         swarmjanitor::report::refresh(&report, swarmjanitor::log::now_ms());
-        // The app's API is answered in each rest too, while the footprint leaves room for a read, so a long walk does not leave it waiting.
-        swarmjanitor::api::serve_if_room(Duration::from_millis(WALK_REST_MS));
+        // The app's API is answered in each rest too, while the footprint leaves room for a read, so a long walk does not
+        // leave it waiting.
+        swarmjanitor::api::serve_if_room(wait);
     };
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
@@ -236,10 +236,14 @@ fn main() {
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
     }
+    judging = judging.with_extras();
     if streaming {
         judging = judging.with_record_events(record_dirs.clone());
     }
     // The walk removes the folders its judge lets go through the same cleaner as the process job, so `report.json` has one writer.
+    // The index stands before the judge: a folder is asked again only when its line is due (`index.rs`).
+    let judging =
+        swarmjanitor::index::Indexed::new(judging, dir.join(swarmjanitor::index::INDEX_FILE));
     let mut walking = swarmjanitor::clean::CleaningJudge::shared(judging, cleaner.clone());
     let job_roots = roots.clone();
     let job = run::WalkJob {
@@ -249,7 +253,6 @@ fn main() {
         cache_file: Some(dir.join("cache.json")),
         owns_cache: own_cache,
         look: own_cache.then(|| run::walk_look_spec(&dir)),
-        hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
@@ -363,6 +366,7 @@ fn temp_roots(uid: u32, roots: &[String]) -> swarmjanitor::foldwalk::TempRoots {
     backstop.sort();
     backstop.dedup();
     swarmjanitor::foldwalk::TempRoots {
+        scratch_root: Some(real(&scratch)),
         user_temp: Some(user_temp.clone()),
         shared_temp: Some("/private/tmp".to_string()),
         backstop,
