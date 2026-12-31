@@ -78,28 +78,56 @@ pub struct SelfSum {
     pub part: [SelfPart; 2],
 }
 
+/// A tally of numbers by value: the median of many readings with few distinct values, in memory of their count.
+#[derive(Clone, Default)]
+pub struct Tally(std::collections::HashMap<u64, usize>);
+
+impl Tally {
+    fn add(&mut self, x: f64) {
+        *self.0.entry(x.to_bits()).or_insert(0) += 1;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The median as `median` of src/after.mjs: the middle one, or the mean of the two middle ones to one decimal.
+    fn median(&self) -> Option<f64> {
+        let mut v: Vec<(f64, usize)> = self
+            .0
+            .iter()
+            .map(|(b, n)| (f64::from_bits(*b), *n))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: usize = v.iter().map(|x| x.1).sum();
+        if total == 0 {
+            return None;
+        }
+        let at = |k: usize| {
+            let mut seen = 0;
+            for (x, n) in &v {
+                seen += n;
+                if k < seen {
+                    return *x;
+                }
+            }
+            v[v.len() - 1].0
+        };
+        Some(if total % 2 == 1 {
+            at((total - 1) / 2)
+        } else {
+            js_round((at(total / 2 - 1) + at(total / 2)) / 2.0 * 10.0) / 10.0
+        })
+    }
+}
+
 /// The numbers of the `self` lines of one engine in one window.
 #[derive(Clone, Default)]
 pub struct SelfPart {
     /// Lines with a memory number (`peakMb` or `rssMb`): the lines that make the app's memory known.
     pub mem_lines: usize,
-    pub rss: Vec<f64>,
-    pub cpu: Vec<f64>,
-}
-
-/// The median as `median` of src/after.mjs: the middle one, or the mean of the two middle ones to one decimal.
-fn median(xs: &[f64]) -> Option<f64> {
-    if xs.is_empty() {
-        return None;
-    }
-    let mut s = xs.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = s.len();
-    Some(if n % 2 == 1 {
-        s[(n - 1) / 2]
-    } else {
-        js_round((s[n / 2 - 1] + s[n / 2]) / 2.0 * 10.0) / 10.0
-    })
+    pub rss: Tally,
+    pub cpu: Tally,
 }
 
 pub struct Log {
@@ -331,10 +359,10 @@ pub fn read(dir: &Path, wins: &[Win]) -> Log {
                     part.mem_lines += 1;
                 }
                 if let Some(m) = num(s.get("rssMb")) {
-                    part.rss.push(m);
+                    part.rss.add(m);
                 }
                 if let Some(c) = num(s.get("cpuPct")) {
-                    part.cpu.push(c);
+                    part.cpu.add(c);
                 }
             }
         }
@@ -616,8 +644,8 @@ pub fn after(log: &Log, i: usize, w: Win) -> After {
     };
     // The median of the self lines in the window, as the Node scorecard gives it (medianMb, medianCpuPct).
     if part.mem_lines > 0 {
-        out.median_mb = median(&part.rss);
-        out.median_cpu = median(&part.cpu).map(|c| js_round(c * 100.0) / 100.0);
+        out.median_mb = part.rss.median();
+        out.median_cpu = part.cpu.median().map(|c| js_round(c * 100.0) / 100.0);
     }
     out
 }
