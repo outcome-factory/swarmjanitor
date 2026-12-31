@@ -19,7 +19,7 @@ import { FIELD } from "./score-check.mjs";
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
-export const OUTSIDE_CASES = ["right", "wrong", "missed", "left-alone", "disk-freed", "memory-used", "processor-used", "memory-cleared", "programs-stopped"];
+const OUTSIDE_CASES = ["right", "wrong", "missed", "left-alone", "disk-freed", "memory-used", "processor-used", "memory-cleared", "programs-stopped"];
 const WINDOW = { 6: "6h", 24: "1d", 168: "1w", 720: "1mo" };
 
 /** The lines of one log file, rolled file first; a line that is not JSON is left out. */
@@ -44,7 +44,7 @@ function rawLines(dir, name) {
 }
 
 /** The machine as `ps` and the file system show it. Injected in tests. */
-export function systemProbes() {
+function systemProbes() {
 	return {
 		pathExists: (p) => {
 			try {
