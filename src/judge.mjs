@@ -71,12 +71,16 @@ async function decide(kind, it) {
 		const checks = Object.hasOwn(KINDS, kind) ? KINDS[kind] : ruleChecks(kind);
 		if (!checks) return { keep: "no rule judges this kind" };
 		if (ruleView()?.rules.get(kind)?.idleSet) it.idleSet = true;
-		if (typeof it.path === "string" && typeof it.pid !== "number") placeMarks(kind, it, realOr(it.path));
+		if (typeof it.path === "string" && typeof it.pid !== "number") {
+			// Resolved once for the whole judgement: a removal is judged again, from a new resolve.
+			it.real = realOr(it.path);
+			placeMarks(kind, it, it.real);
+		}
 		// The one gate every folder passes, whatever judges it: a folder the user protects is never removed.
 		if (typeof it.path === "string" && typeof it.pid !== "number") {
 			const held = protectedFolder(it.path, it.look?.protected ?? ruleView()?.protected);
 			if (held) return owned(it, { keep: `it is protected (${held})`, question: 5 });
-			const never = neverWhy(it.path);
+			const never = neverWhy(it.path, { real: it.real });
 			if (never) return owned(it, { keep: never, question: 5 });
 			if (WHOLE_BY_AGE.has(kind) && holdsOwn(it)) return owned(it, { keep: "it holds folders that have their own rules", question: 5 });
 		}
@@ -277,9 +281,12 @@ const scratchOf = (it) => {
 	return root ? rootOr(root) : null;
 };
 
+/** The item's path with links followed: the one its judgement resolved, else resolved now; null when it cannot be. */
+const realOf = (it) => (it.real !== undefined ? it.real : typeof it.path === "string" ? realOr(it.path) : null);
+
 /** True when the folder holds a temp place or the scratch root, or is one of the scratch root's group folders. */
 function holdsOwn(it) {
-	const path = realOr(it.path);
+	const path = realOf(it);
 	if (path === null) return false;
 	const scratch = scratchOf(it);
 	if (scratch !== null && dirname(path) === scratch) return true;
@@ -307,7 +314,7 @@ function placeMarks(kind, it, path) {
 
 /** True when the item sits inside a temp folder. One that cannot be resolved does not. */
 function inTemp(it) {
-	const path = typeof it.path === "string" ? realOr(it.path) : null;
+	const path = realOf(it);
 	return path !== null && (it.look?.tempRoots ?? lowTempRoots()).some((root) => path !== root && within(path, root));
 }
 
@@ -534,13 +541,13 @@ async function askOwners(owners, item) {
 	return { answer, reader };
 }
 
-/** The session scratch folder `path` is inside, as an owner item, or null. */
-function scratchSessionOf(path, scratchRoot) {
-	if (!scratchRoot) return null;
+/** The session scratch folder the item is inside, as an owner item, or null. */
+function scratchSessionOf(it) {
+	if (!it.scratchRoot) return null;
 	try {
-		const root = realpathSync(scratchRoot);
-		const real = realpathSync(path);
-		if (!isInside(real, root)) return null;
+		const root = rootOr(it.scratchRoot);
+		const real = realOf(it);
+		if (root === null || real === null || !isInside(real, root)) return null;
 		const [group, name] = real.slice(root.length + 1).split(sep);
 		return name ? { path: join(root, group, name), id: name, shortScratch: group === "s" ? name : undefined } : null;
 	} catch {
@@ -556,7 +563,7 @@ function scratchSessionOf(path, scratchRoot) {
 async function sessionOver(it) {
 	const own = { path: it.path, id: it.id, shortScratch: it.shortScratch };
 	// The scratch folder around an item can only keep it: its session being over proves nothing about the item.
-	for (const [item, proves] of [[own, true], [scratchSessionOf(it.path, it.scratchRoot), false]]) {
+	for (const [item, proves] of [[own, true], [scratchSessionOf(it), false]]) {
 		if (!item) continue;
 		const { answer, why, reader } = await askOwners(it.look.owners, item);
 		if (answer === "no") return why;
@@ -1346,7 +1353,7 @@ function questions(kind, { rule, marks }) {
 			if (rule.owner === "none") answer = "none";
 			else if (rule.owner === "parent") [answer, why] = [processOwner({ procs: it.look.procs })({ pid: it.pid, sessionPid: it.sessionPid })].flat();
 			else {
-				for (const [item, proves] of [[{ path: it.path, id: it.id, shortScratch: it.shortScratch }, true], [folder && scratchSessionOf(it.path, it.scratchRoot), false]]) {
+				for (const [item, proves] of [[{ path: it.path, id: it.id, shortScratch: it.shortScratch }, true], [folder && scratchSessionOf(it), false]]) {
 					if (!item) continue;
 					it.memo.session ??= item.id;
 					const said = await askOwners(it.look.owners, item);
@@ -1477,7 +1484,7 @@ export function useRules(view) {
  */
 function untouchable(list, rule) {
 	return (it) => {
-		const never = typeof it.path === "string" ? neverWhy(it.path) : null;
+		const never = typeof it.path === "string" ? neverWhy(it.path, { real: it.real }) : null;
 		if (never) return never;
 		if (typeof it.pid !== "number") return null;
 		// What an entry matches itself (a session, an app) is never touched; what is only under one may be, in a memory spell.

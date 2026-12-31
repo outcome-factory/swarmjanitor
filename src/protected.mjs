@@ -59,7 +59,7 @@ const inOrEqual = (a, b) => a === b || a.startsWith(b === "/" ? "/" : `${b}/`);
 
 function real(p) {
 	try {
-		return realpathSync(p);
+		return realpathSync.native(p);
 	} catch {
 		return p;
 	}
@@ -80,9 +80,12 @@ function reachedRoots(opts) {
 	return roots;
 }
 
-/** The never-reached folder `path` is in, equals or holds, as `{ name, holds }` (`holds`: path only holds it), or null. Links are followed. */
+/**
+ * The never-reached folder `path` is in, equals or holds, as `{ name, holds }` (`holds`: path only holds it), or null.
+ * Links are followed; `opts.real` is the path already resolved, when the caller has it.
+ */
 function neverReachedAt(path, opts = {}) {
-	const paths = [...new Set([path, real(path)].map(key))];
+	const paths = [...new Set([path, opts.real ?? real(path)].map(key))];
 	if (paths.some((p) => TRASH.test(p))) return { name: "the Trash", holds: false };
 	for (const [name, roots] of reachedRoots(opts)) {
 		if (paths.some((p) => roots.some((r) => inOrEqual(p, r)))) return { name, holds: false };
