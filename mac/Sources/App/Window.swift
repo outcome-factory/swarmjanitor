@@ -56,17 +56,16 @@ struct SpaceGraph: View {
     let chosen: Dashboard.Period
 
     var body: some View {
-        let top = bars.compactMap { $0.bytes }.max() ?? 0
         HStack(alignment: .bottom, spacing: 10) {
             ForEach(bars, id: \.period) { bar in
                 VStack(spacing: 3) {
                     ShortBar(chosen: bar.period == chosen, measured: bar.bytes != nil,
-                             height: top > 0 ? max(22, 56 * CGFloat((bar.bytes ?? 0) / top)) : 8)
+                             height: 10 + 46 * CGFloat(Dashboard.barHeight(bar.bytes)))
                     Text(bar.period.title).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                     Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let share = bar.share, let ratio = bar.ratio {
+                    if let share = bar.share, let covered = bar.covered {
                         CoverageTrack(share: share, chosen: bar.period == chosen)
-                        Text(ratio).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
+                        Text(covered).font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: barColumnWidth)

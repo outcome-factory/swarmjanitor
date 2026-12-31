@@ -161,11 +161,17 @@ public enum Dashboard {
         return hours
     }
 
-    /// "1/7 days": what is covered over what the period names.
-    public static func ratio(_ s: Snapshot, _ period: Period) -> String? {
-        guard let h = shortHours(s, period) else { return nil }
-        if period.hours >= 24 { return "\(Int((Double(h) / 24).rounded()))/\(period.hours / 24) days" }
-        return "\(h)/\(period.hours) hours"
+    /// The history under the bar's track in the note's own words: "1 day", "10 days", "5 hours". The row says the same
+    /// number in full ("Week: 1 day of history"), so the two never differ.
+    public static func covered(_ s: Snapshot, _ period: Period) -> String? {
+        history(s, period).map { $0.replacingOccurrences(of: " of history", with: "") }
+    }
+
+    /// The height of a bar from 0 to 1, by one fixed rule that does not look at the other bars: it climbs with the
+    /// logarithm of the megabytes saved and is full at 10 GB, so the same amount is the same height in every state.
+    public static func barHeight(_ bytes: Double?) -> Double {
+        guard let bytes, bytes > 0 else { return 0 }
+        return min(1, log10(1 + bytes / 1_000_000) / 4)
     }
 
     /// The line beside the period in the window: "Week: 1 day of history", or nil when the period is whole.
@@ -261,14 +267,14 @@ public enum Dashboard {
         public var history: String?
         /// The share of the period its history covers, 0 to 1, or nil when the period is whole: the coverage track under the bar is filled to it.
         public var share: Double?
-        /// "1/7 days" or "5/6 hours": the short form under the track, which fits one line in a bar column.
-        public var ratio: String?
+        /// "1 day" or "5 hours": the history in the note's words, short enough for one line under the track.
+        public var covered: String?
     }
 
     /// The graph of space saved: one bar for each period; a period with no number has no bar height and reads "not measured".
     public static func graph(_ s: Snapshot) -> [Bar] {
         Period.allCases.map { p in Bar(period: p, bytes: s.scorecard?.windows.first { $0.window == p.rawValue }?.numbers.diskFreedBytes, history: history(s, p),
-                share: shortHours(s, p).map { min(1, Double($0) / Double(p.hours)) }, ratio: ratio(s, p)) }
+                share: shortHours(s, p).map { min(1, Double($0) / Double(p.hours)) }, covered: covered(s, p)) }
     }
 
     // MARK: Run now

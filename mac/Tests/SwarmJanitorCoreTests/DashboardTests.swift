@@ -57,8 +57,9 @@ import Testing
         #expect(Dashboard.periodNote(s, .day) == nil && Dashboard.periodNote(s, .sixHours) == nil)
         #expect(Dashboard.periodNotes(s) == ["Week: 1 day of history", "Month: 10 days of history"])
         #expect(Dashboard.graph(s).map(\.history) == [nil, nil, "1 day of history", "10 days of history"])
-        // The coverage track under a short bar is filled to the share covered: 1 of 7 days, 10 of 30 days; whole bars have none.
-        #expect(Dashboard.graph(s).map(\.ratio) == [nil, nil, "1/7 days", "10/30 days"])
+        // The coverage track under a short bar is filled to the share covered (1 of 7 days, 10 of 30 days) and says it in the
+        // note's own words; whole bars have none.
+        #expect(Dashboard.graph(s).map(\.covered) == [nil, nil, "1 day", "10 days"])
         #expect(Dashboard.graph(s).map { $0.share.map { ($0 * 100).rounded() } } == [nil, nil, 14, 33])
         // Every picker choice has a Cleared value, the 6 hours and the month too.
         #expect(Dashboard.saved(s, .sixHours)[0].value == "9")
@@ -68,6 +69,21 @@ import Testing
         #expect(Dashboard.history(snapshot(scorecard: hours), .week) == "5 hours of history")
         // An engine that does not say how far back it reaches claims nothing.
         #expect(Dashboard.history(snapshot(scorecard: nil, counts: nil), .week) == nil)
+    }
+
+    @Test func theBarHeightFollowsTheAmountByOneFixedRule() {
+        // The same amount is the same height whatever the other bars hold; no amount is lower than a smaller one.
+        #expect(Dashboard.barHeight(104_857_600) == Dashboard.graph(snapshot()).map { Dashboard.barHeight($0.bytes) }[1])
+        let heights = [0, 1e6, 5e7, 1e8, 1e9, 3.1e9, 1e10, 5e10].map { Dashboard.barHeight($0) }
+        #expect(heights == heights.sorted() && heights.first == 0 && heights.last == 1)
+        #expect(Dashboard.barHeight(nil) == 0)
+        #expect(Dashboard.barHeight(104_857_600) > Dashboard.barHeight(52_428_800))
+    }
+
+    @Test func theScorecardBelowTheGraphFollowsThePickedPeriod() throws {
+        let card = try JSONDecoder().decode(Scorecard.self, from: ScorecardView.madeUp)
+        let freed = Dashboard.Period.allCases.map { ScorecardView.window(card, for: $0)?.numbers.diskFreedBytes }
+        #expect(freed == [52428800, 104857600, 104857600, 209715200])
     }
 
     @Test func aKindWithNothingSizedReadsNotMeasuredNeverZeroBytes() {
