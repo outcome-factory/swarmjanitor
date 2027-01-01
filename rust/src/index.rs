@@ -387,8 +387,9 @@ impl<J: Facts> Judge for Indexed<J> {
         goes: Vec<Go>,
         now: i64,
         may: &mut crate::run::MayRemove,
-    ) -> Vec<String> {
-        self.inner.act_removes_checked(goes, now, may)
+        emit: &mut dyn FnMut(String),
+    ) {
+        self.inner.act_removes_checked(goes, now, may, emit)
     }
     fn find_extra(&mut self) -> Vec<(String, &'static str)> {
         self.inner.find_extra()

@@ -224,6 +224,20 @@ pub fn find_found(roots: &[String]) -> Found {
     out
 }
 
+/// As `find_found`, each repository handed to `f` as its path, one at a time: no list of them is held.
+pub fn each_found(roots: &[String], f: &mut dyn FnMut(&str)) {
+    let mut refused = Vec::new();
+    for_each_root(roots, &mut refused, &mut |root, checkouts| {
+        walk(
+            Path::new(root),
+            1,
+            checkouts,
+            &mut |p: &Path| f(&p.to_string_lossy()),
+            &mut None,
+        );
+    });
+}
+
 fn for_each_root(
     roots: &[String],
     refused: &mut Vec<String>,
@@ -507,7 +521,7 @@ const GROUP_NAMES: usize = 2048;
 /// A group also ends at this many copies, so a home folder of many small folders never holds more than this many paths.
 const GROUP_COPIES: usize = 512;
 
-fn name_hash(n: &str) -> u64 {
+pub fn name_hash(n: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(n, &mut h);
     std::hash::Hasher::finish(&h)
