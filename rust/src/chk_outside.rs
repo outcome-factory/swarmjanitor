@@ -30,7 +30,6 @@ const MIN: i64 = 60_000;
 const BACK_MS: f64 = 600_000.0;
 /// The engine looks at each removal again this long after it; a removal younger than this has had no look yet, so a
 /// folder that is back at its path is not yet a reading of the removal.
-const SETTLE_MS: f64 = 600_000.0;
 /// The self line states its CPU share over about a minute; the outside reading covers the same span.
 const SELF_WINDOW_MS: u64 = 60_000;
 const BATCH: usize = 25;
@@ -703,15 +702,20 @@ fn sum_of<'a>(xs: impl Iterator<Item = Option<&'a Json>>) -> f64 {
     xs.fold(0.0, |n, x| n + finite(x).unwrap_or(0.0))
 }
 
-fn js_max(xs: &[f64]) -> f64 {
-    xs.iter()
-        .copied()
-        .reduce(|a, b| if b > a { b } else { a })
-        .unwrap_or(f64::NAN)
+/// The median of a non-empty list of numbers.
+fn median_of(xs: &[f64]) -> f64 {
+    let mut v = xs.to_vec();
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 {
+        v[(n - 1) / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
 }
 
-/// The app's memory-used and processor-used over the log lines `inside` (indexes): the highest `peakMb` and the mean
-/// of the minute shares of the engine's own `self` lines. The engine that cleans reads its own lines: when the Rust
+/// The app's memory-used and processor-used over the log lines `inside` (indexes): the median `rssMb` (what the app
+/// shows) and the mean of the minute shares of the engine's own `self` lines. The engine that cleans reads its own lines: when the Rust
 /// engine wrote any in the set, they stand.
 fn own_usage(lines: &[Json], inside: &[usize]) -> (Option<f64>, Option<f64>) {
     let self_lines: Vec<&Json> = inside
@@ -729,7 +733,7 @@ fn own_usage(lines: &[Json], inside: &[usize]) -> (Option<f64>, Option<f64>) {
         .collect();
     let mem: Vec<f64> = selves
         .iter()
-        .filter_map(|s| finite(nullish(get(*s, "peakMb")).or_else(|| get(*s, "rssMb"))))
+        .filter_map(|s| finite(get(*s, "rssMb")))
         .collect();
     let cpu_pct: Vec<f64> = selves
         .iter()
@@ -741,7 +745,7 @@ fn own_usage(lines: &[Json], inside: &[usize]) -> (Option<f64>, Option<f64>) {
         let mean = (!cpu_pct.is_empty()).then(|| {
             js_round(cpu_pct.iter().fold(0.0, |n, p| n + p) / cpu_pct.len() as f64 * 100.0) / 100.0
         });
-        (Some(js_max(&mem)), mean)
+        (Some(median_of(&mem)), mean)
     }
 }
 
@@ -1454,10 +1458,22 @@ fn outside_numbers(
             })
     };
     let exists = |v: Option<&Json>| matches!(v, Some(Json::Str(p)) if probes.path_exists(p));
+    // A folder is back when the engine removed it again within a day: the app's rule. A folder that is on disk again
+    // because a tool made it again is no wrong removal, so both sides leave it right.
+    let later_removes: Vec<usize> = (0..raw.len())
+        .filter(|&n| act_is(act(n), "remove"))
+        .collect();
+    let folder_back = |a: usize| {
+        later_removes.iter().any(|&b| {
+            b > a
+                && strict_eq(get(act(b), "target"), get(act(a), "target"))
+                && t_of(b) - t_of(a) <= DAY
+        })
+    };
     let gone_folders: Vec<usize> = removes
         .iter()
         .copied()
-        .filter(|&n| t_of(n) > to - SETTLE_MS || !exists(get(act(n), "target")))
+        .filter(|&n| !folder_back(n))
         .collect();
     // Stopped is a fact of the machine (the id does not run); stayed gone also asks that no program of that rule and
     // name was ended again.
@@ -1531,10 +1547,20 @@ fn outside_numbers(
     n[DISK_FREED] = Some(sum_of(
         gone_folders.iter().map(|&i| get(act(i), "freedBytes")),
     ));
-    // The app's memory-used is the highest `peakMb` of the window, so the outside reading is the highest footprint the
-    // engine has held; its processor-used is the mean of the minute shares over the window, so the outside reading is
+    // The app's memory-used is the median `rssMb` of the engine's own lines in the window, and the outside reading
+    // reads the same lines (one engine now, its footprint when it wrote none); its processor-used is the mean of the minute shares over the window, so the outside reading is
     // the share over the engine's whole run (two readings a window apart only when `ps` gave no run time).
-    n[MEMORY_USED] = usage.map(|u| js_round(u.peak_mb.max(u.footprint_mb)));
+    let (lines_mb, _) = {
+        let lines = engine_log(dir, false);
+        let inside: Vec<usize> = (0..lines.len())
+            .filter(|&i| {
+                let t = time_of(&lines[i]);
+                t >= from && t < to
+            })
+            .collect();
+        own_usage(&lines, &inside)
+    };
+    n[MEMORY_USED] = lines_mb.or_else(|| usage.map(|u| js_round(u.footprint_mb)));
     n[PROCESSOR_USED] = usage.and_then(|u| {
         let (cpu, sec) = if u.life_sec > 0.0 {
             (u.life_cpu_sec, u.life_sec)
@@ -1548,7 +1574,14 @@ fn outside_numbers(
     n[PROCESSOR_RECOVERED] =
         Some(js_round(sum_of(gone_ends.iter().map(|&i| get(act(i), "freedCpuPct"))) * 10.0) / 10.0);
     n[HOT_TIMES] = Some(spells as f64);
-    Ok((n, usage.map(|u| u.life_sec).filter(|&s| s > 0.0)))
+    // `ps` is read after the window of `window_sec` that follows `now`, so the run time it gives is of that later
+    // moment: the engine's start is `now` less the run time of `now`, and the window is taken off.
+    Ok((
+        n,
+        usage
+            .map(|u| u.life_sec - u.window_sec.max(0.0))
+            .filter(|&s| s > 0.0),
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1662,7 +1695,6 @@ pub fn outside_check(
             .collect();
         let (mb, cpu) = own_usage(&lines, &inside);
         if mb.is_some() {
-            rust[MEMORY_USED] = mb;
             // The outside reading is the share over the engine's whole run. A self line holds the share since the line
             // before it (the first, since the start), and the engine writes none during a long walk, so a plain mean of
             // the lines gives the busy start the weight of one minute. Each line counts for the time it covers.
@@ -1670,7 +1702,6 @@ pub fn outside_check(
         } else {
             // No line of the engine that runs now: a reading from before the restart is another engine's. Both sides
             // read the running engine.
-            rust[MEMORY_USED] = outside[MEMORY_USED];
             rust[PROCESSOR_USED] = outside[PROCESSOR_USED];
         }
     }
@@ -1956,9 +1987,10 @@ mod tests {
         assert_eq!(by(&r, "programs-stopped").rust, Some(3.0));
         assert!(!by(&r, "programs-stopped").ok);
         // Program 11 is ended again as 12 under the same rule and name (a return by the rule); 13 runs again by id.
-        assert_eq!(by(&r, "right").outside, Some(2.0));
-        assert_eq!(by(&r, "wrong").outside, Some(3.0));
-        assert_eq!(by(&r, "disk-freed").outside, Some(1000.0));
+        // Folder /t/again is on disk, but the engine did not remove it again: a tool made it again, so it stays right.
+        assert_eq!(by(&r, "right").outside, Some(3.0));
+        assert_eq!(by(&r, "wrong").outside, Some(2.0));
+        assert_eq!(by(&r, "disk-freed").outside, Some(1500.0));
         assert_eq!(by(&r, "memory-cleared").outside, Some(50.0));
         assert_eq!(by(&r, "memory-used").outside, Some(42.0));
         assert_eq!(by(&r, "processor-used").outside, Some(10.0));
@@ -2050,7 +2082,7 @@ mod tests {
             ],
         );
         let r = check(&dir, &fake());
-        assert_eq!(by(&r, "memory-used").rust, Some(44.0));
+        assert_eq!(by(&r, "memory-used").rust, Some(43.0));
         assert!(by(&r, "memory-used").ok);
         assert!(by(&r, "processor-used").ok);
         assert!(!by(&r, "programs-stopped").ok);
@@ -2220,7 +2252,12 @@ mod tests {
         assert!(by(&near, "processor-used").ok);
         add_lines(&dir, "rust.log", &[self_line(20, 90.0, 90.0, 30.0)]);
         let far = check(&dir, &fake());
-        assert!(!by(&far, "memory-used").ok);
+        // Both sides read the same lines, so memory agrees whatever they hold; processor reads the engine's run.
+        assert!(by(&far, "memory-used").ok);
+        assert_eq!(
+            by(&far, "memory-used").rust,
+            by(&far, "memory-used").outside
+        );
         assert!(!by(&far, "processor-used").ok);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2362,8 +2399,9 @@ mod tests {
             ..fake()
         };
         let r = check(&dir, &probes);
-        assert_eq!(by(&r, "memory-used").outside, Some(51.0));
-        assert_eq!(by(&r, "memory-used").rust, Some(51.0));
+        // The one line in the window is the median on both sides, whatever the engine holds now.
+        assert_eq!(by(&r, "memory-used").outside, Some(151.0));
+        assert_eq!(by(&r, "memory-used").rust, Some(151.0));
         assert_eq!(
             by(&r, "processor-used").rust,
             by(&r, "processor-used").outside
@@ -2492,9 +2530,9 @@ mod tests {
     }
 
     #[test]
-    fn memory_used_is_the_highest_footprint_and_processor_used_the_share_over_the_whole_run() {
-        // The app's number is the highest `peakMb` and the mean of the minute shares: a low footprint now (7) and one
-        // minute of CPU (2%) are not what it reads.
+    fn with_no_line_memory_used_is_the_footprint_and_processor_used_the_share_over_the_whole_run() {
+        // The engine wrote no line: memory is the footprint now (7), and the share is over the whole run, not the last
+        // minute of CPU (2%).
         let dir = setup("peaklife");
         let probes = Fake {
             usage: Some(Usage {
@@ -2509,15 +2547,16 @@ mod tests {
             ..fake()
         };
         let r = check(&dir, &probes);
-        assert_eq!(by(&r, "memory-used").outside, Some(47.0));
+        assert_eq!(by(&r, "memory-used").outside, Some(7.0));
         assert_eq!(by(&r, "processor-used").outside, Some(7.39));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn after_a_restart_the_app_numbers_come_from_the_lines_since_the_engine_started() {
-        // The engine before the restart held 46.84 MB and used little; the engine that runs now was read at 11 MB and
-        // 15.67 percent over its nine minutes. The app's numbers are of the lines since it started, not of the window.
+        // The engine before the restart used little; the engine that runs now was read at 15.67 percent over its nine
+        // minutes. The app's processor number is of the lines since it started; memory is the median of the window's
+        // lines on both sides.
         let dir = setup("restart");
         add_lines(
             &dir,
@@ -2543,12 +2582,12 @@ mod tests {
             ..fake()
         };
         let r = check(&dir, &probes);
-        assert_eq!(by(&r, "memory-used").outside, Some(11.0));
-        assert_eq!(by(&r, "memory-used").rust, Some(11.0));
+        assert_eq!(by(&r, "memory-used").outside, Some(10.0));
+        assert_eq!(by(&r, "memory-used").rust, Some(10.0));
         assert!(by(&r, "memory-used").ok);
         assert_eq!(by(&r, "processor-used").outside, Some(15.67));
         assert!(by(&r, "processor-used").ok);
-        // A far-off outside reading still fails each number.
+        // A far-off outside processor reading still fails.
         let far = Fake {
             usage: Some(Usage {
                 peak_mb: 90.0,
@@ -2559,8 +2598,39 @@ mod tests {
             ..fake()
         };
         let r = check(&dir, &far);
-        assert!(!by(&r, "memory-used").ok);
         assert!(!by(&r, "processor-used").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_restart_with_a_first_walk_and_no_line_yet_reads_the_running_engine_on_both_sides() {
+        // `ps` answers after the reading window (60 s): its run time of 16 minutes is of that later moment, so the
+        // engine started 15 minutes before the check. The old engine's line of 16 minutes ago is not of this engine.
+        let dir = setup("firstwalk");
+        add_lines(
+            &dir,
+            "rust.log",
+            &[
+                self_line(30, 40.0, 46.0, 2.03),
+                self_line(16, 40.0, 46.0, 2.03),
+            ],
+        );
+        let probes = Fake {
+            usage: Some(Usage {
+                rss_mb: 20.0,
+                footprint_mb: 10.0,
+                peak_mb: 11.0,
+                window_cpu_sec: 21.0,
+                window_sec: 60.0,
+                life_cpu_sec: 340.0,
+                life_sec: 960.0,
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "processor-used").outside, Some(35.42));
+        assert_eq!(by(&r, "processor-used").rust, Some(35.42));
+        assert!(by(&r, "processor-used").ok);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2584,8 +2654,8 @@ mod tests {
                 peak_mb: 11.0,
                 window_cpu_sec: 9.0,
                 window_sec: 60.0,
-                life_cpu_sec: 426.6,
-                life_sec: 540.0,
+                life_cpu_sec: 474.0,
+                life_sec: 600.0,
             }),
             ..fake()
         };
@@ -2612,34 +2682,66 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_removed_in_the_last_ten_minutes_counts_as_gone_until_the_engine_looks_again() {
-        // /t/again is on disk (its owner made it again); the engine looks again 10 minutes after a removal. Within
-        // them the removal is right on both sides; after them the folder on disk makes it wrong.
+    fn a_folder_a_tool_makes_again_is_right_on_both_sides_and_one_the_engine_removes_again_is_wrong(
+    ) {
+        // /t/again is on disk (its owner made it again after the removal). The app calls a removal wrong only when the
+        // engine removes the same folder again within a day, and the outside reading now says the same.
         let dir = scratch("settle");
+        let old = format!(
+            "{{\"at\":\"{}\",\"engine\":\"rust\",\"event\":\"events\"}}",
+            iso(NOW - 40 * 24 * H)
+        );
+        let rm = "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/t/again\",\"freedBytes\":500";
+        for minutes in [5, 15, 300] {
+            write_lines(
+                &dir,
+                "rust.log",
+                &[old.clone(), act_at(NOW - minutes * 60_000, rm)],
+            );
+            let r = check(&dir, &fake());
+            assert_eq!(by(&r, "right").outside, Some(1.0));
+            assert_eq!(by(&r, "right").rust, Some(1.0));
+            assert_eq!(by(&r, "wrong").outside, Some(0.0));
+            assert_eq!(by(&r, "wrong").rust, Some(0.0));
+            assert!(by(&r, "right").ok && by(&r, "wrong").ok);
+        }
         write_lines(
             &dir,
             "rust.log",
             &[
-                format!("{{\"at\":\"{}\",\"engine\":\"rust\",\"event\":\"events\"}}", iso(NOW - 40 * 24 * H)),
-                act_at(NOW - 5 * 60_000, "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/t/again\",\"freedBytes\":500"),
+                old,
+                act_at(NOW - 300 * 60_000, rm),
+                act_at(NOW - 200 * 60_000, rm),
             ],
         );
         let r = check(&dir, &fake());
         assert_eq!(by(&r, "right").outside, Some(1.0));
+        assert_eq!(by(&r, "wrong").outside, Some(1.0));
         assert_eq!(by(&r, "right").rust, Some(1.0));
-        assert_eq!(by(&r, "wrong").outside, Some(0.0));
+        assert_eq!(by(&r, "wrong").rust, Some(1.0));
         assert!(by(&r, "right").ok && by(&r, "wrong").ok);
-        write_lines(
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn memory_used_is_the_median_of_the_same_lines_on_both_sides_whatever_the_peak_or_the_footprint(
+    ) {
+        // Lines of the engine before and after a restart: the highest peak (204.97) and the footprint now (51) are
+        // neither side's reading; both read the median of the window's `rssMb`.
+        let dir = setup("median");
+        add_lines(
             &dir,
             "rust.log",
             &[
-                format!("{{\"at\":\"{}\",\"engine\":\"rust\",\"event\":\"events\"}}", iso(NOW - 40 * 24 * H)),
-                act_at(NOW - 15 * 60_000, "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/t/again\",\"freedBytes\":500"),
+                self_line(300, 110.0, 204.97, 5.0),
+                self_line(200, 113.88, 204.97, 5.0),
+                self_line(100, 120.0, 204.97, 5.0),
             ],
         );
         let r = check(&dir, &fake());
-        assert_eq!(by(&r, "right").outside, Some(0.0));
-        assert_eq!(by(&r, "wrong").outside, Some(1.0));
+        assert_eq!(by(&r, "memory-used").rust, Some(113.88));
+        assert_eq!(by(&r, "memory-used").outside, Some(113.88));
+        assert!(by(&r, "memory-used").ok);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

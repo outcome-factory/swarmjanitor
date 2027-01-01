@@ -207,7 +207,9 @@ async function outsideNumbers({ dir, from, to, probes }) {
 	const back = (a) => {
 		return idRuns(a) || laterEnds.some((b) => b.rule === a.rule && nameOf(b) === nameOf(a) && b.n > a.n && b.t - a.t <= 24 * HOUR);
 	};
-	const goneFolders = removes.filter((a) => !probes.pathExists(a.target));
+	// A folder is back when the engine removed it again within a day (the app's rule); one a tool made again stays a right removal.
+	const laterRemoves = raw.map((l, n) => ({ ...l.act, t: Date.parse(l.at), n })).filter((a) => a.act === "remove");
+	const goneFolders = removes.filter((a) => !laterRemoves.some((b) => b.target === a.target && b.n > a.n && b.t - a.t <= 24 * HOUR));
 	const idRuns = (a) => {
 		const m = /^(\d+) \((.*)\)$/.exec(String(a.target));
 		return m ? running.get(Number(m[1])) === m[2].slice(0, 15) || running.get(Number(m[1])) === m[2] : false;

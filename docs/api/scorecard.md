@@ -9,7 +9,7 @@
 | Missed (`missed`) | Things the judge lets go now that are still there, from the last walk (`status.json`). `null` when no walk fell inside the window. |
 | Left alone, in gigabytes (`unclassifiedGb`) and its rule (`unclassifiedRule`) | The size of everything the last walk left alone (kept, never, backstop), in GB to two places. `unclassifiedRule` is `measured` when every left-alone folder has a size, and `estimated` when only some have: then the number is the mean size of the sized folders times the folders found, never shown as exact. Both are `null` when the walk fell outside the window or no left-alone folder has a size yet. The score check and the outside check use the same rule (`src/left-alone.mjs`). |
 | Disk freed (`diskFreedBytes`) | Bytes of the folders removed that stayed gone. |
-| Memory used (`ownMemoryMb`) | The engine's highest memory (`peakMb`, else `rssMb`) in its once-a-minute `self` lines. When the Rust engine wrote any `self` line in the window, only its lines count. |
+| Memory used (`ownMemoryMb`) | The median of the engine's `rssMb` in its once-a-minute `self` lines. When the Rust engine wrote any `self` line in the window, only its lines count. |
 | Processor used (`ownCpuPct`) | The mean of the engine's `cpuPct` in those `self` lines, in percent of one core. |
 | Memory cleared (`memoryFreedMb`) | Megabytes of memory of the programs ended that stayed gone, each program once. |
 | Programs stopped (`processesStopped`) | Programs the log says it ended, each target once. |

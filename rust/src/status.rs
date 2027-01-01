@@ -38,6 +38,60 @@ fn memo() -> &'static std::sync::Mutex<SizeMemo> {
     MEMO.get_or_init(Default::default)
 }
 
+/// The file in the settings folder that keeps the sizes across a restart (one line each: time in ms, bytes, path).
+pub const SIZES_FILE: &str = "status-sizes.txt";
+
+fn now_unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+/// Takes the sizes the file holds that the memo lacks and that are under `SIZE_KEEP` old, so a restart keeps them.
+fn load_sizes(file: &Path) {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let now = now_unix_ms();
+    let keep = SIZE_KEEP.as_millis();
+    let mut kept = memo().lock().unwrap_or_else(|e| e.into_inner());
+    for line in text.lines().take(4 * LIST_TOTAL) {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(at), Some(n), Some(p)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Ok(at), Ok(n)) = (at.parse::<u128>(), n.parse::<u64>()) else {
+            continue;
+        };
+        let age = now.saturating_sub(at);
+        if age >= keep || kept.contains_key(p) {
+            continue;
+        }
+        let Some(when) =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_millis(age as u64))
+        else {
+            continue;
+        };
+        kept.insert(p.to_string(), (n, when));
+    }
+}
+
+/// Writes the memo to the file, whole.
+fn save_sizes(file: &Path) {
+    let now = now_unix_ms();
+    let kept = memo().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = crate::replace::replace(file, |out| {
+        for (p, (n, at)) in kept.iter() {
+            if p.contains(['\t', '\n']) {
+                continue;
+            }
+            let t = now.saturating_sub(at.elapsed().as_millis());
+            writeln!(out, "{t}\t{n}\t{p}")?;
+        }
+        Ok(())
+    });
+}
+
 /// The states of a folder, in the order the file writes them.
 const STATES: [&str; 4] = ["clearable", "backstop", "never", "kept"];
 
@@ -107,9 +161,10 @@ impl Status {
         alive: bool,
     ) {
         let Some(rule) = rule else { return };
+        // No owner reader knew the folder: its rule and path name the agent and session, as the Node status does.
         let (agent, session) = match owner {
             Some((a, s)) => (Some(a), Some(s)),
-            None => (None, None),
+            None => crate::makers::folder_names(rule, path),
         };
         let mut key = (agent.clone(), session, rule.to_string());
         if !self.rows.contains_key(&key) {
@@ -128,7 +183,7 @@ impl Status {
         }
     }
 
-    /// Sizes the listed folders left alone (every state but clearable) with `size`, as `du` counts, for at most `SIZE_BUDGET`
+    /// Sizes the listed folders of all four states with `size`, as `du` counts, for at most `SIZE_BUDGET`
     /// in all: a folder inside another listed one counts once, in the outer one, and counts as sized. A folder past the
     /// budget stays unsized, so the sum is then no whole number: the readers give none until every folder has a size.
     fn size_left(&mut self, size: &dyn Fn(&Path) -> Option<u64>) {
@@ -140,11 +195,10 @@ impl Status {
         size: &dyn Fn(&Path) -> Option<u64>,
         budget: std::time::Duration,
     ) {
-        let start = std::time::Instant::now();
         let left: std::collections::BTreeSet<String> = self
             .rows
             .values()
-            .flat_map(|r| r.lists[1..].iter().flatten().cloned())
+            .flat_map(|r| r.lists.iter().flatten().cloned())
             .collect();
         let inside = |p: &str| {
             let mut end = p.len();
@@ -157,12 +211,14 @@ impl Status {
             false
         };
         let mut kept = memo().lock().unwrap_or_else(|e| e.into_inner());
+        // The budget starts once the memo is ours: a walk that waited for it still gets its whole budget.
+        let start = std::time::Instant::now();
         kept.retain(|_, (_, at)| at.elapsed() < SIZE_KEEP);
         if kept.len() > 4 * LIST_TOTAL {
             kept.clear();
         }
         for row in self.rows.values_mut() {
-            for state in 1..4 {
+            for state in 0..4 {
                 for p in &row.lists[state] {
                     if inside(p) {
                         row.sized[state] += 1;
@@ -188,7 +244,9 @@ impl Status {
         at_ms: i64,
         size: &dyn Fn(&Path) -> Option<u64>,
     ) -> std::io::Result<()> {
+        load_sizes(&dir.join(SIZES_FILE));
         self.size_left(size);
+        save_sizes(&dir.join(SIZES_FILE));
         let silent = carried_silent(&dir.join(FILE));
         crate::replace::replace(&dir.join(FILE), |out| {
             write!(out, "{{\"at\":\"{}\",\"rows\":[", iso(at_ms))?;
@@ -363,6 +421,36 @@ mod tests {
         assert_eq!(total, 1000);
     }
 
+    /// Each kind of folder with no owner answer names the agent and session the Node status names for it
+    /// (`test/fixtures/status-kinds-no-owner.json` holds the Node answers, read back by the Node test too).
+    #[test]
+    fn folders_with_no_owner_answer_name_the_agent_and_session_the_node_status_names() {
+        let text = include_str!("../../test/fixtures/status-kinds-no-owner.json");
+        let want = crate::json::parse(text).expect("fixture");
+        let mut s = Status::default();
+        for f in want.arr() {
+            let (kind, path) = (
+                f.get("kind").unwrap().as_str().unwrap(),
+                f.get("path").unwrap().as_str().unwrap(),
+            );
+            s.seen(path, Some(kind), None, &Verdict::keep("in use"), 3);
+        }
+        assert_eq!(s.rows.len(), want.arr().len());
+        for f in want.arr() {
+            let (kind, path) = (
+                f.get("kind").unwrap().as_str().unwrap(),
+                f.get("path").unwrap().as_str().unwrap(),
+            );
+            let name = |k: &str| f.get(k).and_then(|v| v.as_str()).map(String::from);
+            let key = (name("agent"), name("session"), kind.to_string());
+            let row = s
+                .rows
+                .get(&key)
+                .unwrap_or_else(|| panic!("no row for {kind} {path}"));
+            assert!(row.lists[3].iter().any(|p| p == path), "{kind} {path}");
+        }
+    }
+
     #[test]
     fn a_folder_of_no_rule_is_left_out() {
         let mut s = Status::default();
@@ -522,6 +610,85 @@ mod tests {
         for r in &got.0 {
             assert!(r.view_bytes > 0.0, "{}: nothing compared", r.case);
             assert!(r.unknown_pct <= 10.0, "{}: {}", r.case, r.unknown_pct);
+            assert!(r.ok, "{}: {} of {}", r.case, r.view_bytes, r.measured_bytes);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sizes_of_all_four_states_survive_a_restart_and_every_listed_folder_is_sized() {
+        let dir = std::env::temp_dir().join(format!("sj-status-rs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folders: Vec<String> = (0..8)
+            .map(|i| {
+                let f = dir.join(format!("g{i}"));
+                std::fs::create_dir_all(&f).unwrap();
+                std::fs::write(f.join("x"), vec![1u8; 3000 + i]).unwrap();
+                f.to_string_lossy().into_owned()
+            })
+            .collect();
+        let verdicts = [
+            (Verdict::Remove("r".into()), 2u8),
+            (Verdict::keep("no owner is known"), 7),
+            (Verdict::keep("never"), 5),
+            (Verdict::keep("alive"), 2),
+        ];
+        let slow = |p: &Path| {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            crate::clean::tree_bytes(p)
+        };
+        let fresh = || {
+            let mut s = Status::default();
+            for (i, p) in folders.iter().enumerate() {
+                let (v, q) = &verdicts[i % 4];
+                s.seen(
+                    p,
+                    Some("session-scratch"),
+                    Some(("agent-q".into(), "sess-q".into())),
+                    v,
+                    *q,
+                );
+            }
+            s
+        };
+        let forget = || {
+            memo()
+                .lock()
+                .unwrap()
+                .retain(|p, _| !p.starts_with(dir.to_str().unwrap()))
+        };
+        let mut walks = 0;
+        loop {
+            walks += 1;
+            // A restart: the process memory is gone, only the file stays.
+            forget();
+            let mut s = fresh();
+            load_sizes(&dir.join(SIZES_FILE));
+            s.size_left_within(&slow, std::time::Duration::from_millis(100));
+            save_sizes(&dir.join(SIZES_FILE));
+            let n: u64 = s.rows.values().flat_map(|r| r.sized).sum();
+            if n == 8 {
+                break;
+            }
+            assert!(walks < 8, "still {n} of 8 sized after {walks} walks");
+        }
+        assert!(
+            walks > 1,
+            "the budget never ran out, the test shows nothing"
+        );
+        forget();
+        fresh().write(&dir, 1_767_000_000_000, &|_| None).unwrap();
+        let got = crate::chk_scores::space_check(
+            &dir,
+            1_767_000_060_000,
+            &mut |p| crate::clean::tree_bytes(Path::new(p)).map(|b| b as f64),
+            &mut |_, _| false,
+        )
+        .expect("a status that reads");
+        for r in &got.0 {
+            assert!(r.view_bytes > 0.0, "{}: nothing compared", r.case);
+            assert!(r.unknown_pct <= 10.0);
             assert!(r.ok, "{}: {} of {}", r.case, r.view_bytes, r.measured_bytes);
         }
         std::fs::remove_dir_all(&dir).ok();

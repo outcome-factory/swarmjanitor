@@ -124,9 +124,9 @@ fn a_walk_with_the_setting_at_rust_writes_the_status_file() {
         "{text}"
     );
     assert!(text.contains("/scratch/s/finished\""), "{text}");
-    // The folder left alone is sized by `du`'s rule and counted as sized.
+    // Every listed folder, clearable too, is sized by `du`'s rule and counted as sized.
     assert!(
-        text.contains("\"sized\":{\"clearable\":0,\"backstop\":0,\"never\":0,\"kept\":1}"),
+        text.contains("\"sized\":{\"clearable\":1,\"backstop\":0,\"never\":0,\"kept\":1}"),
         "{text}"
     );
     assert!(
