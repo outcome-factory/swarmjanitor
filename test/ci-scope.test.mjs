@@ -57,7 +57,7 @@ test("the Mac checks run as one Mac job, Swift tests only for scope all, Rust ch
 	assert.equal((ci.match(/runs-on: macos/g) ?? []).length, 1);
 	assert.match(mac, /if: needs\.linux\.outputs\.mac == 'all'\n\s+run: swift test --package-path mac/);
 	assert.match(mac, /node --test/);
-	assert.match(gate, /needs: [linux, mac, shipsheet]/);
+	assert.match(gate, /needs: \[linux, mac, shipsheet\]/);
 	assert.doesNotMatch(gate, /needs\.node/);
 });
 
