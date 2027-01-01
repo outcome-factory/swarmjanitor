@@ -627,6 +627,7 @@ impl Owned {
                 j.begin();
                 self.begun = true;
             }
+            trace_peak(&format!("ask#{}", self.judged));
             pacer.before_folder();
             self.judged += 1;
             let seen = crate::act::judged_print(path);
@@ -1158,6 +1159,7 @@ fn walk_once<W: Write>(
                         })
                     },
                 );
+                trace_peak("chunk-judged");
                 for (path, until) in was {
                     if let (Some(i), Some(Hit::Own(o))) = (set.index_of(&path), kept.get_mut(&path))
                     {

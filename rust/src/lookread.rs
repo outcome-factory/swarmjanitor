@@ -172,6 +172,7 @@ impl Owners {
                 owner
             }
         };
+        crate::run::trace("o-boards");
         let transcripts = match &kept.transcripts {
             Some(shared) => {
                 shared.borrow_mut().end_look();
@@ -182,6 +183,7 @@ impl Owners {
         let registry = std::path::Path::new(&paths.registry)
             .exists()
             .then_some(paths.registry.as_str());
+        crate::run::trace("o-transcripts");
         let desktop = DesktopOwner::new(
             &paths.sessions_dir,
             registry,
@@ -189,8 +191,10 @@ impl Owners {
             transcripts.clone(),
         )
         .ok()?;
+        crate::run::trace("o-desktop");
         let headless =
             HeadlessOwner::new(&paths.headless_dir, &mut kept.headless, alive, transcripts).ok()?;
+        crate::run::trace("o-headless");
         Some(Owners {
             desktop,
             headless,
@@ -577,8 +581,11 @@ impl Taken {
         let Some(own) = self.pending.take() else {
             return;
         };
+        crate::run::trace("rp-0");
         let p = read_processes(uid, &mut kept.procs);
+        crate::run::trace("rp-read");
         self.take_processes(&own, p);
+        crate::run::trace("rp-taken");
     }
 
     fn take_processes(&mut self, own: &Option<Vec<String>>, p: Processes) {
@@ -675,7 +682,9 @@ pub fn take_look_with(
     claude_config: Option<&str>,
     conf: &LookConf,
 ) -> Taken {
+    crate::run::trace("tl-0");
     let p = read_processes(uid, &mut kept.procs);
+    crate::run::trace("tl-procs");
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
     let protected = joined_protected(&conf.protected, &p.procs, &Some(paths.home.clone()));

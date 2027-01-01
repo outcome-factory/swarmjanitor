@@ -819,8 +819,12 @@ struct Miss {
     at: std::time::Instant,
     epoch: u64,
     since: f64,
-    key: String,
+    /// The hash of the roots question the look answered.
+    key: u64,
 }
+
+/// The most paths whose full miss is kept: past it a path gets a full look again, which is the safe side.
+const MAX_MISSED: usize = 2_048;
 
 /// A session's answer: the owner, if known, and the files that back it.
 type Answer = (Option<String>, Vec<String>);
@@ -858,7 +862,7 @@ pub struct Transcripts {
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
     miss_gap: Option<std::time::Duration>,
     /// When each path last had a full look that found no transcript naming it.
-    missed: HashMap<String, Miss>,
+    missed: HashMap<u64, Miss>,
     /// File event mode: a counter that grows each time the stream names files, and the count at which each file was
     /// last named. A question that missed earlier looks only at the files named after its own count.
     epoch: u64,
@@ -1852,8 +1856,8 @@ impl Transcripts {
         since: f64,
     ) -> Option<bool> {
         let epoch = {
-            let miss = self.missed.get(path)?;
-            if !self.file_level || !self.synced || miss.key != key || since < miss.since {
+            let miss = self.missed.get(&hash_of(path))?;
+            if !self.file_level || !self.synced || miss.key != hash_of(key) || since < miss.since {
                 return None;
             }
             miss.epoch
@@ -1898,8 +1902,8 @@ impl Transcripts {
         }
         let now_epoch = self.epoch;
         if found {
-            self.missed.remove(path);
-        } else if let Some(miss) = self.missed.get_mut(path) {
+            self.missed.remove(&hash_of(path));
+        } else if let Some(miss) = self.missed.get_mut(&hash_of(path)) {
             miss.at = std::time::Instant::now();
             miss.epoch = now_epoch;
         }
@@ -1968,7 +1972,7 @@ impl Transcripts {
         path: &str,
         since: f64,
     ) -> bool {
-        if let (Some(gap), Some(miss)) = (self.miss_gap, self.missed.get(path)) {
+        if let (Some(gap), Some(miss)) = (self.miss_gap, self.missed.get(&hash_of(path))) {
             if miss.at.elapsed() < gap {
                 return true;
             }
@@ -1994,7 +1998,7 @@ impl Transcripts {
                 .join("/");
             if self.cover_says_no(&key, roots, since, &want) {
                 self.cover_looks += 1;
-                self.missed.remove(path);
+                self.missed.remove(&hash_of(path));
                 return false;
             }
             self.list(now_ms());
@@ -2079,14 +2083,18 @@ impl Transcripts {
             if self.name_reads - reads_before >= GIVE_BACK_AFTER {
                 crate::give_back_memory();
             }
-            if !found && self.miss_gap.is_some() {
+            let at = hash_of(path);
+            if !found
+                && self.miss_gap.is_some()
+                && (self.missed.len() < MAX_MISSED || self.missed.contains_key(&at))
+            {
                 self.missed.insert(
-                    path.to_string(),
+                    at,
                     Miss {
                         at: std::time::Instant::now(),
                         epoch,
                         since,
-                        key,
+                        key: hash_of(&key),
                     },
                 );
             }
