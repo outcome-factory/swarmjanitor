@@ -902,6 +902,8 @@ pub struct Judging {
     fresh: bool,
     /// The plain copies of this walk, by path, each with the known repository it copies.
     plain: HashMap<String, String>,
+    /// The keys of `plain`, sorted, so "does a copy sit inside this folder" is one search, not one look at each copy.
+    plain_sorted: Vec<String>,
     /// When the Mac started, in ms; 0 when the kernel does not say. The backstop is the later of this and the idle days.
     boot_ms: i64,
     /// A test's answer for the process list: no process runs and none is unreadable (Linux cannot read processes).
@@ -946,6 +948,7 @@ impl Judging {
             taken: None,
             fresh: false,
             plain: HashMap::new(),
+            plain_sorted: Vec::new(),
             boot_ms: crate::sys::boot_ms().unwrap_or(0),
             no_processes: false,
             extras: Default::default(),
@@ -1185,6 +1188,8 @@ impl crate::run::Judge for Judging {
 
     fn note_plain(&mut self, copies: Vec<(String, String)>) {
         self.plain = copies.into_iter().collect();
+        self.plain_sorted = self.plain.keys().cloned().collect();
+        self.plain_sorted.sort_unstable();
     }
 
     fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
@@ -1406,6 +1411,21 @@ impl crate::run::Judge for Judging {
     }
 }
 
+/// Whether a path of the sorted list is `dir` or sits inside it. The paths inside `dir` follow `dir/` in the order,
+/// so one search finds them.
+fn holds_in_sorted(sorted: &[String], dir: &str) -> bool {
+    let dir = dir.trim_end_matches('/');
+    if dir.is_empty() {
+        return !sorted.is_empty();
+    }
+    if sorted.binary_search_by(|h| h.as_str().cmp(dir)).is_ok() {
+        return true;
+    }
+    let inside = format!("{dir}/");
+    let at = sorted.partition_point(|h| h.as_str() < inside.as_str());
+    sorted.get(at).is_some_and(|h| h.starts_with(&inside))
+}
+
 /// How long one fresh read of the processes serves the removals of a batch.
 const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -1462,8 +1482,8 @@ impl Judging {
             .held
             .iter()
             .chain(self.scratch_root.iter())
-            .chain(self.plain.keys())
-            .any(|h| std::path::Path::new(h).starts_with(p));
+            .any(|h| std::path::Path::new(h).starts_with(p))
+            || holds_in_sorted(&self.plain_sorted, real);
         (group || holds).then(|| {
             (
                 Verdict::keep("it holds folders that have their own rules"),
@@ -1549,6 +1569,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_sorted_list_tells_whether_a_path_is_or_sits_inside_a_folder() {
+        let mut l: Vec<String> = ["/a/b-x", "/a/b/c/d", "/a/e", "/z"]
+            .map(String::from)
+            .into();
+        l.sort_unstable();
+        assert!(holds_in_sorted(&l, "/a/b"));
+        assert!(holds_in_sorted(&l, "/a/b/c"));
+        assert!(holds_in_sorted(&l, "/a/b/c/d"));
+        assert!(holds_in_sorted(&l, "/a/e"));
+        assert!(holds_in_sorted(&l, "/"));
+        assert!(!holds_in_sorted(&l, "/a/b/c/d/e"));
+        assert!(!holds_in_sorted(&l, "/a/b-"));
+        assert!(!holds_in_sorted(&l, "/a/ee"));
+        assert!(!holds_in_sorted(&[], "/"));
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("sj-look-{}-{name}", std::process::id()));

@@ -1714,6 +1714,8 @@ fn run_inner<W: Write>(
                     if let Some(finds) = finds.as_mut() {
                         if s.dirty.rescan {
                             finds.outdate();
+                        } else if s.walk == "replay" {
+                            finds.note_replayed(&s.dirty.folders);
                         } else {
                             finds.note(&s.dirty.folders);
                         }

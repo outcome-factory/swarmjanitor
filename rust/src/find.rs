@@ -343,9 +343,17 @@ pub fn copy_of(names: &HashSet<String>, repos: &[String], top: &mut TopNames) ->
         .cloned()
 }
 
-/// The top-level names of repositories, each read once: asking for many folders reads no repository twice.
+/// The top-level names of repositories, each read once: asking for many folders reads no repository twice. The
+/// repositories read so far are indexed by their smallest top-level name, so a folder is matched by looking up its own
+/// names, not by looking at every repository.
 #[derive(Default)]
-pub struct Tops(std::collections::HashMap<String, Option<Vec<String>>>);
+pub struct Tops {
+    held: std::collections::HashMap<String, Option<Vec<String>>>,
+    /// The smallest top-level name of a repository read so far, with the positions of the repositories that have it.
+    by_name: std::collections::HashMap<String, Vec<usize>>,
+    /// How many of the first repositories of the list are read and indexed.
+    built: usize,
+}
 
 impl Tops {
     /// As `copy_of`.
@@ -355,12 +363,35 @@ impl Tops {
         repos: &[String],
         top: &mut TopNames,
     ) -> Option<String> {
-        for repo in repos {
-            if !self.0.contains_key(repo) {
-                self.0.insert(repo.clone(), top(repo));
+        if repos.len() < self.built {
+            *self = Tops::default();
+        }
+        let fits = |t: &Option<Vec<String>>| {
+            t.as_ref()
+                .is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n)))
+        };
+        // The first repository already read that fits: its smallest name is one of the folder's.
+        let best = names
+            .iter()
+            .filter_map(|n| self.by_name.get(n))
+            .flatten()
+            .copied()
+            .filter(|&i| fits(self.held.get(&repos[i]).unwrap_or(&None)))
+            .min();
+        if let Some(i) = best {
+            return Some(repos[i].clone());
+        }
+        // Then the repositories not read yet, in order, until one fits.
+        for (i, repo) in repos.iter().enumerate().skip(self.built) {
+            if !self.held.contains_key(repo) {
+                self.held.insert(repo.clone(), top(repo));
             }
-            let held = self.0.get(repo).and_then(Option::as_ref);
-            if held.is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n))) {
+            let t = self.held.get(repo).unwrap_or(&None);
+            if let Some(least) = t.as_ref().and_then(|t| t.iter().min()) {
+                self.by_name.entry(least.clone()).or_default().push(i);
+            }
+            self.built = i + 1;
+            if fits(t) {
                 return Some(repo.clone());
             }
         }
@@ -578,6 +609,42 @@ fn copy_group(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_indexed_top_names_give_the_first_fitting_repository_and_read_each_once() {
+        let repos: Vec<String> = ["/r/a", "/r/b", "/r/c", "/r/d"].map(String::from).into();
+        let tops: std::collections::HashMap<&str, Vec<&str>> = [
+            ("/r/a", vec!["x", "y"]),
+            ("/r/b", vec!["m", "n"]),
+            ("/r/c", vec!["n"]),
+            ("/r/d", vec![]),
+        ]
+        .into();
+        let mut reads = 0;
+        let mut top = |r: &str| {
+            reads += 1;
+            tops.get(r)
+                .map(|t| t.iter().map(|s| s.to_string()).collect())
+        };
+        let set = |v: &[&str]| -> HashSet<String> { v.iter().map(|s| s.to_string()).collect() };
+        let mut t = Tops::default();
+        assert_eq!(
+            t.copy_of(&set(&["n", "q"]), &repos, &mut top).as_deref(),
+            Some("/r/c")
+        );
+        assert_eq!(
+            t.copy_of(&set(&["m", "n"]), &repos, &mut top).as_deref(),
+            Some("/r/b")
+        );
+        assert_eq!(
+            t.copy_of(&set(&["x", "y", "n"]), &repos, &mut top)
+                .as_deref(),
+            Some("/r/a")
+        );
+        assert_eq!(t.copy_of(&set(&["q"]), &repos, &mut top), None);
+        assert_eq!(t.copy_of(&set(&["x"]), &repos, &mut top), None);
+        assert_eq!(reads, 4);
+    }
+
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
