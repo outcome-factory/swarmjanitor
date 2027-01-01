@@ -17,8 +17,8 @@ pub const STATE_FILE: &str = "walk-replay.bin";
 const MAGIC: &[u8; 4] = b"SJRP";
 /// The layout of the file. A file of another layout is not read.
 pub const VERSION: u32 = 3;
-/// The most seconds the history may take. Past it everything counts as lost.
-const WAIT_S: u64 = 10;
+/// The most seconds the history may take (one stream for each root, one after another, about 0.17 s each). Past it everything counts as lost.
+const WAIT_S: u64 = 30;
 
 // Flags of FSEvents.h, beside the ones `events` names.
 const IDS_WRAPPED: u32 = 0x08;
@@ -174,7 +174,9 @@ pub type Batch<'a> = &'a [(&'a str, u32)];
 pub type Sink = Box<dyn FnMut(Batch<'_>) + Send>;
 
 /// The folders under `under` that changed since the event id `since`. Each root gets a stream of its own, opened by
-/// `open` (the one start the live walk already proves); a root whose stream cannot start, or any history that cannot
+/// `open` and dropped when that root's history ends, before the next root's opens: a process may hold only so many
+/// streams at once (about 67 under launchd on the dev Mac), and the live watch already holds one for each root, so
+/// streams for every root together would fail to start. A root whose stream cannot start, or any history that cannot
 /// be trusted, is `Err`, so the walk is a full one and nothing is judged on unread history.
 pub fn history_with<S>(
     under: Vec<String>,
@@ -186,13 +188,12 @@ pub fn history_with<S>(
     if under.is_empty() {
         return Ok(Vec::new());
     }
-    let n = under.len();
     let kept = Arc::new(Mutex::new(Some(History::new(under.clone()))));
-    let (tx, rx) = mpsc::channel();
-    let mut streams = Vec::with_capacity(n);
+    let end = Instant::now() + Duration::from_secs(WAIT_S);
+    let mut late = false;
     for root in &under {
         let into = kept.clone();
-        let tx = tx.clone();
+        let (tx, rx) = mpsc::channel();
         let mut ended = false;
         let sink: Sink = Box::new(move |events| {
             let Ok(mut h) = into.lock() else { return };
@@ -208,22 +209,16 @@ pub fn history_with<S>(
                 }
             }
         });
-        match open(root, since, sink) {
-            Some(s) => streams.push(s),
-            None => return Err(Full::NoStream),
-        }
-    }
-    drop(tx);
-    let end = Instant::now() + Duration::from_secs(WAIT_S);
-    let mut waiting = n;
-    let mut late = false;
-    while waiting > 0 {
+        let Some(stream) = open(root, since, sink) else {
+            return Err(Full::NoStream);
+        };
         let left = end.saturating_duration_since(Instant::now());
-        if rx.recv_timeout(left).is_err() {
+        let got = rx.recv_timeout(left);
+        drop(stream);
+        if got.is_err() {
             late = true;
             break;
         }
-        waiting -= 1;
         let broken = kept
             .lock()
             .ok()
@@ -233,7 +228,6 @@ pub fn history_with<S>(
             break;
         }
     }
-    drop(streams);
     let history = kept.lock().ok().and_then(|mut h| h.take());
     let history = history.ok_or(Full::NoStream)?;
     if late && history.full.is_none() {
