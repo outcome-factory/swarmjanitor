@@ -13,7 +13,7 @@ const glob = (p) => new RegExp("^" + p.split("**").map((a) => a.split("*").map(e
 /** The rules for the text of a not-shipped list (one glob a line; blank lines and # lines are skipped). */
 export function releaseRules(text) {
 	const globs = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map(glob);
-	const installed = (p) => !globs.some((re) => re.test(p));
+	const installed = (p) => p !== "" && !globs.some((re) => re.test(p));
 	// An embedded json file of src/ is read by Node too, so a change to it restarts the Node engine as well as the Rust build.
 	const node = (p) => installed(p) && (!isRustInput(p) || p.startsWith("src/"));
 	return { INSTALLED: { test: installed }, NODE_ENGINE: { test: node }, RUST_ENGINE: { test: isRustInput } };

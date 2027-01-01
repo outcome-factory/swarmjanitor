@@ -19,7 +19,7 @@ test("release-shipsheet-list: .shipsheet/not-shipped is the one list; the instal
 	assert.deepEqual(files.filter((f) => INSTALLED.test(f) !== rules.INSTALLED.test(f)), []);
 	assert.doesNotMatch(read("ops/release.mjs"), /src\\\/|error-tickets/);
 	const fake = releaseRules("docs/**\nfoo.txt\n");
-	assert.ok(fake.INSTALLED.test("src/a.mjs") && !fake.INSTALLED.test("docs/a.md") && !fake.INSTALLED.test("foo.txt"));
+	assert.ok(!fake.INSTALLED.test("") && fake.INSTALLED.test("src/a.mjs") && !fake.INSTALLED.test("docs/a.md") && !fake.INSTALLED.test("foo.txt"));
 	for (const p of ["src/a.mjs", "bin/a.mjs", "rust/src/a.rs", "rust/Cargo.lock", "src/facts.json", "docs/api/openapi.json", "mac/Sources/a.swift", "package.json", "ops/error-tickets.mjs"]) assert.ok(INSTALLED.test(p), p);
 	for (const p of ["README.md", "docs/rust.md", "test/a.test.mjs", "mac/Tests/a.swift", "rust/tests/a.rs", ".github/workflows/ci.yml", ".shipsheet/settings.json", "site/index.html", "ops/ci-scope.mjs"]) assert.ok(!INSTALLED.test(p), p);
 	// What restarts the Node engine: an installed file that is not only a Rust build input.
