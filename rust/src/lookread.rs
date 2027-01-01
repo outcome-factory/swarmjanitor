@@ -1234,6 +1234,10 @@ impl crate::run::Judge for Judging {
         self.taken = None;
         self.fresh = false;
         self.kept.procs = Default::default();
+        // The walks are far apart: the records of the desktop app and the boards are read again for the next one, and
+        // their hashes are not held meanwhile.
+        self.kept.desktop.release();
+        self.kept.boards = None;
     }
 
     fn begin(&mut self) {
