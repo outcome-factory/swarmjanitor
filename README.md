@@ -395,6 +395,7 @@ engine removes something it should not, or stops, set it back to `node`: no buil
   is its resident size (`src/act.mjs` `logAct`). Each act line and each kept item also carries `maker`: `{app, company, type,
   source, agent, session}`, `unknown` where nothing shows it (`src/makers.mjs`; the public apps are the data file
   `src/makers.json`, one line each). The source and session stay in this Mac's log; metrics count only known or unknown.
+  A test or temp folder that no list entry names gets the repository whose own tests use its name (`src/temp-makers.mjs`), when exactly one does; a name no repository or two repositories use stays `unknown`.
   The day line gives `unknownShare`, the share of cleared bytes whose app is unknown.
 - **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
   first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
