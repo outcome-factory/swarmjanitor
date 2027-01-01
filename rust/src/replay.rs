@@ -17,8 +17,9 @@ pub const STATE_FILE: &str = "walk-replay.bin";
 const MAGIC: &[u8; 4] = b"SJRP";
 /// The layout of the file. A file of another layout is not read.
 pub const VERSION: u32 = 3;
-/// The most seconds the history may take (one stream for each root, one after another, about 0.17 s each). Past it everything counts as lost.
-const WAIT_S: u64 = 30;
+/// The most seconds the history may take (one stream for each root, one after another, about 0.17 s each). Past it
+/// the roots not reached count as lost; the ones read before it are still judged from their history.
+const WAIT_S: u64 = 60;
 
 // Flags of FSEvents.h, beside the ones `events` names.
 const IDS_WRAPPED: u32 = 0x08;
@@ -173,25 +174,46 @@ pub type Batch<'a> = &'a [(&'a str, u32)];
 /// What a stream calls with each batch.
 pub type Sink = Box<dyn FnMut(Batch<'_>) + Send>;
 
+/// What the history says, root by root: the folders that changed under the roots it could read, and the roots it
+/// cannot vouch for (events dropped there, a stream that did not start, a wait that ran out before or in them).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub folders: Vec<String>,
+    pub lost: Vec<String>,
+}
+
 /// The folders under `under` that changed since the event id `since`. Each root gets a stream of its own, opened by
 /// `open` and dropped when that root's history ends, before the next root's opens: a process may hold only so many
 /// streams at once (about 67 under launchd on the dev Mac), and the live watch already holds one for each root, so
-/// streams for every root together would fail to start. A root whose stream cannot start, or any history that cannot
-/// be trusted, is `Err`, so the walk is a full one and nothing is judged on unread history.
+/// streams for every root together would fail to start. A fault costs only its own root: a root whose stream cannot
+/// start, whose events were dropped or whose history cannot be trusted is `lost`, and so is the root the wait ran out
+/// in and every root after it. The roots read before stay judged from their history, and nothing is judged on unread
+/// history.
 pub fn history_with<S>(
     under: Vec<String>,
     since: u64,
     open: &dyn Fn(&str, u64, Sink) -> Option<S>,
-) -> Result<Vec<String>, Full> {
+) -> Seen {
+    history_within(under, since, open, std::time::Duration::from_secs(WAIT_S))
+}
+
+/// `history_with` with the wait given, so a test reaches the time limit without waiting for it.
+pub fn history_within<S>(
+    under: Vec<String>,
+    since: u64,
+    open: &dyn Fn(&str, u64, Sink) -> Option<S>,
+    wait: std::time::Duration,
+) -> Seen {
     use std::sync::{mpsc, Arc, Mutex};
-    use std::time::Duration;
-    if under.is_empty() {
-        return Ok(Vec::new());
-    }
-    let kept = Arc::new(Mutex::new(Some(History::new(under.clone()))));
-    let end = Instant::now() + Duration::from_secs(WAIT_S);
+    let mut seen = Seen::default();
+    let end = Instant::now() + wait;
     let mut late = false;
     for root in &under {
+        if late {
+            seen.lost.push(root.clone());
+            continue;
+        }
+        let kept = Arc::new(Mutex::new(Some(History::new(vec![root.clone()]))));
         let into = kept.clone();
         let (tx, rx) = mpsc::channel();
         let mut ended = false;
@@ -203,42 +225,37 @@ pub fn history_with<S>(
                     break;
                 }
                 if h.push(path, *flags) {
-                    // This root's history ended, or the history cannot be used.
+                    // This root's history ended, or cannot be used.
                     ended = true;
                     let _ = tx.send(());
                 }
             }
         });
         let Some(stream) = open(root, since, sink) else {
-            return Err(Full::NoStream);
+            seen.lost.push(root.clone());
+            continue;
         };
         let left = end.saturating_duration_since(Instant::now());
         let got = rx.recv_timeout(left);
         drop(stream);
-        if got.is_err() {
-            late = true;
-            break;
-        }
-        let broken = kept
-            .lock()
-            .ok()
-            .and_then(|h| h.as_ref().map(|h| h.full.is_some()))
-            .unwrap_or(true);
-        if broken {
-            break;
+        let history = kept.lock().ok().and_then(|mut h| h.take());
+        match (got, history.map(History::end)) {
+            (Ok(()), Some(Ok(folders))) => seen.folders.extend(folders),
+            (Err(_), _) => {
+                late = true;
+                seen.lost.push(root.clone());
+            }
+            _ => seen.lost.push(root.clone()),
         }
     }
-    let history = kept.lock().ok().and_then(|mut h| h.take());
-    let history = history.ok_or(Full::NoStream)?;
-    if late && history.full.is_none() {
-        return Err(Full::Timeout);
-    }
-    history.end()
+    seen.folders.sort();
+    seen.folders.dedup();
+    seen
 }
 
 /// The folders under `under` that changed since the event id `since`, from the real stream.
 #[cfg(target_os = "macos")]
-pub fn history(under: Vec<String>, since: u64) -> Result<Vec<String>, Full> {
+pub fn history(under: Vec<String>, since: u64) -> Seen {
     use crate::sys::fsevents::Stream;
     history_with(under, since, &|root, since, mut sink| {
         Stream::replay(
@@ -254,8 +271,11 @@ pub fn history(under: Vec<String>, since: u64) -> Result<Vec<String>, Full> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn history(_: Vec<String>, _: u64) -> Result<Vec<String>, Full> {
-    Err(Full::NoStream)
+pub fn history(under: Vec<String>, _: u64) -> Seen {
+    Seen {
+        folders: Vec::new(),
+        lost: under,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -394,9 +414,9 @@ pub fn load(file: &Path) -> Result<Mark, Full> {
 }
 
 /// The reading of the history: the roots and the id to start from.
-pub type Ask<'a> = dyn FnMut(Vec<String>, u64) -> Result<Vec<String>, Full> + 'a;
+pub type Ask<'a> = dyn FnMut(Vec<String>, u64) -> Result<Seen, Full> + 'a;
 
-/// Loads the mark and gives the folders that changed since it, or why the history cannot say. `database`,
+/// Loads the mark and gives what changed since it, or why the history cannot say anything at all. `database`,
 /// `current_id` and `history` are the Mac's readings, given so a test reaches each case.
 pub fn resume(
     file: &Path,
@@ -404,21 +424,25 @@ pub fn resume(
     database: &dyn Fn(u64) -> Option<[u8; 16]>,
     current_id: u64,
     history: &mut Ask<'_>,
-) -> Result<Vec<String>, Full> {
+) -> Result<Seen, Full> {
     let mark = load(file)?;
     let now = roots_now(roots, database)?;
     usable(&mark, &now, current_id)?;
     history(now.into_iter().map(|r| r.path).collect(), mark.event_id)
 }
 
-/// What the replay says in the stream's own words: the folders named, or every root lost.
-pub fn dirty(done: Result<Vec<String>, Full>, roots: &[String]) -> Dirty {
+/// What the replay says in the stream's own words: the folders named and the roots it could not vouch for, or every
+/// root lost when it said nothing at all. Only the second case asks for a rescan of everything.
+pub fn dirty(done: Result<Seen, Full>, roots: &[String]) -> Dirty {
     let mut dirty = Dirty {
         replayed: true,
         ..Dirty::default()
     };
     match done {
-        Ok(folders) => dirty.folders = folders,
+        Ok(seen) => {
+            dirty.folders = seen.folders;
+            dirty.lost = seen.lost;
+        }
         Err(_) => {
             dirty.rescan = true;
             dirty.lost = roots.to_vec();
@@ -456,9 +480,15 @@ pub fn start(file: &Path, roots: &[String]) -> Started {
     #[cfg(not(target_os = "macos"))]
     let current_id = 0;
     let t = Instant::now();
-    let done = resume(file, roots, &database_of, current_id, &mut history);
+    let done = resume(file, roots, &database_of, current_id, &mut |u, id| {
+        Ok(history(u, id))
+    });
     let (walk, why) = match &done {
-        Ok(_) => ("replay", "the history since the saved walk"),
+        Ok(seen) if seen.lost.is_empty() => ("replay", "the history since the saved walk"),
+        Ok(_) => (
+            "replay",
+            "the history since the saved walk, but the roots it could not read are judged again",
+        ),
         Err(why) => ("lost", why.why()),
     };
     Started {
