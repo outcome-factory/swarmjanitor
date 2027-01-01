@@ -159,3 +159,16 @@ test("a failed check logs the view, both sizes and both times, and no path", () 
 	assert.deepEqual([lines[0].viewBytes, lines[0].measuredBytes, lines[0].viewAt, lines[0].measuredAt], [600, 5000, "2026-12-31T05:00:00.000Z", "2026-12-31T05:10:00.000Z"]);
 	assert.equal(JSON.stringify(lines).includes("/a/"), false);
 });
+
+test("a row of capped lists written by the light version is compared by its listed folders and names its owner", () => {
+	const capped = { agent: "desktop", session: "s1", kind: "worktrees", bytesOf: "listed", counts: { ...zero(), kept: 1800 }, sized: { ...zero(), kept: 2 }, bytes: { ...zero(), kept: 1000 }, clearable: [], backstop: [], never: [], kept: ["/a/one", "/a/two"] };
+	const readings = spaceReadings({ rows: [capped] }, { measure });
+	for (const r of readings) assert.deepEqual([r.ok, r.unknownPct, r.viewBytes], [true, 0, 1000]);
+	// A listed folder with no size leaves the row out, so nothing is compared.
+	const open = { ...capped, sized: { ...zero(), kept: 1 } };
+	assert.equal(spaceReadings({ rows: [open] }, { measure })[0].viewBytes, 0);
+	// An empty session is unknown, and a row without the field still needs all its folders listed.
+	const nameless = { ...capped, session: "" };
+	assert.equal(spaceReadings({ rows: [nameless] }, { measure })[1].unknownPct, 100);
+	assert.equal(spaceReadings({ rows: [{ ...capped, bytesOf: undefined }] }, { measure })[0].viewBytes, 0);
+});
