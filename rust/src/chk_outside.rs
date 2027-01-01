@@ -28,6 +28,9 @@ const DAY: f64 = 86_400_000.0;
 const MIN: i64 = 60_000;
 /// Relief names a process as respawning when it is seen again this soon after its end (`src/after.mjs`, BACK_MS).
 const BACK_MS: f64 = 600_000.0;
+/// The engine looks at each removal again this long after it; a removal younger than this has had no look yet, so a
+/// folder that is back at its path is not yet a reading of the removal.
+const SETTLE_MS: f64 = 600_000.0;
 /// The self line states its CPU share over about a minute; the outside reading covers the same span.
 const SELF_WINDOW_MS: u64 = 60_000;
 const BATCH: usize = 25;
@@ -742,6 +745,29 @@ fn own_usage(lines: &[Json], inside: &[usize]) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// The mean processor share of the self lines of `inside`, each weighted by the time it covers: from the line before it,
+/// the first from `since`. `None` when there is no line with a share.
+fn timed_cpu(lines: &[Json], inside: &[usize], since: f64) -> Option<f64> {
+    let mut last = since;
+    let (mut sum, mut span) = (0.0, 0.0);
+    for &i in inside {
+        let l = &lines[i];
+        if !truthy(field(l, "self")) || !is_str(field(l, "engine"), "rust") {
+            continue;
+        }
+        let t = time_of(l);
+        let Some(p) = finite(get(field(l, "self"), "cpuPct")) else {
+            continue;
+        };
+        if t.is_finite() && t > last {
+            sum += p * (t - last);
+            span += t - last;
+            last = t;
+        }
+    }
+    (span > 0.0).then(|| js_round(sum / span * 100.0) / 100.0)
+}
+
 /// The app's numbers of one log for the window [from, to); all `None` when the log does not reach into it.
 fn after_numbers(lines: &[Json], from: f64, to: f64) -> Option<Numbers> {
     let memory = spell_points(lines, "memory", from, to);
@@ -1431,7 +1457,7 @@ fn outside_numbers(
     let gone_folders: Vec<usize> = removes
         .iter()
         .copied()
-        .filter(|&n| !exists(get(act(n), "target")))
+        .filter(|&n| t_of(n) > to - SETTLE_MS || !exists(get(act(n), "target")))
         .collect();
     // Stopped is a fact of the machine (the id does not run); stayed gone also asks that no program of that rule and
     // name was ended again.
@@ -1637,7 +1663,10 @@ pub fn outside_check(
         let (mb, cpu) = own_usage(&lines, &inside);
         if mb.is_some() {
             rust[MEMORY_USED] = mb;
-            rust[PROCESSOR_USED] = cpu;
+            // The outside reading is the share over the engine's whole run. A self line holds the share since the line
+            // before it (the first, since the start), and the engine writes none during a long walk, so a plain mean of
+            // the lines gives the busy start the weight of one minute. Each line counts for the time it covers.
+            rust[PROCESSOR_USED] = timed_cpu(&lines, &inside, since).or(cpu);
         } else {
             // No line of the engine that runs now: a reading from before the restart is another engine's. Both sides
             // read the running engine.
@@ -1645,15 +1674,38 @@ pub fn outside_check(
             rust[PROCESSOR_USED] = outside[PROCESSOR_USED];
         }
     }
+    // The app's left-alone is the outside sizes when they cover every listed folder. The outside reading above has just
+    // sized the folders new to the list, so the app's number is read after it, from the same sizes.
+    let status = read_json(&dir.join("status.json"));
+    let walked_at = date_parse(get(status.as_ref(), "at"));
+    if walked_at >= (to - ms) as f64 && walked_at <= to as f64 {
+        let rows = rows_of(status.as_ref())?;
+        if let Some(cached) = cached_left_alone(dir, &rows)? {
+            rust[LEFT_ALONE] = Some(cached);
+        }
+    }
+    // A walk that did not finish inside the window leaves `missed` and `left-alone` empty on both sides: there is no
+    // reading to disagree about. The line says so; one empty side alone stays false.
+    let status_at = date_parse(get(read_json(&dir.join("status.json")).as_ref(), "at"));
+    let no_walk =
+        status_at.is_finite() && !(status_at >= (to - ms) as f64 && status_at <= to as f64);
     let lines: Vec<Line> = CASES
         .iter()
         .enumerate()
         .map(|(i, case)| {
-            let ok = same(rust[i], outside[i], case);
+            let none = no_walk
+                && (i == MISSED || i == LEFT_ALONE)
+                && rust[i].is_none()
+                && outside[i].is_none();
+            let ok = none || same(rust[i], outside[i], case);
             Line {
                 case,
                 ok,
-                reason: outside_reason(rust[i], outside[i], node[i], ok),
+                reason: if none {
+                    "no walk in window".into()
+                } else {
+                    outside_reason(rust[i], outside[i], node[i], ok)
+                },
                 node: node[i],
                 rust: rust[i],
                 outside: outside[i],
@@ -2208,6 +2260,25 @@ mod tests {
     }
 
     #[test]
+    fn missed_and_left_alone_agree_as_empty_when_no_walk_finished_in_the_window() {
+        let dir = full_setup("nowalk");
+        let text = status_text(30 * 60, "[\"/c/1\"]", 5, "[\"/k/1\"]", 5, 1, 1_000_000);
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let r = check(&dir, &machine());
+        for c in ["missed", "left-alone"] {
+            let l = by(&r, c);
+            assert!(l.rust.is_none() && l.outside.is_none(), "{l:?}");
+            assert!(l.ok, "{l:?}");
+            assert_eq!(l.reason, "no walk in window");
+        }
+        // No status file at all is not a walk that ran late: it stays false.
+        std::fs::remove_file(dir.join("status.json")).unwrap();
+        let r = check(&dir, &machine());
+        assert!(!by(&r, "missed").ok && !by(&r, "left-alone").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn left_alone_has_a_value_on_both_sides_when_the_walk_lists_fewer_folders_than_it_counts() {
         // The walk counts 50,000 kept folders, lists 2 and sizes the 2 it lists: both sides read those 2.
         let dir = full_setup("leftlist");
@@ -2490,6 +2561,85 @@ mod tests {
         let r = check(&dir, &far);
         assert!(!by(&r, "memory-used").ok);
         assert!(!by(&r, "processor-used").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn after_a_restart_each_self_line_counts_for_the_time_it_covers() {
+        // The engine ran 9 minutes and wrote no line while its first walk ran: the first line holds 90 percent of the
+        // 7 minutes before it, the second 2 percent of the minute after. The share over the run is 79, not the mean 46.
+        let dir = setup("timed");
+        add_lines(
+            &dir,
+            "rust.log",
+            &[
+                self_line(2, 10.0, 11.0, 90.0),
+                self_line(1, 10.0, 11.0, 2.0),
+            ],
+        );
+        let probes = Fake {
+            usage: Some(Usage {
+                rss_mb: 20.0,
+                footprint_mb: 10.0,
+                peak_mb: 11.0,
+                window_cpu_sec: 9.0,
+                window_sec: 60.0,
+                life_cpu_sec: 426.6,
+                life_sec: 540.0,
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "processor-used").rust, Some(79.0));
+        assert_eq!(by(&r, "processor-used").outside, Some(79.0));
+        assert!(by(&r, "processor-used").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn left_alone_is_read_from_the_sizes_the_outside_reading_has_just_taken() {
+        // The walk sizes 1 of the 2 folders it lists, so the app's own number is an estimate (4.1 GB); the first run
+        // after the list changed has no outside size yet. Both sides read the 2 folders once they are sized (3.07 GB).
+        let dir = full_setup("leftfirst");
+        let text = status_text(10, "[]", 0, "[\"/k/1\",\"/k/2\"]", 2, 1, 2_048_000_000);
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let _ = std::fs::remove_file(dir.join(DU_FILE));
+        let r = check(&dir, &machine());
+        assert_eq!(by(&r, "left-alone").outside, Some(3.07));
+        assert_eq!(by(&r, "left-alone").rust, Some(3.07));
+        assert!(by(&r, "left-alone").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_removed_in_the_last_ten_minutes_counts_as_gone_until_the_engine_looks_again() {
+        // /t/again is on disk (its owner made it again); the engine looks again 10 minutes after a removal. Within
+        // them the removal is right on both sides; after them the folder on disk makes it wrong.
+        let dir = scratch("settle");
+        write_lines(
+            &dir,
+            "rust.log",
+            &[
+                format!("{{\"at\":\"{}\",\"engine\":\"rust\",\"event\":\"events\"}}", iso(NOW - 40 * 24 * H)),
+                act_at(NOW - 5 * 60_000, "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/t/again\",\"freedBytes\":500"),
+            ],
+        );
+        let r = check(&dir, &fake());
+        assert_eq!(by(&r, "right").outside, Some(1.0));
+        assert_eq!(by(&r, "right").rust, Some(1.0));
+        assert_eq!(by(&r, "wrong").outside, Some(0.0));
+        assert!(by(&r, "right").ok && by(&r, "wrong").ok);
+        write_lines(
+            &dir,
+            "rust.log",
+            &[
+                format!("{{\"at\":\"{}\",\"engine\":\"rust\",\"event\":\"events\"}}", iso(NOW - 40 * 24 * H)),
+                act_at(NOW - 15 * 60_000, "\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"temp\",\"target\":\"/t/again\",\"freedBytes\":500"),
+            ],
+        );
+        let r = check(&dir, &fake());
+        assert_eq!(by(&r, "right").outside, Some(0.0));
+        assert_eq!(by(&r, "wrong").outside, Some(1.0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
