@@ -94,7 +94,7 @@ const FOLDER_KINDS = new Set(["node_modules", ".build", "cachedir", "swift"]);
  * and underscore. A name with any other character, or one of 8 or more digits in a row (an id), gives nothing, so no
  * name of the owner's and no id leaks. Null when nothing safe is left.
  */
-export function safeLast(path) {
+function safeLast(path) {
 	const last = typeof path === "string" ? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
 	return last && last.length <= 40 && /^[A-Za-z0-9._-]+$/.test(last) && !/\d{8,}/.test(last) ? last : null;
 }
