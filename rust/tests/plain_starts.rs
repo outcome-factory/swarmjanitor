@@ -54,7 +54,9 @@ fn judging(base: &Path) -> Judging {
 fn walk(base: &Path, copies: &[(String, String)]) -> Vec<(String, Verdict)> {
     let mut j = Indexed::new(judging(base), base.join("settings").join(INDEX_FILE));
     j.begin();
-    j.note_plain(copies.to_vec());
+    j.note_plain(std::rc::Rc::new(
+        swarmjanitor::plainset::PlainSet::from_pairs(copies.to_vec()),
+    ));
     let out = copies
         .iter()
         .map(|(c, _)| (c.clone(), j.ask_rule(c, Some("plain-copies")).0))

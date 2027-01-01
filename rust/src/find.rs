@@ -465,10 +465,13 @@ pub fn plain_copies_in(
     top: &mut TopNames,
 ) -> Vec<(String, String)> {
     let mut groups = Groups::default();
+    let mut out = Vec::new();
+    let mut sink = |c: String, r: String| out.push((c, r));
     for dir in plain {
-        groups.add(dir, known, top);
+        groups.add(dir, known, top, &mut sink);
     }
-    groups.end(known, top)
+    groups.end(known, top, &mut sink);
+    out
 }
 
 /// The plain copies under the roots, found as the folders are walked: no list of the plain folders is made (a home
@@ -478,13 +481,31 @@ pub fn plain_copies_walked(
     known: &Found,
     top: &mut TopNames,
 ) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    plain_copies_each(roots, known, top, &mut |c, r| out.push((c, r)));
+    out
+}
+
+/// As `plain_copies_walked`, but each copy with its repository goes to `sink` as its group is matched: no list is made.
+pub fn plain_copies_each(
+    roots: &[String],
+    known: &Found,
+    top: &mut TopNames,
+    sink: &mut dyn FnMut(String, String),
+) {
     let groups = std::cell::RefCell::new(Groups::default());
     let top = std::cell::RefCell::new(top);
+    let sink = std::cell::RefCell::new(sink);
     let mut refused = Vec::new();
     for_each_root(roots, &mut refused, &mut |root, checkouts| {
         let mut on_plain = |p: &Path| {
             if let Some(dir) = p.to_str() {
-                groups.borrow_mut().add(dir, known, &mut **top.borrow_mut());
+                groups.borrow_mut().add(
+                    dir,
+                    known,
+                    &mut **top.borrow_mut(),
+                    &mut **sink.borrow_mut(),
+                );
             }
         };
         walk(
@@ -497,7 +518,7 @@ pub fn plain_copies_walked(
     });
     let groups = groups.into_inner();
     let top = top.into_inner();
-    groups.end(known, top)
+    groups.end(known, top, &mut **sink.borrow_mut());
 }
 
 /// The copies read so far and not yet matched, and the copies matched.
@@ -505,14 +526,19 @@ pub fn plain_copies_walked(
 struct Groups {
     copies: Vec<(String, Vec<u64>)>,
     held: usize,
-    out: Vec<(String, String)>,
     /// The names of each repository asked so far in this walk, as hashes (a repository with none is `None`): a walk
     /// of many groups asks each repository once, not once for each group, so its files are read once.
     tops: std::collections::HashMap<usize, Option<Vec<u64>>>,
 }
 
 impl Groups {
-    fn add(&mut self, dir: &str, known: &Found, top: &mut TopNames) {
+    fn add(
+        &mut self,
+        dir: &str,
+        known: &Found,
+        top: &mut TopNames,
+        sink: &mut dyn FnMut(String, String),
+    ) {
         'read: {
             let Ok(real) = fs::canonicalize(dir) else {
                 break 'read;
@@ -537,24 +563,23 @@ impl Groups {
                 .push((real.to_string_lossy().into_owned(), names));
         }
         if self.held >= GROUP_NAMES || self.copies.len() >= GROUP_COPIES {
-            self.flush(known, top);
+            self.flush(known, top, sink);
         }
     }
 
-    fn flush(&mut self, known: &Found, top: &mut TopNames) {
+    fn flush(&mut self, known: &Found, top: &mut TopNames, sink: &mut dyn FnMut(String, String)) {
         copy_group(
             std::mem::take(&mut self.copies),
             known,
             top,
-            &mut self.out,
+            sink,
             &mut self.tops,
         );
         self.held = 0;
     }
 
-    fn end(mut self, known: &Found, top: &mut TopNames) -> Vec<(String, String)> {
-        self.flush(known, top);
-        self.out
+    fn end(mut self, known: &Found, top: &mut TopNames, sink: &mut dyn FnMut(String, String)) {
+        self.flush(known, top, sink);
     }
 }
 
@@ -562,7 +587,7 @@ fn copy_group(
     copies: Vec<(String, Vec<u64>)>,
     known: &Found,
     top: &mut TopNames,
-    out: &mut Vec<(String, String)>,
+    sink: &mut dyn FnMut(String, String),
     tops: &mut std::collections::HashMap<usize, Option<Vec<u64>>>,
 ) {
     let mut of: Vec<Option<String>> = vec![None; copies.len()];
@@ -599,12 +624,11 @@ fn copy_group(
             n
         );
     }
-    out.extend(
-        copies
-            .into_iter()
-            .zip(of)
-            .filter_map(|((copy, _), repo)| repo.map(|r| (copy, r))),
-    );
+    for ((copy, _), repo) in copies.into_iter().zip(of) {
+        if let Some(r) = repo {
+            sink(copy, r);
+        }
+    }
 }
 
 #[cfg(test)]

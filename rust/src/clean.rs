@@ -722,8 +722,8 @@ impl<J: Judge> Judge for CleaningJudge<J> {
     fn note_events(&mut self, dirty: &crate::events::Dirty) {
         self.inner.note_events(dirty);
     }
-    fn note_plain(&mut self, copies: Vec<(String, String)>) {
-        self.inner.note_plain(copies);
+    fn note_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.inner.note_plain(plain);
     }
     fn day_line(&mut self, now: i64) -> Option<String> {
         self.cleaner.borrow_mut().day_line(now)

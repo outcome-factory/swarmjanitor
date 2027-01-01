@@ -14,6 +14,7 @@ use crate::events::Dirty;
 use crate::find::{find_found, plain_copies_walked, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
+use crate::plainset::PlainSet;
 use crate::readings::Pressure;
 use crate::readings::Source;
 use crate::report::Report;
@@ -186,7 +187,7 @@ pub trait Judge {
     fn note_events(&mut self, _dirty: &crate::events::Dirty) {}
     /// The plain copies this walk found, each with the known repository it copies (copy path, repository path). A judge
     /// that knows the `plain-copies` rule asks that repository's git about the copy; the default ignores the list.
-    fn note_plain(&mut self, _copies: Vec<(String, String)>) {}
+    fn note_plain(&mut self, _plain: std::rc::Rc<PlainSet>) {}
     /// The agent and session (the owner reader and the id it named) behind the last folder asked, when a reader said
     /// its session is over; the act line's maker carries them.
     fn owner_of(&mut self, _path: &str) -> Option<(String, String)> {
@@ -827,7 +828,9 @@ fn walk_once<W: Write>(
             let plain = job
                 .top_names
                 .as_deref_mut()
-                .map_or_else(Vec::new, |top| plain_copies_walked(&job.roots, &found, top));
+                .map_or_else(PlainSet::default, |top| {
+                    PlainSet::from_pairs(plain_copies_walked(&job.roots, &found, top))
+                });
             (found, plain)
         }
     };
@@ -839,12 +842,13 @@ fn walk_once<W: Write>(
     for p in crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i))) {
         set.add_fixed(&p, 2);
     }
-    for (p, _) in &plain_of {
-        set.add_fixed(p, 0);
-    }
+    // The judge, the candidates and the listing below share one set: the copies are keys, and their paths stay in the
+    // list file.
+    let plain_of = std::rc::Rc::new(plain_of);
+    set.set_plain(plain_of.clone());
     // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
     if let Some(j) = job.judge.as_deref_mut() {
-        j.note_plain(plain_of);
+        j.note_plain(plain_of.clone());
     }
     drop(found);
     crate::give_back_memory();
@@ -971,7 +975,10 @@ fn walk_once<W: Write>(
     let mut held_back = 0i64;
     let (mut judged, mut would_remove, mut kept_by_judge, recorded_own, reused);
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
-    let mut recorded = Verdicts::default();
+    let mut recorded = job.cache_file.as_deref().map_or_else(
+        crate::cachefile::Spool::none,
+        crate::cachefile::Spool::beside,
+    );
     let mut reasons: BTreeMap<String, i64>;
     let mut owned = Owned {
         held: vec![false; if owns { set.len() } else { 0 }],
@@ -1025,11 +1032,12 @@ fn walk_once<W: Write>(
                     &mut pacer,
                     part,
                     &mut slow,
-                    &mut recorded,
+                    recorded.verdicts(),
                     report,
                     now,
                     &rule_of,
                 );
+                recorded.settle();
             });
         }
         // The candidates no cache line named are listed again and asked, a slice at a time.
@@ -1056,16 +1064,18 @@ fn walk_once<W: Write>(
                 &mut pacer,
                 part,
                 &mut slow,
-                &mut recorded,
+                recorded.verdicts(),
                 report,
                 now,
                 &rule_of,
             );
+            recorded.settle();
         };
         let scratch = job.scratch_root.clone();
         set.each_unmarked(
             &mut answered,
             &mut |f| {
+                plain_of.each(&mut |p, _| f(p.to_string(), 0));
                 if let Some(root) = scratch.as_deref() {
                     crate::find::scratch_each(root, &mut |p| f(p, 1));
                 }
@@ -1192,6 +1202,7 @@ fn walk_once<W: Write>(
         set.each_unmarked(
             &mut answered,
             &mut |f| {
+                plain_of.each(&mut |p, _| f(p.to_string(), 0));
                 if let Some(root) = scratch.as_deref() {
                     crate::find::scratch_each(root, &mut |p| f(p, 1));
                 }
@@ -1296,6 +1307,7 @@ fn walk_once<W: Write>(
             log.write_object(&line);
         }
     }
+    recorded.close();
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {
             // The head line is kept as it was; the verdicts are what this walk saw and judged.

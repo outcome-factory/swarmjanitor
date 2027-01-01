@@ -204,8 +204,9 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
     }
     let ms = |s: i64, n: i64| s * 1000 + n / 1_000_000;
     let mut has_git = false;
-    let mut stack = vec![(Path::new(path).to_path_buf(), top.clone())];
-    while let Some((at, st)) = stack.pop() {
+    // What keeps an entry: a change since the cutoff, another volume, another user. Asked of each file as it is met, so
+    // only the folders still to be read are held, never the files of a big one.
+    let check = |st: &fs::Metadata| -> Option<TempWalk> {
         let birth = st
             .created()
             .ok()
@@ -216,13 +217,20 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
             .max(ms(st.mtime(), st.mtime_nsec()));
         if changed >= cutoff_ms {
             crate::due::note(changed, cutoff_ms);
-            return TempWalk::Keep(TOO_YOUNG.into());
+            return Some(TempWalk::Keep(TOO_YOUNG.into()));
         }
         if st.dev() != top.dev() {
-            return TempWalk::Keep("holds another volume".into());
+            return Some(TempWalk::Keep("holds another volume".into()));
         }
         if st.uid() != uid {
-            return TempWalk::Keep(OTHER_USERS_FILE.into());
+            return Some(TempWalk::Keep(OTHER_USERS_FILE.into()));
+        }
+        None
+    };
+    let mut stack = vec![(Path::new(path).to_path_buf(), top.clone())];
+    while let Some((at, st)) = stack.pop() {
+        if let Some(keep) = check(&st) {
+            return keep;
         }
         if !st.is_dir() {
             continue;
@@ -246,7 +254,11 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
             let Ok(m) = fs::symlink_metadata(e.path()) else {
                 return TempWalk::Keep("it could not be read".into());
             };
-            stack.push((e.path(), m));
+            if m.is_dir() {
+                stack.push((e.path(), m));
+            } else if let Some(keep) = check(&m) {
+                return keep;
+            }
         }
     }
     if flagged.iter().any(|p| p == path) {

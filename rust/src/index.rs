@@ -367,8 +367,8 @@ impl<J: Facts> Judge for Indexed<J> {
         self.note(dirty);
         self.inner.note_events(dirty);
     }
-    fn note_plain(&mut self, copies: Vec<(String, String)>) {
-        self.inner.note_plain(copies);
+    fn note_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.inner.note_plain(plain);
     }
     fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
         self.inner.owner_of(path)
