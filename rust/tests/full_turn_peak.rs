@@ -8,7 +8,10 @@
 //!
 //! The engine runs as the installed one does: its own cache on (`--own-cache yes`), the roots read from the cache
 //! (`--roots-from-cache yes`), the facts file of the repository, a transcripts history of 230,000 files (the list the
-//! engine keeps of it is 3.7 MB on the dev Mac), and a removals wait list at its cap.
+//! engine keeps of it is 3.7 MB on the dev Mac), and a removals wait list at its cap. It also holds what the dev Mac's
+//! first pass holds besides the tree: a board records file named in `settings.json` (read by a process of its run folders),
+//! the desktop session records, about 9,000 folders changed while the engine was off (the replay of a start), and a
+//! transcripts history whose files hold lines. A second start (a restart) is the third pass.
 #![cfg(target_os = "macos")]
 
 use std::fs;
@@ -36,6 +39,15 @@ const HISTORY_FOLDERS: usize = 230;
 const HISTORY_PER: usize = 1_000;
 /// Items waiting for their second look in `rust-removals.json` (its cap).
 const WAITING: usize = 2_000;
+/// Rows of the board records file: runs, and tickets.
+const BOARD_RUNS: usize = 9_000;
+const BOARD_TICKETS: usize = 3_000;
+/// Desktop session records, and the folders a start replays as changed.
+const SESSIONS: usize = 1_500;
+const CHANGED: usize = 9_000;
+/// Transcripts that hold lines (of the history's files), and the lines of each.
+const BUSY_FILES: usize = 2_000;
+const BUSY_LINES: usize = 12;
 
 /// The text after `"key":` in `line`, up to the next comma or brace.
 fn field<'a>(line: &'a str, key: &str) -> &'a str {
@@ -60,9 +72,19 @@ fn verdicts(parent: &std::path::Path, names: impl Iterator<Item = String>) -> St
     line
 }
 
+/// One folder in each of `count` plain copies from the copy number `from`: a file made there is one changed folder.
+fn touch(work: &std::path::Path, from: usize, count: usize) {
+    for n in from..from + count {
+        let copy = work
+            .join(format!("group-{:04}", n / PER_GROUP))
+            .join(format!("copy-of-project-{:08}", n % PER_GROUP));
+        fs::write(copy.join("changed.txt"), format!("{n}")).unwrap();
+    }
+}
+
 #[test]
-fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabytes_first_and_later()
-{
+fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabytes_first_after_a_restart_and_later(
+) {
     let root = std::env::temp_dir().join(format!("sj-peak-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let (home, work, tmp) = (root.join("home"), root.join("work"), root.join("tmp"));
@@ -110,7 +132,7 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
             cache.push(',');
         }
         cache.push_str(&format!(
-            "\"/made/up/sessions/{r:08}-3881-4be9-883f-489857842ea7/{r:08}-19c4-4cc9-915c-991c81eab315/scheduled-tasks.json\":{{\"key\":\"1788057880989.5862:125\",\"paths\":[],\"ids\":[],\"cli\":null,\"cwds\":[],\"archived\":false,\"side\":false}}"
+            "\"/made/up/sessions/{r:08}-4aaa-8bbb-9ccc-0ddd1eee2fff/{r:08}-4333-8444-9555-0666a777b888/scheduled-tasks.json\":{{\"key\":\"1788057880989.5862:125\",\"paths\":[],\"ids\":[],\"cli\":null,\"cwds\":[],\"archived\":false,\"side\":false}}"
         ));
     }
     cache.push_str(&format!(
@@ -166,6 +188,63 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
         "the cache holds {verdicts_held} verdicts"
     );
     fs::write(dir.join("cache.json"), cache).unwrap();
+    // The board records file the look reads, and the settings that name it.
+    let (worktrees, board_work) = (root.join("board/worktrees"), root.join("board/work"));
+    fs::create_dir_all(&worktrees).unwrap();
+    fs::create_dir_all(&board_work).unwrap();
+    let board_db = root.join("board/board.db");
+    let sql = format!(
+        "CREATE TABLE runs(id TEXT, state TEXT, note TEXT);CREATE TABLE tickets(id TEXT, stage TEXT, note TEXT);\
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<{}) \
+         INSERT INTO runs SELECT 'OSS-'||(i/3)||'#17987'||i||'-'||(i%7), CASE i%5 WHEN 0 THEN 'running' WHEN 1 THEN 'waiting' ELSE 'done' END, printf('%0400d',i) FROM n;\
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<{}) \
+         INSERT INTO tickets SELECT 'OSS-'||i, CASE i%4 WHEN 0 THEN 'running' ELSE 'done' END, printf('%0400d',i) FROM n;",
+        BOARD_RUNS - 1,
+        BOARD_TICKETS - 1
+    );
+    let ok = Command::new("/usr/bin/sqlite3")
+        .arg(&board_db)
+        .arg(sql)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "sqlite3 made no board records file");
+    fs::write(
+        dir.join("settings.json"),
+        format!(
+            "{{\"engine\":\"rust\",\"boards\":[{{\"db\":\"{}\",\"worktrees\":\"{}\",\"work\":\"{}\"}}]}}",
+            board_db.display(),
+            worktrees.display(),
+            board_work.display()
+        ),
+    )
+    .unwrap();
+    // A process whose command names the board's run folders makes the look read the board.
+    let mut sleeper = Command::new("/bin/sh")
+        .args(["-c", "sleep 600", "run-in"])
+        .arg(worktrees.join("OSS-1#1"))
+        .spawn()
+        .unwrap();
+    // The desktop session records, as the app writes them.
+    let records = home
+        .join("Library")
+        .join("Application Support")
+        .join("Claude")
+        .join("claude-code-sessions")
+        .join("org-made-up")
+        .join("account-made-up");
+    fs::create_dir_all(&records).unwrap();
+    let pad = "x".repeat(1_500);
+    for r in 0..SESSIONS {
+        fs::write(
+            records.join(format!("local_{r:08x}-4aaa-8bbb-9ccc-0ddd1eee2fff.json")),
+            format!(
+                "{{\"sessionId\":\"local_{r:08x}-4aaa-8bbb-9ccc-0ddd1eee2fff\",\"cliSessionId\":\"{r:08x}-4111-8222-9333-0444a555b666\",\"cwd\":\"/made/up/place/repo{r}/.claude/worktrees/w-{r:06}\",\"originCwd\":\"/made/up/place/repo{r}\",\"gitAnchors\":[{{\"gitRoot\":\"/made/up/place/repo{r}\",\"trustedAt\":1794153444762}}],\"isArchived\":{},\"pendingSystemReminder\":\"{pad}\"}}",
+                r % 3 != 0
+            ),
+        )
+        .unwrap();
+    }
     // The transcripts history the loop lists and keeps a list of.
     let history = home.join(".claude").join("projects");
     for f in 0..HISTORY_FOLDERS {
@@ -179,6 +258,24 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
             )
             .unwrap();
         }
+    }
+    // The busiest of them hold lines: what a session said, with the folders it worked in.
+    for b in 0..BUSY_FILES {
+        let id = (b % HISTORY_FOLDERS) * HISTORY_PER + b / HISTORY_FOLDERS;
+        let file = history
+            .join(format!(
+                "-made-up-home-worktrees-{:04}",
+                b % HISTORY_FOLDERS
+            ))
+            .join(format!("{id:08x}-1a2b-4c3d-8e4f-{id:012x}.jsonl"));
+        let mut lines = String::new();
+        for l in 0..BUSY_LINES {
+            lines.push_str(&format!(
+                "{{\"type\":\"assistant\",\"cwd\":\"/made/up/place/repo{b}/.claude/worktrees/w-{b:06}\",\"timestamp\":\"2027-01-01T00:00:{l:02}.000Z\",\"message\":{{\"content\":\"edited /made/up/place/repo{b}/src/file-{l}.rs and ran cargo test in /made/up/place/repo{b} {}\"}}}}\n",
+                "y".repeat(1_200)
+            ));
+        }
+        fs::write(file, lines).unwrap();
     }
     // The removals waiting for their second look.
     let mut waiting = String::from("{\"hourAt\":1,\"n\":0,\"stops\":0,\"pending\":[");
@@ -197,18 +294,34 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
     // The engine starts well after the files were made, as the installed one does: the file event stream names no
     // folder of the planting then.
     std::thread::sleep(std::time::Duration::from_secs(30));
-    let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &home)
-        .env("CLAUDE_CODE_TMPDIR", &tmp)
-        .env("TMPDIR", &utmp)
-        .args(["--dir", dir.to_str().unwrap()])
-        .args(["--roots-from-cache", "yes", "--own-cache", "yes", "--facts"])
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/facts.json"))
-        .args(["--turns", "2", "--walk-every", "1"])
-        .output()
-        .unwrap();
+    // The engine was off while folders changed: its saved mark is older than their events.
+    let roots = swarmjanitor::events::real_roots(vec![work.to_str().unwrap().to_string()]);
+    let mark = swarmjanitor::replay::mark(&roots).expect("a mark of the walk root");
+    swarmjanitor::replay::save(&dir.join(swarmjanitor::replay::STATE_FILE), &mark).unwrap();
+    touch(&work, 0, CHANGED);
+    let start = |turns: &str| {
+        Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("CLAUDE_CODE_TMPDIR", &tmp)
+            .env("TMPDIR", &utmp)
+            .args(["--dir", dir.to_str().unwrap()])
+            .args([
+                "--roots-from-cache",
+                "yes",
+                "--own-cache",
+                "yes",
+                "--no-acts",
+                "yes",
+            ])
+            .arg("--facts")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/facts.json"))
+            .args(["--turns", turns, "--walk-every", "1"])
+            .output()
+            .unwrap()
+    };
+    let out = start("2");
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success(), "{text}");
     let walk = text
@@ -224,14 +337,43 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
         made >= FOLDERS,
         "the planted tree held {made} folders: {walk}"
     );
+    let changed = |text: &str| -> usize {
+        let line = text
+            .lines()
+            .find(|l| l.contains("\"event\":\"replay\""))
+            .unwrap_or_else(|| panic!("no replay line: {text}"));
+        assert!(line.contains("\"walk\":\"replay\""), "{line}");
+        field(line, "changed").parse().unwrap()
+    };
+    let replayed = changed(&text);
+    assert!(
+        replayed >= CHANGED,
+        "the start replayed {replayed} changed folders"
+    );
+    // A restart: more folders changed while the engine was off, and its first pass goes again.
+    touch(&work, CHANGED, CHANGED);
+    let again = start("1");
+    let again_text = String::from_utf8(again.stdout).unwrap();
+    assert!(again.status.success(), "{again_text}");
+    let replayed = changed(&again_text);
+    assert!(
+        replayed >= CHANGED,
+        "the restart replayed {replayed} changed folders"
+    );
+    let _ = sleeper.kill();
     let results = fs::read_to_string(dir.join("results.jsonl")).unwrap();
     let passes: Vec<&str> = results
         .lines()
         .filter(|l| l.contains("\"check\":\"full-pass\"") && l.contains("\"engine\":\"rust\""))
         .collect();
-    assert_eq!(passes.len(), 2, "two full passes were expected: {results}");
+    assert_eq!(
+        passes.len(),
+        3,
+        "three full passes were expected: {results}"
+    );
     assert_eq!(field(passes[0], "first"), "true", "{}", passes[0]);
     assert_eq!(field(passes[1], "first"), "false", "{}", passes[1]);
+    assert_eq!(field(passes[2], "first"), "true", "{}", passes[2]);
     for pass in passes {
         let mb: f64 = field(pass, "mb").parse().unwrap();
         println!("full-pass-peak {mb} MB over {candidates} candidates and {made} folders");
