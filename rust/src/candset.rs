@@ -18,7 +18,7 @@ fn key(path: &str, tag: u8) -> u64 {
 }
 
 /// A listing that names each folder to the function it is given.
-pub type Lister<'a> = dyn FnMut(&mut dyn FnMut(String)) + 'a;
+pub type Lister<'a> = dyn FnMut(&mut dyn FnMut(String, u8)) + 'a;
 
 /// The walk's candidates. `add_fixed` keeps a path (for the folders that cannot be listed again cheaply); `add_listed`
 /// keeps its hash only, for a folder `each_listed` will name again.
@@ -27,6 +27,8 @@ pub struct CandSet {
     keys: Vec<u64>,
     fixed: Packed,
     fixed_tags: Vec<u8>,
+    /// Where the window of the user temp folder began (`foldwalk::each_again` starts there).
+    pub temp_from: usize,
 }
 
 impl CandSet {
@@ -99,7 +101,7 @@ impl CandSet {
         for i in 0..self.fixed.len() {
             take(self.fixed.get(i), self.fixed_tags[i], f);
         }
-        each_listed(&mut |p: String| take(&p, 1, f));
+        each_listed(&mut |p: String, tag: u8| take(&p, tag, f));
     }
 }
 
@@ -129,10 +131,10 @@ mod tests {
         s.finish();
         let mut done = vec![false; s.len()];
         let mut got = Vec::new();
-        let mut listed = |f: &mut dyn FnMut(String)| {
-            f("/a/x".to_string());
-            f("/a/y".to_string());
-            f("/a/y".to_string());
+        let mut listed = |f: &mut dyn FnMut(String, u8)| {
+            f("/a/x".to_string(), 1);
+            f("/a/y".to_string(), 1);
+            f("/a/y".to_string(), 1);
         };
         s.each_unmarked(&mut done, &mut listed, &mut |p| got.push(p));
         got.sort();

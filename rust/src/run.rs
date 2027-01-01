@@ -478,9 +478,14 @@ fn kept_key(path: &str, rule: Option<&str>) -> u64 {
     crate::owners::fnv1a(&format!("{}\n{path}", rule.unwrap_or("")))
 }
 
+/// The most keeps of the judge held for reuse between walks.
+const KEPT_AT_MAX: usize = 4096;
+
 /// Holds the judge's keep for reuse, unless it is about space: the disk may be under the low mark by the next walk.
 fn hold_keep(kept_at: &mut HashMap<u64, i64>, path: &str, rule: Option<&str>, why: &str, now: i64) {
-    if !why.contains("space is not low") {
+    // A full turn over a home of 100,000 folders keeps tens of thousands of folders: past the cap the rest are judged again
+    // next walk (a keep is the safe answer, so this only costs time), and the map stays under half a megabyte.
+    if !why.contains("space is not low") && kept_at.len() < KEPT_AT_MAX {
         kept_at.insert(kept_key(path, rule), now);
     }
 }
@@ -1062,7 +1067,10 @@ fn walk_once<W: Write>(
             &mut answered,
             &mut |f| {
                 if let Some(root) = scratch.as_deref() {
-                    crate::find::scratch_each(root, f);
+                    crate::find::scratch_each(root, &mut |p| f(p, 1));
+                }
+                if let Some(t) = job.temp_roots.as_ref() {
+                    crate::foldwalk::each_again(t, &set, f);
                 }
             },
             &mut |p| {
@@ -1185,7 +1193,10 @@ fn walk_once<W: Write>(
             &mut answered,
             &mut |f| {
                 if let Some(root) = scratch.as_deref() {
-                    crate::find::scratch_each(root, f);
+                    crate::find::scratch_each(root, &mut |p| f(p, 1));
+                }
+                if let Some(t) = job.temp_roots.as_ref() {
+                    crate::foldwalk::each_again(t, &set, f);
                 }
             },
             &mut |p| {
@@ -1714,6 +1725,8 @@ fn run_inner<W: Write>(
                     if let Some(finds) = finds.as_mut() {
                         if s.dirty.rescan {
                             finds.outdate();
+                        } else if s.walk == "replay" {
+                            finds.note_replayed(&s.dirty.folders);
                         } else {
                             finds.note(&s.dirty.folders);
                         }

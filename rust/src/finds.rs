@@ -18,7 +18,7 @@ use std::path::PathBuf;
 pub const FOUND_FILE: &str = "walk-found.list";
 pub const MAX_AGE_MS: i64 = 60 * 60 * 1000;
 /// Past this many folders named since the last walk, everything is looked for again.
-const MAX_NAMED: usize = 4096;
+const MAX_NAMED: usize = 8192;
 
 /// What a walk takes: the repositories, and each plain copy with its repository (empty with no names reader).
 pub type Finds = (Found, Vec<(String, String)>);
@@ -68,6 +68,13 @@ impl FindCache {
                 self.named.insert(folder.clone());
             }
         }
+    }
+
+    /// Takes the folders a good replay of the event history named at a start: that history already tells what changed
+    /// while nothing was listening, so the list read from the file is not swept over every root as well.
+    pub fn note_replayed(&mut self, folders: &[String]) {
+        self.note(folders);
+        self.swept = true;
     }
 
     /// The list from the file while it holds, brought up to date with the folders named; else found now and written.
@@ -245,7 +252,9 @@ fn update(
                     continue;
                 }
             }
-            if d >= 2 {
+            // With no sweep the events name each folder made or changed: the root itself, which any change under it
+            // names, is not read child by child.
+            if d >= 2 || (d == 0 && !named.sweep) {
                 continue;
             }
             let Ok(rd) = std::fs::read_dir(&folder) else {
@@ -304,4 +313,44 @@ fn head(roots: &[String], at: i64) -> String {
 
 fn dot_git(folder: &str) -> std::io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(format!("{folder}/.git"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("sj-finds-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(p.join("root/one/.git")).unwrap();
+        p
+    }
+
+    /// A list made a minute from now, so the folders made next are older than the list and only a sweep reaches them.
+    fn with_late_repo(tag: &str, replayed: bool) -> usize {
+        let base = tree(tag);
+        let roots = vec![base.join("root").to_string_lossy().into_owned()];
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            + 60_000;
+        let list = base.join("list");
+        FindCache::new(list.clone()).get(&roots, None, at);
+        std::fs::create_dir_all(base.join("root/two/.git")).unwrap();
+        // A new process reads the list from the file.
+        let mut cache = FindCache::new(list);
+        if replayed {
+            cache.note_replayed(&[]);
+        }
+        let (found, _) = cache.get(&roots, None, at + 1);
+        let _ = std::fs::remove_dir_all(&base);
+        found.len()
+    }
+
+    #[test]
+    fn a_list_read_at_the_start_is_swept_unless_a_good_replay_named_what_changed() {
+        assert_eq!(with_late_repo("swept", false), 2);
+        assert_eq!(with_late_repo("replayed", true), 1);
+    }
 }
