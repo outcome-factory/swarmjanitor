@@ -1,5 +1,5 @@
 # Each merge to main that changes what an installed copy runs is released at once by Shipsheet (.shipsheet/not-shipped
-# lists what an installed copy does not run; test/release.test.mjs keeps it equal to the lists in ops/release.mjs). A merge of words, tests or CI files
+# is the one list of what an installed copy does not run; ops/release.mjs derives its rules from it). A merge of words, tests or CI files
 # releases nothing. The next version counts up from the newest release tag, and Shipsheet reads the merges since its cursor,
 # so two merges close together never repeat a version and a later run covers what an earlier one missed. Runs wait for
 # each other, never overlap. An installed copy updates only to a release, and `swarmjanitor update` restarts only the

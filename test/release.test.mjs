@@ -1,5 +1,4 @@
-// The release rule: a new version only when what an installed copy runs changed. Shipsheet makes the release; this file keeps its list of
-// files that are not shipped equal to what an installed copy does not run, and the workflows that call it in place.
+// The release rule: a new version only when what an installed copy runs changed. Shipsheet makes the release; this file checks that list and the workflows that call it in place.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
@@ -8,22 +7,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseVersion } from "../src/daemon.mjs";
-import { INSTALLED, NODE_ENGINE, RUST_ENGINE } from "../ops/release.mjs";
+import { INSTALLED, NODE_ENGINE, RUST_ENGINE, releaseRules } from "../ops/release.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (f) => readFileSync(join(root, f), "utf8");
-// The glob Shipsheet reads (src/check.mjs of Shipsheet): `*` stays in a folder, `**` crosses folders.
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const glob = (p) => new RegExp("^" + p.split("**").map((a) => a.split("*").map(esc).join("[^/]*")).join(".*") + "$");
-const notShipped = read(".shipsheet/not-shipped").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map(glob);
-const shipped = (p) => !notShipped.some((re) => re.test(p));
-
-test("release-shipsheet-list: a file is shipped exactly when an installed copy runs it, for every file of the repository and for the example paths", () => {
+test("release-shipsheet-list: .shipsheet/not-shipped is the one list; the installed and Node lists derive from it, for every file of the repository and for the example paths", () => {
 	const files = execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
-	const wrong = files.filter((f) => shipped(f) !== INSTALLED.test(f));
-	assert.deepEqual(wrong, [], "list the file in .shipsheet/not-shipped when an installed copy does not run it");
-	for (const p of ["src/a.mjs", "bin/a.mjs", "rust/src/a.rs", "rust/Cargo.lock", "src/facts.json", "docs/api/openapi.json", "mac/Sources/a.swift", "package.json", "ops/error-tickets.mjs"]) assert.ok(shipped(p), p);
-	for (const p of ["README.md", "docs/rust.md", "test/a.test.mjs", "mac/Tests/a.swift", "rust/tests/a.rs", ".github/workflows/ci.yml", ".shipsheet/settings.json", "site/index.html", "ops/ci-scope.mjs"]) assert.ok(!shipped(p), p);
+	const text = read(".shipsheet/not-shipped");
+	// A file of the repository that is not in the list is installed; no second list of paths is written in ops/release.mjs.
+	const rules = releaseRules(text);
+	assert.deepEqual(files.filter((f) => INSTALLED.test(f) !== rules.INSTALLED.test(f)), []);
+	assert.doesNotMatch(read("ops/release.mjs"), /src\\\/|error-tickets/);
+	const fake = releaseRules("docs/**\nfoo.txt\n");
+	assert.ok(fake.INSTALLED.test("src/a.mjs") && !fake.INSTALLED.test("docs/a.md") && !fake.INSTALLED.test("foo.txt"));
+	for (const p of ["src/a.mjs", "bin/a.mjs", "rust/src/a.rs", "rust/Cargo.lock", "src/facts.json", "docs/api/openapi.json", "mac/Sources/a.swift", "package.json", "ops/error-tickets.mjs"]) assert.ok(INSTALLED.test(p), p);
+	for (const p of ["README.md", "docs/rust.md", "test/a.test.mjs", "mac/Tests/a.swift", "rust/tests/a.rs", ".github/workflows/ci.yml", ".shipsheet/settings.json", "site/index.html", "ops/ci-scope.mjs"]) assert.ok(!INSTALLED.test(p), p);
+	// What restarts the Node engine: an installed file that is not only a Rust build input.
+	for (const p of ["src/setup.mjs", "src/facts.json", "bin/a.mjs", "mac/Sources/a.swift", "package.json", "ops/error-tickets.mjs", "ops/finds-finished.mjs"]) assert.ok(NODE_ENGINE.test(p), p);
+	for (const p of ["rust/src/a.rs", "rust/Cargo.lock", "docs/api/openapi.json", "README.md", "mac/Tests/a.swift", "ops/ci-scope.mjs"]) assert.ok(!NODE_ENGINE.test(p), p);
 });
 
 test("release-settings: Shipsheet has its settings file, and the release and the gate use one pinned copy of it", () => {
@@ -37,7 +38,7 @@ test("release-settings: Shipsheet has its settings file, and the release and the
 	assert.doesNotMatch(release, /gh release create|--generate-notes|node ops\/release\.mjs/);
 });
 
-test("release-one-list: the Node and Rust lists make the installed list, and tests of either release nothing", () => {
+test("release-one-list: the Node and Rust lists sit inside the installed list, and tests of either release nothing", () => {
 	assert.ok(NODE_ENGINE.test("src/setup.mjs") && !NODE_ENGINE.test("rust/src/a.rs"));
 	assert.ok(RUST_ENGINE.test("rust/Cargo.lock") && !RUST_ENGINE.test("rust/tests/a.rs") && !RUST_ENGINE.test("src/a.mjs"));
 	assert.ok(RUST_ENGINE.test("src/facts.json") && RUST_ENGINE.test("src/makers.json") && !RUST_ENGINE.test("src/other.json"));

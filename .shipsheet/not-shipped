@@ -1,5 +1,5 @@
 # Files an installed copy does not run. A merge that changes only these makes no release and needs no change note.
-# test/release.test.mjs keeps this list equal to the complement of NODE_ENGINE and the Rust inputs in ops/release.mjs.
+# This is the one list: ops/release.mjs derives what an installed copy runs (and what restarts the Node engine) from it.
 .github/**
 .gitignore
 .shipsheet/**
