@@ -67,7 +67,7 @@ fn two_thousand_session_records_hold_under_two_megabytes_once_read() {
     };
     assert_eq!(
         asked(&mut owner, "/made/up/h/worktrees/project-1"),
-        Answer::no("its session is open")
+        Answer::no("an unarchived app session names it")
     );
     assert_eq!(
         asked(&mut owner, "/made/up/h/worktrees/project-0"),
@@ -75,7 +75,7 @@ fn two_thousand_session_records_hold_under_two_megabytes_once_read() {
     );
     assert_eq!(
         asked(&mut owner, "/made/up/h/worktrees"),
-        Answer::no("its session is open")
+        Answer::no("an unarchived app session names it")
     );
     // One record changed, one gone: the next look reads the change and tells the vanished one, and a second one
     // vanishing in the same look is the app's trouble, so nothing is answered for.
