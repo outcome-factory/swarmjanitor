@@ -3,8 +3,8 @@
 //! session and kind (the rule that found the folder) holds a count for each state and the first folders of each state.
 //!
 //! Memory is bounded, never by the number of folders: a row keeps counts and at most `LIST_MAX` paths of a state, the file
-//! lists at most `LIST_TOTAL` paths of a state over all rows, and at most `ROWS_MAX` rows hold a session (a later session
-//! is counted in the row of its agent and kind with no session). Each folder is added as the walk judges it and dropped.
+//! lists at most `LIST_TOTAL` paths of a state over all rows, and at most `ROWS_MAX` rows hold a per-folder session (a later session
+//! is counted in the row of its agent and kind named `other sessions`; the fixed names `shared` and `other tool` never count against the cap). Each folder is added as the walk judges it and dropped.
 //! The file goes out through `replace`, one row at a time, never as one string.
 //!
 //! Only the engine the setting names writes it: the loop builds a `Status` only while `settings.json` says rust.
@@ -24,6 +24,8 @@ pub const LIST_MAX: usize = 20;
 pub const LIST_TOTAL: usize = 200;
 /// The most rows that name a session.
 pub const ROWS_MAX: usize = 200;
+/// The session name of the row that holds the sessions past `ROWS_MAX`, so their bytes do not read as unknown.
+pub const OVERFLOW_SESSION: &str = "other sessions";
 /// The most time one status spends sizing the folders left alone.
 const SIZE_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
 /// How long the size of a listed folder is kept for the next walks: a walk that runs out of its budget goes on from the
@@ -166,10 +168,12 @@ impl Status {
             Some((a, s)) => (Some(a), Some(s)),
             None => crate::makers::folder_names(rule, path),
         };
+        // A fixed name (`shared`, `other tool`) does not grow with the sessions: it never counts against the cap.
+        let fixed = matches!(session.as_deref(), Some("shared" | "other tool"));
         let mut key = (agent.clone(), session, rule.to_string());
-        if !self.rows.contains_key(&key) {
+        if !fixed && !self.rows.contains_key(&key) {
             if self.sessions >= ROWS_MAX {
-                key = (agent, None, rule.to_string());
+                key = (agent, Some(OVERFLOW_SESSION.to_string()), rule.to_string());
             } else {
                 self.sessions += 1;
             }
@@ -416,6 +420,7 @@ mod tests {
             );
         }
         assert!(s.rows.len() <= ROWS_MAX + 1);
+        assert!(s.rows.keys().all(|k| k.1.is_some()));
         assert!(s.listed[0] <= LIST_TOTAL);
         let total: u64 = s.rows.values().map(|r| r.counts[0]).sum();
         assert_eq!(total, 1000);
@@ -449,6 +454,48 @@ mod tests {
                 .unwrap_or_else(|| panic!("no row for {kind} {path}"));
             assert!(row.lists[3].iter().any(|p| p == path), "{kind} {path}");
         }
+    }
+
+    /// Past the row cap, shared and unnamed kinds keep their fixed session and no row has a null session, so the
+    /// session view's unknown share stays small.
+    #[test]
+    fn fixed_names_survive_the_row_cap_and_no_session_is_null() {
+        let mut s = Status::default();
+        for i in 0..250 {
+            s.seen(
+                &format!("/tmp/session-scratch/s{i}"),
+                Some("session-scratch"),
+                Some(("a".into(), format!("s{i}"))),
+                &Verdict::Remove("x".into()),
+                0,
+            );
+        }
+        s.seen(
+            "/c/dev-caches",
+            Some("dev-caches"),
+            None,
+            &Verdict::keep("in use"),
+            3,
+        );
+        s.seen(
+            "/c/chrome-copies/x",
+            Some("chrome-copies"),
+            None,
+            &Verdict::keep("in use"),
+            3,
+        );
+        assert!(s.rows.len() <= ROWS_MAX + 3);
+        for kind in ["dev-caches", "chrome-copies"] {
+            let rows: Vec<_> = s.rows.keys().filter(|k| k.2 == kind).collect();
+            assert_eq!(rows.len(), 1, "{kind}");
+            assert_eq!(rows[0].1.as_deref(), Some("shared"), "{kind}");
+        }
+        assert!(s.rows.keys().all(|k| k.1.is_some()));
+        let over = s
+            .rows
+            .keys()
+            .find(|k| k.1.as_deref() == Some(OVERFLOW_SESSION));
+        assert_eq!(s.rows[over.unwrap()].counts[0], 50);
     }
 
     #[test]
