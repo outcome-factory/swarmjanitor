@@ -15,7 +15,6 @@ import { git } from "./probes.mjs";
 import { listDir, listDirStrict, walkDirs } from "./walk.mjs";
 import { isInside, platform } from "./platform/index.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
-import { rememberRepos } from "./temp-makers.mjs";
 
 const execFileP = promisify(execFile);
 
@@ -225,7 +224,6 @@ async function scanOnce(ctx, marks) {
 		seen.add(repo.realRepo);
 		codeRepos.push(repo);
 	}
-	// EXPERIMENT rememberRepos([...repos, ...codeRepos].map((r) => r.realRepo));
 	return { ...s, ok: true, repos, codeRepos, plain, refused };
 }
 
