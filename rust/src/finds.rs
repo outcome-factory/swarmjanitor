@@ -26,6 +26,32 @@ pub type Finds = (Found, Vec<(String, String)>);
 /// A list read from the file: when it was looked for, and what was found.
 type Loaded = (i64, Found, Vec<(String, String)>);
 
+/// Which listed folders a load looks at again.
+#[derive(Clone, Copy)]
+enum Check<'a> {
+    All,
+    Named(&'a BTreeSet<String>),
+}
+
+impl Check<'_> {
+    /// Whether the listed `path` is looked at again: always when swept, else when it or a folder inside it was named.
+    fn wants(&self, path: &str) -> bool {
+        match self {
+            Check::All => true,
+            Check::Named(named) => {
+                !named.is_empty()
+                    && (named.contains(path) || {
+                        let inside = format!("{path}/");
+                        named
+                            .range(inside.clone()..)
+                            .next()
+                            .is_some_and(|n| n.starts_with(&inside))
+                    })
+            }
+        }
+    }
+}
+
 /// The folders to look at again.
 struct Named<'a> {
     folders: &'a BTreeSet<String>,
@@ -88,7 +114,15 @@ impl FindCache {
             .collect();
         let mut named = std::mem::take(&mut self.named);
         let sweep = !std::mem::replace(&mut self.swept, true);
-        if let Some((at, found, mut plain)) = self.load(roots, now, sweep || !named.is_empty()) {
+        if let Some((at, found, mut plain)) = self.load(
+            roots,
+            now,
+            if sweep {
+                Check::All
+            } else {
+                Check::Named(&named)
+            },
+        ) {
             if sweep {
                 named.extend(self.roots.iter().cloned());
             }
@@ -155,9 +189,9 @@ impl FindCache {
     }
 
     /// The file's list; `None` when it is missing, damaged, an hour old or made under other roots.
-    /// `check` looks at each listed folder again (the list is swept, or events named folders since it was written);
-    /// a list that events have watched unchanged since is taken as it stands.
-    fn load(&self, roots: &[String], now: i64, check: bool) -> Option<Loaded> {
+    /// `check` says which listed folders are looked at again: all of them when the list is swept, else only those an
+    /// event named (or one inside them); the rest stand as listed, as events have watched them since.
+    fn load(&self, roots: &[String], now: i64, check: Check) -> Option<Loaded> {
         let file = std::fs::File::open(&self.file).ok()?;
         let mut lines = std::io::BufReader::new(file).lines();
         let first = lines.next()?.ok()?;
@@ -177,13 +211,14 @@ impl FindCache {
             let line = line.ok()?;
             if let Some(repo) = line.strip_prefix("R\t") {
                 n_lines += 1;
-                if !check || dot_git(repo).is_ok_and(|m| m.is_dir()) {
+                if !check.wants(repo) || dot_git(repo).is_ok_and(|m| m.is_dir()) {
                     repos.push(repo.to_string());
                 }
             } else if let Some(pair) = line.strip_prefix("P\t") {
                 let (copy, repo) = pair.split_once('\t')?;
                 n_lines += 1;
-                if !check || dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                if !check.wants(copy)
+                    || dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 {
                     plain.push((copy.to_string(), repo.to_string()));
                 }
@@ -255,7 +290,9 @@ fn update(
                     continue;
                 }
             }
-            if d >= 2 {
+            // With no sweep the events name each folder made or changed: the root itself, which any change under it
+            // names, is not read child by child.
+            if d >= 2 || (d == 0 && !named.sweep) {
                 continue;
             }
             let Ok(rd) = std::fs::read_dir(&folder) else {
