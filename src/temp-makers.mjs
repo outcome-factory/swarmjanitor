@@ -59,9 +59,12 @@ function repoPrefixes(repo, read = (p) => readFileSync(p, "utf8")) {
 const repos = new Set();
 let index = null;
 
-/** Tells the index which repository folders exist on this Mac (the engine's own scan); a new one rebuilds it on the next ask. */
+/** Tells the index which repository folders exist on this Mac (the engine's own scan); a new one rebuilds it now. */
 export function rememberRepos(paths) {
-	for (const p of paths ?? []) if (typeof p === "string" && p && !repos.has(p)) (repos.add(p), (index = null));
+	let added = false;
+	for (const p of paths ?? []) if (typeof p === "string" && p && !repos.has(p)) (repos.add(p), (added = true));
+	// Built here, in the walk that finds a repository, so no later pass pays for it or shows its memory.
+	if (added) index = buildIndex([...repos]);
 }
 
 /** prefix -> the repository folders whose tests use it. */
@@ -77,7 +80,7 @@ export function buildIndex(list, prefixesOf = repoPrefixes) {
  */
 export function tempMaker(name, given = null) {
 	if (typeof name !== "string" || !name) return null;
-	const map = given ?? (index ??= buildIndex([...repos]));
+	const map = given ?? (index ??= new Map());
 	let best = null;
 	for (const p of map.keys()) if (name.startsWith(p) && (!best || p.length > best.length)) best = p;
 	if (!best) return null;
