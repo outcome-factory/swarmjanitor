@@ -47,7 +47,7 @@ test("a folder that is there again and newer than its removal is a fault named b
 	relief.observe();
 	check.hour();
 	const got = lines(dir);
-	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder", inputs: { kind: "folder", idle: false }, backSec: 0 });
+	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder", inputs: { kind: "folder", idle: false, last: "back" }, backSec: 0 });
 	assert.equal(got[1].n, 1);
 	assert.ok(!readFileSync(resultsFile(dir), "utf8").includes(path));
 });
@@ -121,7 +121,7 @@ test("a restart in the middle of the ten minutes still counts the removal and fi
 	second.relief.observe({ processes: [] });
 	second.check.hour();
 	const got = lines(dir);
-	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder", inputs: { kind: "folder", idle: false }, backSec: 780 });
+	assert.deepEqual({ ...got[0], at: undefined }, { at: undefined, check: "removals", engine: "node", fault: true, rule: "dev-caches", item: "folder", inputs: { kind: "folder", idle: false, last: "back-after-restart" }, backSec: 780 });
 	assert.deepEqual({ ...got[1], at: undefined }, { at: undefined, check: "removals", engine: "node", n: 3, stops: 1 });
 	assert.ok(!readFileSync(resultsFile(dir), "utf8").includes(path));
 });
@@ -140,8 +140,25 @@ test("a fault line names the decision inputs and the seconds until the item came
 	const fold = faults.find((l) => l.item === "folder");
 	assert.deepEqual(prog1.inputs, { kind: "tool-server", ageSec: 3600 });
 	assert.equal(prog1.backSec, 90);
-	assert.deepEqual(fold.inputs, { kind: "node_modules", idle: true });
+	assert.deepEqual(fold.inputs, { kind: "node_modules", idle: true, last: "back-b" });
 	assert.equal(fold.backSec, 90);
 	const text = readFileSync(resultsFile(dir), "utf8");
-	assert.ok(!text.includes("back-b") && !text.includes("--token"));
+	assert.ok(!text.includes(dir) && !text.includes("--token"));
+});
+
+test("a fault line of a folder that came back holds its last name when that is safe, and nothing else of the path", async () => {
+	const { dir, check, relief, add } = rig();
+	const plain = join(dir, "compile-cache");
+	const odd = join(dir, "Jo Smith 20261231123456");
+	await relief.run([folder(plain, "private-tmp-folders"), folder(odd, "temp-entries")]);
+	add(-60_000);
+	mkdirSync(plain);
+	mkdirSync(odd);
+	add(60_000);
+	relief.observe();
+	check.hour();
+	const faults = lines(dir).filter((l) => l.fault);
+	assert.deepEqual(faults.map((l) => l.inputs), [{ kind: "folder", idle: false, last: "compile-cache" }, { kind: "folder", idle: false }]);
+	const text = readFileSync(resultsFile(dir), "utf8");
+	assert.ok(!text.includes("Smith") && !text.includes(dir));
 });
