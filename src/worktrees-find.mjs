@@ -225,7 +225,7 @@ async function scanOnce(ctx, marks) {
 		seen.add(repo.realRepo);
 		codeRepos.push(repo);
 	}
-	rememberRepos([...repos, ...codeRepos].map((r) => r.realRepo));
+	// EXPERIMENT rememberRepos([...repos, ...codeRepos].map((r) => r.realRepo));
 	return { ...s, ok: true, repos, codeRepos, plain, refused };
 }
 
