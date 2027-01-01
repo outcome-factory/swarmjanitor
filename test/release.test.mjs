@@ -1,111 +1,40 @@
-// The release rule: a new version only when what an installed copy runs changed.
+// The release rule: a new version only when what an installed copy runs changed. Shipsheet makes the release; this file keeps its list of
+// files that are not shipped equal to what an installed copy does not run, and the workflows that call it in place.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseVersion } from "../src/daemon.mjs";
-import { INSTALLED, NODE_ENGINE, RUST_ENGINE, decide, isFeature, nextVersion, releaseFor } from "../ops/release.mjs";
+import { INSTALLED, NODE_ENGINE, RUST_ENGINE } from "../ops/release.mjs";
 
-test("release-next-version: the first is v0.1.0, then the last number counts up", () => {
-	assert.equal(nextVersion(null), "v0.1.0");
-	assert.equal(nextVersion("v0.1.9"), "v0.1.10");
+const root = fileURLToPath(new URL("..", import.meta.url));
+const read = (f) => readFileSync(join(root, f), "utf8");
+// The glob Shipsheet reads (src/check.mjs of Shipsheet): `*` stays in a folder, `**` crosses folders.
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const glob = (p) => new RegExp("^" + p.split("**").map((a) => a.split("*").map(esc).join("[^/]*")).join(".*") + "$");
+const notShipped = read(".shipsheet/not-shipped").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map(glob);
+const shipped = (p) => !notShipped.some((re) => re.test(p));
+
+test("release-shipsheet-list: a file is shipped exactly when an installed copy runs it, for every file of the repository and for the example paths", () => {
+	const files = execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
+	const wrong = files.filter((f) => shipped(f) !== INSTALLED.test(f));
+	assert.deepEqual(wrong, [], "list the file in .shipsheet/not-shipped when an installed copy does not run it");
+	for (const p of ["src/a.mjs", "bin/a.mjs", "rust/src/a.rs", "rust/Cargo.lock", "src/facts.json", "docs/api/openapi.json", "mac/Sources/a.swift", "package.json", "ops/error-tickets.mjs"]) assert.ok(shipped(p), p);
+	for (const p of ["README.md", "docs/rust.md", "test/a.test.mjs", "mac/Tests/a.swift", "rust/tests/a.rs", ".github/workflows/ci.yml", ".shipsheet/settings.json", "site/index.html", "ops/ci-scope.mjs"]) assert.ok(!shipped(p), p);
 });
 
-test("release-feature-middle-number: a feature raises the middle number and sets the last to 0; fixes alone raise the last by 1", () => {
-	assert.equal(nextVersion("v0.1.204", true), "v0.2.0");
-	assert.equal(nextVersion("v0.2.7", true), "v0.3.0");
-	assert.equal(nextVersion("v0.2.0"), "v0.2.1");
-	assert.equal(nextVersion(null, true), "v0.1.0");
-	assert.equal(releaseFor({ last: "v0.1.204", paths: ["src/a.mjs"], feature: true }), "v0.2.0");
-	assert.equal(releaseFor({ last: "v0.1.204", paths: ["src/a.mjs"] }), "v0.1.205");
-	assert.equal(releaseFor({ last: "v0.1.204", paths: ["README.md"], feature: true }), null);
-	assert.ok(isFeature("Words.\n\nKind: feature\nTitle: X") && isFeature("kind: Feature"));
-	assert.ok(!isFeature("Kind: fix") && !isFeature("a Kind: feature in a line") && !isFeature(null));
-});
-
-test("release-newest-4: the middle number shows in the newest four versions and a tag of a higher middle number sorts newest", () => {
-	const r = repo();
-	r.push(r.merge("src/a.mjs"));
-	const feat = () => [ "Kind: feature" ];
-	const seen = [];
-	for (const [file, bodies] of [["src/b.mjs", () => ["Kind: fix"]], ["src/c.mjs", feat], ["src/d.mjs", () => []], ["src/e.mjs", feat]]) seen.push(r.push(r.merge(file), bodies));
-	assert.deepEqual(seen, ["v0.1.1", "v0.2.0", "v0.2.1", "v0.3.0"]);
-});
-
-test("release-only-installed-code: words, tests and CI files make no release; engine, probe and Rust code do", () => {
-	const last = "v0.1.0";
-	assert.equal(releaseFor({ last: null, paths: [] }), "v0.1.0");
-	assert.equal(releaseFor({ last, paths: [] }), null);
-	assert.equal(releaseFor({ last, paths: ["README.md", "docs/rust.md", "test/setup.test.mjs", "mac/Tests/a.swift", "rust/tests/a.rs", ".github/workflows/ci.yml"] }), null);
-	for (const p of ["src/setup.mjs", "bin/swarmjanitor.mjs", "mac/Sources/a.swift", "rust/src/main.rs", "package.json"]) assert.equal(releaseFor({ last, paths: ["README.md", p] }), "v0.1.1", p);
-});
-
-// A made-up repository: each merge is one commit; a release is a tag on the commit that held it.
-function repo() {
-	const dir = mkdtempSync(join(tmpdir(), "sj-release-"));
-	const git = (...args) => execFileSync("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...args], { encoding: "utf8" });
-	git("init", "-q", "-b", "main");
-	let n = 0;
-	const merge = (...files) => {
-		for (const f of files) {
-			mkdirSync(dirname(join(dir, f)), { recursive: true });
-			writeFileSync(join(dir, f), `change ${++n}\n`);
-		}
-		git("add", "-A");
-		git("commit", "-q", "-m", `merge ${n}`);
-		return git("rev-parse", "HEAD").trim();
-	};
-	// What release.yml does for a push: decide at that commit, and tag the version it names.
-	const push = (sha, bodies) => {
-		git("checkout", "-q", sha);
-		const version = decide(git, bodies);
-		if (version) git("tag", version, sha);
-		git("checkout", "-q", "main");
-		return version;
-	};
-	const tags = () => git("tag", "-l", "v*.*.*", "--sort=-v:refname").split("\n").filter(Boolean);
-	return { merge, push, tags, dir };
-}
-
-test("release-on-merge: a merge of a file users run is due at once; a merge of words, tests or CI files is not", () => {
-	const r = repo();
-	assert.equal(r.push(r.merge("src/a.mjs")), "v0.1.0");
-	assert.equal(r.push(r.merge("README.md", "test/a.test.mjs", ".github/workflows/ci.yml")), "");
-	assert.equal(r.push(r.merge("rust/src/a.rs")), "v0.1.1");
-});
-
-test("release-two-merges-close-together: each run covers the changes since the newest release, so no version repeats and none is skipped", () => {
-	const r = repo();
-	r.push(r.merge("src/a.mjs"));
-	const first = r.merge("src/b.mjs");
-	const second = r.merge("bin/c.mjs");
-	// The run of the second merge finishes first: it releases both changes. The late run of the first merge is behind the release and does nothing.
-	assert.equal(r.push(second), "v0.1.1");
-	assert.equal(r.push(first), "");
-	// Runs in order, one change each: two versions.
-	assert.equal(r.push(r.merge("src/d.mjs")), "v0.1.2");
-	assert.equal(r.push(r.merge("src/e.mjs")), "v0.1.3");
-});
-
-test("release-repeated-run: a second run of the same commit releases nothing", () => {
-	const r = repo();
-	const sha = r.merge("src/a.mjs");
-	assert.equal(r.push(sha), "v0.1.0");
-	assert.equal(r.push(sha), "");
-	const next = r.merge("mac/Sources/a.swift");
-	assert.equal(r.push(next), "v0.1.1");
-	assert.equal(r.push(next), "");
-});
-
-test("release-missed-earlier: a change whose run never released is covered by the next run, even a run of words only", () => {
-	const r = repo();
-	r.push(r.merge("src/a.mjs"));
-	r.merge("src/missed.mjs");
-	// No run released the missed merge (it failed or was cancelled); a later merge of words alone still releases it.
-	assert.equal(r.push(r.merge("docs/a.md")), "v0.1.1");
+test("release-settings: Shipsheet has its settings file, and the release and the gate use one pinned copy of it", () => {
+	assert.deepEqual(JSON.parse(read(".shipsheet/settings.json")), { writing: "default", pictures: "default" });
+	const pin = /uses: outcome-factory\/shipsheet@([0-9a-f]{40})\n/;
+	const release = read(".github/workflows/release.yml"), ci = read(".github/workflows/ci.yml");
+	assert.match(release, /mode: release/);
+	assert.match(ci, /mode: check/);
+	assert.equal(release.match(pin)?.[1], ci.match(pin)?.[1]);
+	// The old rule is gone: no version is decided by hand and no release text is generated by GitHub.
+	assert.doesNotMatch(release, /gh release create|--generate-notes|node ops\/release\.mjs/);
 });
 
 test("release-one-list: the Node and Rust lists make the installed list, and tests of either release nothing", () => {
@@ -116,27 +45,33 @@ test("release-one-list: the Node and Rust lists make the installed list, and tes
 	for (const p of ["mac/Tests/a.swift", "rust/tests/a.rs", "test/a.mjs", "ops/ci-scope.mjs"]) assert.ok(!INSTALLED.test(p), p);
 });
 
-test("release-no-schedule: main starts the release workflow on each push, no schedule or finished run does, and the pull request shows `release due`", () => {
-	const read = (f) => readFileSync(fileURLToPath(new URL(`../.github/workflows/${f}`, import.meta.url)), "utf8");
-	const release = read("release.yml");
+test("release-no-schedule: main starts the release workflow on each push, no schedule or finished run does, and the gate waits for the Shipsheet check", () => {
+	const release = read(".github/workflows/release.yml");
 	assert.match(release, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:/m);
 	assert.doesNotMatch(release, /^\s*(schedule|workflow_run):/m);
 	assert.match(release, /cancel-in-progress: false/);
-	const ci = read("ci.yml");
-	assert.match(ci, /^ {2}release-due:\n {4}name: release due\n/m);
-	assert.match(ci, /needs\.linux\.outputs\.release != ''/);
-	// Not required: the `ci` check does not wait for it.
-	assert.match(ci, /^ {4}needs: \[linux, mac\]$/m);
+	const ci = read(".github/workflows/ci.yml");
+	assert.match(ci, /^ {2}shipsheet:\n/m);
+	assert.match(ci, /^ {4}needs: \[linux, mac, shipsheet\]$/m);
+	assert.doesNotMatch(ci, /release-due|release due/);
 });
 
 test("release-update-to-higher-middle: the newest-tag sort the update reads picks a higher middle number, and an install moves to it", () => {
-	const r = repo();
-	r.push(r.merge("src/a.mjs"));
-	for (let i = 0; i < 12; i++) r.push(r.merge(`src/f${i}.mjs`));
-	const present = r.tags()[0];
-	assert.equal(present, "v0.1.12");
-	assert.equal(r.push(r.merge("src/g.mjs"), () => ["Kind: feature"]), "v0.2.0");
+	const dir = mkdtempSync(join(tmpdir(), "sj-release-"));
+	const git = (...args) => execFileSync("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...args], { encoding: "utf8" });
+	git("init", "-q", "-b", "main");
+	let n = 0;
+	// What Shipsheet does for a merge: one commit, one tag `v<major>.<middle>.<last>` on it.
+	const release = (tag) => {
+		writeFileSync(join(dir, "a.txt"), `change ${++n}\n`);
+		git("add", "-A");
+		git("commit", "-q", "-m", `merge ${n}`);
+		git("tag", tag);
+	};
+	release("v0.1.0");
+	for (let i = 1; i <= 12; i++) release(`v0.1.${i}`);
+	assert.equal(releaseVersion(dir), "0.1.12");
+	release("v0.2.0");
 	// The same command the update runs (src/setup.mjs) names the new version, not v0.1.12 nor an older tag of a higher last number.
-	assert.equal(r.tags()[0], "v0.2.0");
-	assert.equal(releaseVersion(r.dir), "0.2.0");
+	assert.equal(releaseVersion(dir), "0.2.0");
 });

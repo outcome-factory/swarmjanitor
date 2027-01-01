@@ -1,6 +1,6 @@
-# Each merge to main that changes what an installed copy runs is released at once (ops/release.mjs decides; the pull
-# request run of ci shows the same decision beforehand as the job `release due`). A merge of words, tests or CI files
-# releases nothing. The next version counts up from the newest release tag, and the files are compared with that tag,
+# Each merge to main that changes what an installed copy runs is released at once by Shipsheet (.shipsheet/not-shipped
+# lists what an installed copy does not run; test/release.test.mjs keeps it equal to the lists in ops/release.mjs). A merge of words, tests or CI files
+# releases nothing. The next version counts up from the newest release tag, and Shipsheet reads the merges since its cursor,
 # so two merges close together never repeat a version and a later run covers what an earlier one missed. Runs wait for
 # each other, never overlap. An installed copy updates only to a release, and `swarmjanitor update` restarts only the
 # engine whose own files changed. No schedule starts or holds a release. A run started by hand releases main as it is.
@@ -35,16 +35,10 @@ jobs:
           ref: ${{ env.SHA }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      # Shipsheet decides, numbers and publishes: a merge that changes a shipped file (.shipsheet/not-shipped lists the rest)
+      # makes the next release, a `Kind: feature` merge raising the middle number. The release holds its notes and
+      # shipsheet.json. The tag is what `swarmjanitor update` installs.
+      - uses: outcome-factory/shipsheet@3efd0b7962157cd5ed758afae704f46aa5d7a5b6
         with:
-          node-version: 22
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(node ops/release.mjs)
-          if [ -z "$version" ]; then
-            echo "No release: nothing an installed copy runs changed since the last release." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          gh release create "$version" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$version" --generate-notes
-          echo "Released $version" >> "$GITHUB_STEP_SUMMARY"
+          mode: release
+          target: ${{ env.SHA }}
