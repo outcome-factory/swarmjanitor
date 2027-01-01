@@ -1645,15 +1645,28 @@ pub fn outside_check(
             rust[PROCESSOR_USED] = outside[PROCESSOR_USED];
         }
     }
+    // A walk that did not finish inside the window leaves `missed` and `left-alone` empty on both sides: there is no
+    // reading to disagree about. The line says so; one empty side alone stays false.
+    let status_at = date_parse(get(read_json(&dir.join("status.json")).as_ref(), "at"));
+    let no_walk =
+        status_at.is_finite() && !(status_at >= (to - ms) as f64 && status_at <= to as f64);
     let lines: Vec<Line> = CASES
         .iter()
         .enumerate()
         .map(|(i, case)| {
-            let ok = same(rust[i], outside[i], case);
+            let none = no_walk
+                && (i == MISSED || i == LEFT_ALONE)
+                && rust[i].is_none()
+                && outside[i].is_none();
+            let ok = none || same(rust[i], outside[i], case);
             Line {
                 case,
                 ok,
-                reason: outside_reason(rust[i], outside[i], node[i], ok),
+                reason: if none {
+                    "no walk in window".into()
+                } else {
+                    outside_reason(rust[i], outside[i], node[i], ok)
+                },
                 node: node[i],
                 rust: rust[i],
                 outside: outside[i],
@@ -2205,6 +2218,25 @@ mod tests {
         bytes_kept: u64,
     ) -> String {
         format!("{{\"at\":\"{}\",\"rows\":[{{\"agent\":null,\"session\":null,\"kind\":\"temp-entries\",\"counts\":{{\"clearable\":{counts_clear},\"backstop\":0,\"never\":0,\"kept\":{counts_kept}}},\"alive\":0,\"bytes\":{{\"clearable\":0,\"backstop\":0,\"never\":0,\"kept\":{bytes_kept}}},\"sized\":{{\"clearable\":0,\"backstop\":0,\"never\":0,\"kept\":{sized_kept}}},\"clearable\":{clearable},\"backstop\":[],\"never\":[],\"kept\":{kept},\"reasons\":[],\"why\":{{}}}}]}}\n", iso(NOW - at_min * 60_000))
+    }
+
+    #[test]
+    fn missed_and_left_alone_agree_as_empty_when_no_walk_finished_in_the_window() {
+        let dir = full_setup("nowalk");
+        let text = status_text(30 * 60, "[\"/c/1\"]", 5, "[\"/k/1\"]", 5, 1, 1_000_000);
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        let r = check(&dir, &machine());
+        for c in ["missed", "left-alone"] {
+            let l = by(&r, c);
+            assert!(l.rust.is_none() && l.outside.is_none(), "{l:?}");
+            assert!(l.ok, "{l:?}");
+            assert_eq!(l.reason, "no walk in window");
+        }
+        // No status file at all is not a walk that ran late: it stays false.
+        std::fs::remove_file(dir.join("status.json")).unwrap();
+        let r = check(&dir, &machine());
+        assert!(!by(&r, "missed").ok && !by(&r, "left-alone").ok);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
