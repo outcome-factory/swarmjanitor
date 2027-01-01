@@ -1726,3 +1726,37 @@ mod questions {
         assert!(rebuildable_keep(false, true, true, Kind::Folder).is_none());
     }
 }
+
+#[test]
+fn a_busy_folder_is_written_to_the_list_at_once_and_not_held_in_memory_for_an_hour() {
+    let dir = temp("busy");
+    let hist = dir.join("history");
+    let project = hist.join("p0");
+    fs::create_dir_all(&project).unwrap();
+    // One folder whose names make a chunk of some 400 KB.
+    for n in 0..6_000 {
+        fs::write(
+            project.join(format!(
+                "plain-transcript-name-number-{n:08}-padding-padding.jsonl"
+            )),
+            "",
+        )
+        .unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+    let mut t = Transcripts::new(h, Some(store));
+    let _ = t.short_scratches_of("s1", &[]);
+    t.end_look();
+    let written = fs::metadata(store).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(project.join("zzzz-new-transcript.jsonl"), "").unwrap();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_ne!(
+        fs::metadata(store).unwrap().modified().unwrap(),
+        written,
+        "the changed chunk was only held in memory"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

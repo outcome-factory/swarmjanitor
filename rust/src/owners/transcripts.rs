@@ -25,6 +25,9 @@ use std::rc::Rc;
 const DEPTH: usize = 3;
 /// The list is written again at most this often once it exists, and only when a folder changed.
 const KEEP_EVERY_MS: i64 = 60 * 60_000;
+/// The most bytes of changed chunks a list may hold in memory before it is written and mapped again at once, so a busy
+/// history never holds megabytes of chunks for the hour between two writes.
+const OWNED_MAX: usize = 256 * 1024;
 /// The transcript reads after which the kept scratch numbers are written without waiting for `KEEP_EVERY_MS`.
 const SAVE_AFTER: usize = 100;
 
@@ -405,6 +408,11 @@ impl Kept {
     /// True for the chunk that holds only a folder and its own transcripts (no folders below it).
     fn is_head(&self, i: usize) -> bool {
         !self.name(i).contains('/')
+    }
+
+    /// The bytes of the chunks held in memory.
+    fn owned_bytes(&self) -> usize {
+        self.owned.iter().map(|b| b.len()).sum()
     }
 
     /// Puts `new` in place of chunk `i` (`replace`), or in front of it.
@@ -1256,7 +1264,7 @@ impl Transcripts {
             return;
         };
         if let Some(at) = self.kept_at {
-            if !(changed && now - at >= KEEP_EVERY_MS) {
+            if !(changed && (now - at >= KEEP_EVERY_MS || self.kept.owned_bytes() > OWNED_MAX)) {
                 return;
             }
         }
