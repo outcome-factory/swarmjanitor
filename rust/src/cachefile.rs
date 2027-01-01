@@ -6,7 +6,7 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{self, parse, Json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
@@ -472,7 +472,8 @@ pub fn write_owned(
     file: &Path,
     keeps: Option<&Json>,
     pick: &mut dyn FnMut(&str, &mut Hit) -> bool,
-    added: &Verdicts,
+    added: &mut Spool,
+    remap: &mut dyn FnMut(&mut Hit),
 ) -> std::io::Result<()> {
     let old = open_after_head(file);
     crate::replace::replace(file, |out| {
@@ -511,12 +512,17 @@ pub fn write_owned(
                 out.write_all(Json::Obj(first).render().as_bytes())?;
             }
         }
-        let mut new: Vec<(&String, &Hit)> = added.iter().collect();
-        new.sort_by(|a, b| split(a.0).cmp(&split(b.0)));
-        for (path, hit) in new {
+        let mut bad = false;
+        added.each_judged(&mut |path, hit| {
+            if bad {
+                return;
+            }
+            remap(hit);
             let (dir, name) = split(path);
-            line.put(out, dir, name, &json_of(hit).render())
-                .ok_or_else(failed)?;
+            bad = line.put(out, dir, name, &json_of(hit).render()).is_none();
+        });
+        if bad {
+            return Err(failed());
         }
         line.flush(out).ok_or_else(failed)
     })
@@ -784,6 +790,14 @@ pub struct Spool {
     line: Line,
     bits: Vec<u8>,
     written: usize,
+    /// The look keep numbers the written verdicts name.
+    numbers: BTreeSet<u32>,
+}
+
+impl Default for Spool {
+    fn default() -> Spool {
+        Spool::none()
+    }
 }
 
 impl Spool {
@@ -803,6 +817,7 @@ impl Spool {
             line: Line::default(),
             bits: Vec::new(),
             written: 0,
+            numbers: BTreeSet::new(),
         }
     }
 
@@ -842,8 +857,9 @@ impl Spool {
                 self.out = Some(BufWriter::new(file));
             }
         }
-        let buf = std::mem::take(&mut self.buf);
-        for (path, hit) in buf.iter() {
+        let mut buf = std::mem::take(&mut self.buf);
+        for (path, hit) in buf.iter_mut() {
+            self.numbers.extend(hit.number_mut().map(|n| *n));
             for m in Spool::marks(path) {
                 self.bits[m / 8] |= 1 << (m % 8);
             }
@@ -869,6 +885,44 @@ impl Spool {
         if let Some(mut out) = self.out.take() {
             let _ = out.flush();
             self.done = out.into_inner().ok();
+        }
+    }
+
+    /// The look keep numbers the verdicts named, held or written.
+    pub fn numbers(&mut self) -> BTreeSet<u32> {
+        let mut all = self.numbers.clone();
+        for (_, hit) in self.buf.iter_mut() {
+            all.extend(hit.number_mut().map(|n| *n));
+        }
+        all
+    }
+
+    /// Gives each verdict the spool holds, the ones written and closed first, a line at a time, so they are never held
+    /// whole. The ones still held are given in path order.
+    pub fn each_judged(&mut self, each: &mut dyn FnMut(&str, &mut Hit)) {
+        if let Some(from) = self.done.as_mut() {
+            if from.rewind().is_ok() {
+                let mut lines = LineBuf::new(BufReader::new(&*from));
+                while let Ok(Some(text)) = lines.next_line() {
+                    // The spool's lines each begin after a line break: the first one is empty.
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let whole = json::each_pair(text, &mut |dir, name, _, v| {
+                        if let Some(mut hit) = hit_of(&v) {
+                            each(&joined(dir, name), &mut hit);
+                        }
+                    });
+                    if whole.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut held: Vec<(&String, &mut Hit)> = self.buf.iter_mut().collect();
+        held.sort_by(|a, b| split(a.0).cmp(&split(b.0)));
+        for (path, hit) in held {
+            each(path, hit);
         }
     }
 
@@ -1086,11 +1140,18 @@ mod tests {
         // The folder /a comes back on a later line, after another one.
         let text = "{\"format\":4,\"keeps\":[{\"look\":\"old\"}],\"records\":{\"k\":\"}\\\"{\"},\"walkedAt\":7}\n{\"/a\":{\"one\":0,\"gone\":0},\"/b\":{\"two\":[1,9]}}\n{\"/a\":{\"three\":3}}\n";
         fs::write(&file, text).unwrap();
-        let mut added = Verdicts::default();
-        added.put("/b/new", Hit::Look(5));
-        added.put("/a/new", Hit::Look(4));
+        let mut added = Spool::none();
+        added.verdicts().put("/b/new", Hit::Look(5));
+        added.verdicts().put("/a/new", Hit::Look(4));
         let keeps = Json::Arr(vec![Json::Num(1.0)]);
-        write_owned(&file, Some(&keeps), &mut |p, _| p != "/a/gone", &added).unwrap();
+        write_owned(
+            &file,
+            Some(&keeps),
+            &mut |p, _| p != "/a/gone",
+            &mut added,
+            &mut |_| {},
+        )
+        .unwrap();
         let out = fs::read_to_string(&file).unwrap();
         let mut lines = out.lines();
         assert_eq!(
@@ -1113,8 +1174,33 @@ mod tests {
         assert!(v.contains("/a/one") && v.contains("/a/three") && v.contains("/a/new"));
         // With no file, a new one holds what was judged.
         let fresh = dir.join("new.json");
-        write_owned(&fresh, None, &mut |_, _| false, &added).unwrap();
+        write_owned(&fresh, None, &mut |_, _| false, &mut added, &mut |_| {}).unwrap();
         assert_eq!(read_verdicts(&fresh).unwrap().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_spool_gives_back_every_verdict_it_wrote_and_the_ones_it_held_and_the_numbers_they_name() {
+        let dir = std::env::temp_dir().join(format!("sj-rs-spool-each-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut spool = Spool::beside(&dir.join("cache.json"));
+        for i in 0..(SPOOL_AT * 2 + 5) {
+            spool
+                .verdicts()
+                .put(&format!("/r/d{}/n{i}", i % 7), Hit::Look(i as u32 % 3));
+            spool.settle();
+        }
+        assert_eq!(spool.len(), SPOOL_AT * 2 + 5);
+        assert_eq!(spool.numbers(), BTreeSet::from([0, 1, 2]));
+        spool.close();
+        let mut seen = HashSet::new();
+        spool.each_judged(&mut |p, h| {
+            assert!(matches!(h, Hit::Look(_)));
+            seen.insert(p.to_string());
+        });
+        assert_eq!(seen.len(), SPOOL_AT * 2 + 5);
+        drop(spool);
         fs::remove_dir_all(&dir).unwrap();
     }
 
