@@ -300,8 +300,13 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
     swarmjanitor::replay::save(&dir.join(swarmjanitor::replay::STATE_FILE), &mark).unwrap();
     touch(&work, 0, CHANGED);
     let start = |turns: &str| {
-        Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
-            .env_clear()
+        let mut command = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"));
+        command.env_clear();
+        // A reading of where the footprint rises: `SJ_TRACE=1 cargo test --test full_turn_peak -- --nocapture`.
+        if let Some(t) = std::env::var_os("SJ_TRACE") {
+            command.env("SJ_TRACE", t);
+        }
+        let out = command
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &home)
             .env("CLAUDE_CODE_TMPDIR", &tmp)
@@ -319,7 +324,11 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/facts.json"))
             .args(["--turns", turns, "--walk-every", "1"])
             .output()
-            .unwrap()
+            .unwrap();
+        if std::env::var_os("SJ_TRACE").is_some() {
+            eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+        }
+        out
     };
     let out = start("2");
     let text = String::from_utf8(out.stdout).unwrap();
@@ -361,6 +370,7 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
         "the restart replayed {replayed} changed folders"
     );
     let _ = sleeper.kill();
+    let _ = sleeper.wait();
     let results = fs::read_to_string(dir.join("results.jsonl")).unwrap();
     let passes: Vec<&str> = results
         .lines()
@@ -374,9 +384,14 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
     assert_eq!(field(passes[0], "first"), "true", "{}", passes[0]);
     assert_eq!(field(passes[1], "first"), "false", "{}", passes[1]);
     assert_eq!(field(passes[2], "first"), "true", "{}", passes[2]);
-    for pass in passes {
-        let mb: f64 = field(pass, "mb").parse().unwrap();
-        println!("full-pass-peak {mb} MB over {candidates} candidates and {made} folders");
+    let mbs: Vec<f64> = passes
+        .iter()
+        .map(|pass| field(pass, "mb").parse().unwrap())
+        .collect();
+    for (pass, mb) in passes.iter().zip(&mbs) {
+        println!("full-pass-peak {mb} MB over {candidates} candidates and {made} folders: {pass}");
+    }
+    for (pass, mb) in passes.iter().zip(&mbs) {
         assert!(
             mb * 1024.0 * 1024.0 <= BAR_BYTES,
             "a full pass over {candidates} candidates peaked at {mb} MB: {pass}"
