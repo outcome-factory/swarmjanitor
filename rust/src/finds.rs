@@ -18,7 +18,7 @@ use std::path::PathBuf;
 pub const FOUND_FILE: &str = "walk-found.list";
 pub const MAX_AGE_MS: i64 = 60 * 60 * 1000;
 /// Past this many folders named since the last walk, everything is looked for again.
-const MAX_NAMED: usize = 4096;
+const MAX_NAMED: usize = 8192;
 
 /// What a walk takes: the repositories, and each plain copy with its repository (empty with no names reader).
 pub type Finds = (Found, Vec<(String, String)>);
@@ -88,7 +88,7 @@ impl FindCache {
             .collect();
         let mut named = std::mem::take(&mut self.named);
         let sweep = !std::mem::replace(&mut self.swept, true);
-        if let Some((at, found, mut plain)) = self.load(roots, now) {
+        if let Some((at, found, mut plain)) = self.load(roots, now, sweep || !named.is_empty()) {
             if sweep {
                 named.extend(self.roots.iter().cloned());
             }
@@ -155,7 +155,9 @@ impl FindCache {
     }
 
     /// The file's list; `None` when it is missing, damaged, an hour old or made under other roots.
-    fn load(&self, roots: &[String], now: i64) -> Option<Loaded> {
+    /// `check` looks at each listed folder again (the list is swept, or events named folders since it was written);
+    /// a list that events have watched unchanged since is taken as it stands.
+    fn load(&self, roots: &[String], now: i64, check: bool) -> Option<Loaded> {
         let file = std::fs::File::open(&self.file).ok()?;
         let mut lines = std::io::BufReader::new(file).lines();
         let first = lines.next()?.ok()?;
@@ -175,13 +177,15 @@ impl FindCache {
             let line = line.ok()?;
             if let Some(repo) = line.strip_prefix("R\t") {
                 n_lines += 1;
-                if dot_git(repo).is_ok_and(|m| m.is_dir()) {
+                if !check || dot_git(repo).is_ok_and(|m| m.is_dir()) {
                     repos.push(repo.to_string());
                 }
             } else if let Some(pair) = line.strip_prefix("P\t") {
                 let (copy, repo) = pair.split_once('\t')?;
                 n_lines += 1;
-                if dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                if !check
+                    || dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
                     plain.push((copy.to_string(), repo.to_string()));
                 }
             } else {
