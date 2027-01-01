@@ -203,6 +203,28 @@ fn base(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
 }
 
+/// The agent and session a folder's rule and path alone name, as `maker_named` gives them with no owner reader:
+/// `None` for a part that stays `unknown`. The light status row uses it when no reader knew the folder.
+pub fn folder_names(rule: &str, path: &str) -> (Option<String>, Option<String>) {
+    let by_board = BOARD_RULES.contains(&rule);
+    let agent = if by_board {
+        "board"
+    } else {
+        agent_by_folder(rule, path)
+    };
+    let session = if by_board || NAMED_BY_FOLDER.contains(&rule) {
+        base(path)
+    } else if UNNAMED_KINDS.contains(&rule) {
+        OTHER_TOOL
+    } else if SHARED_KINDS.contains(&rule) {
+        SHARED
+    } else {
+        UNKNOWN
+    };
+    let some = |v: &str| (v != UNKNOWN && !v.is_empty()).then(|| v.to_string());
+    (some(agent), some(session))
+}
+
 /// The maker of a folder (`subject` folder, the text its path) or a process (its command), for `rule`.
 pub fn maker_of(
     is_process: bool,
