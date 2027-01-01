@@ -874,6 +874,14 @@ fn scorecard(dir: &Path, node: bool, to: i64, ms: i64) -> Result<Numbers, String
         let (missed, gb) = walk_numbers(status.as_ref())?;
         n[MISSED] = Some(missed);
         n[LEFT_ALONE] = gb;
+        if !node {
+            // Sizes kept for other folders than the listed ones give an estimate over the wrong folders: when the
+            // outside sizes cover every listed folder, those are the same folders and the reading stands on them.
+            let rows = rows_of(status.as_ref())?;
+            if let Some(cached) = cached_left_alone(dir, &rows)? {
+                n[LEFT_ALONE] = Some(cached);
+            }
+        }
     }
     Ok(n)
 }
@@ -1186,12 +1194,8 @@ pub fn left_alone_gb(
     left_alone_of(dir, &refs, probes, budget_ms)
 }
 
-fn left_alone_of(
-    dir: &Path,
-    rows: &[&Json],
-    probes: &dyn Probes,
-    budget_ms: i64,
-) -> Result<Option<f64>, String> {
+/// The folders the walk lists as left alone, sorted, a folder inside another listed one left out.
+fn listed_paths(rows: &[&Json]) -> Result<Vec<RowPath>, String> {
     let mut all: Vec<RowPath> = Vec::new();
     let mut seen: HashSet<Key> = HashSet::new();
     let mut own = 0;
@@ -1221,6 +1225,36 @@ fn left_alone_of(
             }
         }
     }
+    Ok(paths)
+}
+
+/// The left-alone size in gigabytes from the sizes `outside-du.json` already holds, when it holds one for every folder
+/// the walk lists: the app's reading then covers the same folders as the outside reading. `None` otherwise.
+fn cached_left_alone(dir: &Path, rows: &[&Json]) -> Result<Option<f64>, String> {
+    let paths = listed_paths(rows)?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let Some(old) = read_json(&dir.join(DU_FILE)) else {
+        return Ok(None);
+    };
+    let mut total = 0.0;
+    for p in &paths {
+        match finite(field(&old, &p.text)) {
+            Some(v) if p.is_str => total += v,
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(js_round(total * 1024.0 / 1e7) / 100.0))
+}
+
+fn left_alone_of(
+    dir: &Path,
+    rows: &[&Json],
+    probes: &dyn Probes,
+    budget_ms: i64,
+) -> Result<Option<f64>, String> {
+    let paths = listed_paths(rows)?;
     if paths.is_empty() {
         return Ok(None);
     }
@@ -1604,6 +1638,11 @@ pub fn outside_check(
         if mb.is_some() {
             rust[MEMORY_USED] = mb;
             rust[PROCESSOR_USED] = cpu;
+        } else {
+            // No line of the engine that runs now: a reading from before the restart is another engine's. Both sides
+            // read the running engine.
+            rust[MEMORY_USED] = outside[MEMORY_USED];
+            rust[PROCESSOR_USED] = outside[PROCESSOR_USED];
         }
     }
     let lines: Vec<Line> = CASES
@@ -2181,7 +2220,15 @@ mod tests {
         // One of the 2 listed folders sized: the app's reading is an estimate, the mean of the sized times the 2 found.
         let text = status_text(10, "[]", 0, "[\"/k/1\",\"/k/2\"]", 50_000, 1, 2_048_000_000);
         std::fs::write(dir.join("status.json"), text).unwrap();
-        let r = check(&dir, &machine());
+        // With no outside size for the listed folders yet the estimate stands.
+        std::fs::remove_file(dir.join(DU_FILE)).unwrap();
+        let r = check(
+            &dir,
+            &Fake {
+                size: |_| f64::NAN,
+                ..machine()
+            },
+        );
         assert_eq!(by(&r, "left-alone").rust, Some(4.1));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2205,6 +2252,52 @@ mod tests {
         assert_eq!(rust, Some(4.1));
         assert_eq!(outside, Some(4.1));
         assert!(by(&r, "left-alone").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn left_alone_reads_the_sized_listed_folders_not_a_mean_over_the_counted_ones() {
+        // The status file counts 63,553 kept folders, sizes 3 (0.31 GB) and lists 2; the outside sizes cover the 2.
+        let dir = full_setup("leftcache");
+        let text = status_text(10, "[]", 0, "[\"/k/1\",\"/k/2\"]", 63_553, 3, 310_000_000);
+        std::fs::write(dir.join("status.json"), text).unwrap();
+        std::fs::write(dir.join(DU_FILE), "{\"/k/1\":2000000,\"/k/2\":1000000}\n").unwrap();
+        let r = check(&dir, &machine());
+        let (rust, outside) = (by(&r, "left-alone").rust, by(&r, "left-alone").outside);
+        assert_eq!(outside, Some(3.07));
+        assert_eq!(rust, outside);
+        assert!(by(&r, "left-alone").ok);
+        // A cache over other folders gives no total for the listed ones: it is not read as their size.
+        std::fs::write(dir.join(DU_FILE), "{\"/o/1\":900000000}\n").unwrap();
+        let r = check(&dir, &machine());
+        assert_ne!(by(&r, "left-alone").rust, Some(900_000_000.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_restart_with_no_line_since_gives_the_same_memory_and_processor_on_both_sides() {
+        let dir = setup("nopassrestart");
+        add_lines(&dir, "rust.log", &[self_line(300, 151.0, 151.5, 5.27)]);
+        let probes = Fake {
+            usage: Some(Usage {
+                rss_mb: 60.0,
+                footprint_mb: 51.0,
+                peak_mb: 51.0,
+                window_cpu_sec: 0.0,
+                window_sec: 0.0,
+                life_cpu_sec: 40.0,
+                life_sec: 3600.0,
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "memory-used").outside, Some(51.0));
+        assert_eq!(by(&r, "memory-used").rust, Some(51.0));
+        assert_eq!(
+            by(&r, "processor-used").rust,
+            by(&r, "processor-used").outside
+        );
+        assert!(by(&r, "memory-used").ok && by(&r, "processor-used").ok);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
