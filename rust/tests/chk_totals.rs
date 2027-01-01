@@ -411,6 +411,46 @@ fn splits_with_acts_only_in_the_light_log_are_seven_ok_lines() {
 }
 
 #[test]
+fn a_window_of_only_stopped_programs_is_seven_ok_lines_and_a_folder_of_unknown_source_is_not() {
+    let act = |at: i64, maker: &str, rest: &str| {
+        format!(
+            "{{\"at\":\"{}\",\"act\":{{{rest},\"rule\":\"r1\",\"maker\":{maker},\"done\":true}}}}",
+            iso(at)
+        )
+    };
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    let mut oks = Vec::new();
+    for (maker, rest) in [
+        (
+            r#"{"type":"process","app":"Browser","company":"Acme"}"#,
+            r#""act":"end","freedMb":5"#,
+        ),
+        (
+            r#"{"type":"build-cache","app":"Editor","company":"Acme"}"#,
+            r#""act":"remove","freedBytes":5"#,
+        ),
+    ] {
+        let t = tmp();
+        let lines: Vec<String> = [T0 + 60_000, T0 + HOUR + 60_000, T0 + 2 * HOUR + 60_000]
+            .iter()
+            .map(|&a| act(a, maker, rest))
+            .collect();
+        fs::write(t.0.join("engine.log"), lines.join("\n") + "\n").unwrap();
+        hours(&t.0, now);
+        let got = run(&t.0, now, &args("splits"));
+        assert_eq!(got.len(), 7);
+        oks.push(
+            got.iter()
+                .map(|l| l.contains("\"ok\":true"))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert!(oks[0].iter().all(|&b| b), "{oks:?}");
+    // The source of a folder stays unknown: that split is still false (source is the third split).
+    assert!(!oks[1][2], "{oks:?}");
+}
+
+#[test]
 fn splits_with_nothing_cleared_are_seven_ok_lines() {
     let t = tmp();
     fs::write(
