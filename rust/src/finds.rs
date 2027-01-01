@@ -183,8 +183,7 @@ impl FindCache {
             } else if let Some(pair) = line.strip_prefix("P\t") {
                 let (copy, repo) = pair.split_once('\t')?;
                 n_lines += 1;
-                if !check
-                    || dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                if !check || dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 {
                     plain.push((copy.to_string(), repo.to_string()));
                 }
