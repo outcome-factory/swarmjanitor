@@ -197,6 +197,17 @@ impl DesktopCache {
         }
     }
 
+    /// Lets go of every record and table, for the time between two walks: the next look reads the record folders
+    /// again in full (the stream stays attached, and is in step again after that look).
+    pub fn release(&mut self) {
+        self.records = HashMap::new();
+        self.built = None;
+        if let Some(ev) = self.events.as_mut() {
+            ev.synced = false;
+            ev.dirty.clear();
+        }
+    }
+
     /// The stream lost events: the next look reads every record folder again.
     pub fn events_lost(&mut self) {
         if let Some(ev) = self.events.as_mut() {
