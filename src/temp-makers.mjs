@@ -57,7 +57,7 @@ function sourceFiles(repo) {
 }
 
 /** The prefixes of one repository: `Set<string>`. */
-export function repoPrefixes(repo, read = (p) => readFileSync(p, "utf8")) {
+function repoPrefixes(repo, read = (p) => readFileSync(p, "utf8")) {
 	const out = new Set();
 	for (const f of sourceFiles(repo)) {
 		try {
@@ -75,12 +75,6 @@ let index = null;
 /** Tells the index which repository folders exist on this Mac (the engine's own scan); a new one rebuilds it on the next ask. */
 export function rememberRepos(paths) {
 	for (const p of paths ?? []) if (typeof p === "string" && p && !repos.has(p)) (repos.add(p), (index = null));
-}
-
-/** Clears what was remembered (tests). */
-export function forgetRepos() {
-	repos.clear();
-	index = null;
 }
 
 /** prefix -> the repository folders whose tests use it. */
