@@ -1275,8 +1275,18 @@ mod tests {
         let at = |ms: i64| iso(ms);
         let act = format!("{{\"at\":\"{}\",\"act\":{{\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"test-folders\",\"target\":\"/w/a\",\"done\":true,\"freedBytes\":2000000000,\"maker\":{{\"company\":\"Co\",\"source\":\"s/a\"}}}}}}", at(now - 3 * h));
         let (s, e) = (now - 5 * h, now - 4 * h);
-        let node = format!("{{\"at\":\"{}\",\"memorySpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}", at(e), at(s), at(e));
-        let light = format!("{{\"at\":\"{}\",\"memorySpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}", at(e + 1500), at(s), at(e + 1500));
+        let node = format!(
+            "{{\"at\":\"{}\",\"memorySpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}",
+            at(e),
+            at(s),
+            at(e)
+        );
+        let light = format!(
+            "{{\"at\":\"{}\",\"memorySpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}",
+            at(e + 1500),
+            at(s),
+            at(e + 1500)
+        );
         let dir = std::env::temp_dir().join(format!("help-twin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
