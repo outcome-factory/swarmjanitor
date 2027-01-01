@@ -212,7 +212,10 @@ pub(crate) fn change_after_skip(path: &str, since: i64, skip: Option<&str>) -> C
     let mut open: Vec<fs::ReadDir> = Vec::new();
     let mut next = Some(PathBuf::from(path));
     loop {
-        if let Some(cur) = next.take().filter(|c| !skip.is_some_and(|s| c == Path::new(s))) {
+        if let Some(cur) = next
+            .take()
+            .filter(|c| !skip.is_some_and(|s| c == Path::new(s)))
+        {
             let Ok(m) = fs::symlink_metadata(&cur) else {
                 return Change::Unreadable;
             };

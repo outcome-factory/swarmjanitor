@@ -119,6 +119,52 @@ impl Found {
         out
     }
 
+    /// Adds paths to the lists of the roots they lie under, and keeps the lists sorted.
+    pub fn add(&mut self, paths: &[String]) {
+        for (pre, list) in &mut self.roots {
+            for path in paths {
+                if let Some(rest) = path
+                    .strip_prefix(pre.as_str())
+                    .and_then(|r| r.strip_prefix('/'))
+                {
+                    list.push(rest);
+                }
+            }
+            list.sort();
+        }
+    }
+
+    /// A list with a place for each root, filled one path at a time with `push` and sorted by `finish`: no vector of
+    /// the paths is held.
+    pub fn builder(roots: &[String]) -> Found {
+        Found {
+            roots: roots
+                .iter()
+                .map(|r| (r.trim_end_matches('/').to_string(), Packed::default()))
+                .collect(),
+        }
+    }
+
+    /// Adds one path to the list of each root it lies under (see `builder`).
+    pub fn push(&mut self, path: &str) {
+        for (pre, list) in &mut self.roots {
+            if let Some(rest) = path
+                .strip_prefix(pre.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+            {
+                list.push(rest);
+            }
+        }
+    }
+
+    /// Sorts the lists the builder filled.
+    pub fn finish(mut self) -> Found {
+        for (_, list) in &mut self.roots {
+            list.sort();
+        }
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.roots.iter().map(|(_, p)| p.len()).sum()
     }
@@ -362,7 +408,18 @@ impl Tops {
         repos: &[String],
         top: &mut TopNames,
     ) -> Option<String> {
-        if repos.len() < self.held.len() {
+        self.copy_of_at(names, repos.len(), &|i| repos[i].clone(), top)
+    }
+
+    /// As `copy_of`, with the repositories given as a count and a reader of each one's path.
+    pub fn copy_of_at(
+        &mut self,
+        names: &HashSet<String>,
+        count: usize,
+        repo: &dyn Fn(usize) -> String,
+        top: &mut TopNames,
+    ) -> Option<String> {
+        if count < self.held.len() {
             *self = Tops::default();
         }
         let mut have: Vec<u64> = names.iter().map(|n| name_hash(n)).collect();
@@ -380,11 +437,11 @@ impl Tops {
             .filter(|&i| fits(&self.held[i as usize]))
             .min();
         if let Some(i) = best {
-            return Some(repos[i as usize].clone());
+            return Some(repo(i as usize));
         }
         // Then the repositories not read yet, in order, until one fits.
-        for i in self.held.len()..repos.len() {
-            let read = top(&repos[i]).filter(|t| !t.is_empty()).map(|t| {
+        for i in self.held.len()..count {
+            let read = top(&repo(i)).filter(|t| !t.is_empty()).map(|t| {
                 let mut h: Vec<u64> = t.iter().map(|n| name_hash(n)).collect();
                 h.sort_unstable();
                 h.into_boxed_slice()
@@ -394,7 +451,7 @@ impl Tops {
             }
             self.held.push(read);
             if fits(&self.held[i]) {
-                return Some(repos[i].clone());
+                return Some(repo(i));
             }
         }
         None

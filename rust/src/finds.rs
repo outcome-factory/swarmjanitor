@@ -37,6 +37,32 @@ struct Edit {
     added: Vec<(String, String)>,
 }
 
+/// The known repositories while events bring the list up to date: the list as it was read, which is never copied into
+/// a vector of paths, and the few repositories made since.
+struct Repos<'a> {
+    found: &'a Found,
+    fresh: Vec<String>,
+}
+
+impl Repos<'_> {
+    fn len(&self) -> usize {
+        self.found.len() + self.fresh.len()
+    }
+
+    fn get(&self, i: usize) -> String {
+        let listed = self.found.len();
+        if i < listed {
+            self.found.get(i)
+        } else {
+            self.fresh[i - listed].clone()
+        }
+    }
+
+    fn push(&mut self, path: String) {
+        self.fresh.push(path);
+    }
+}
+
 /// The folders to look at again.
 struct Named<'a> {
     folders: &'a BTreeSet<String>,
@@ -107,8 +133,10 @@ impl FindCache {
                 return (found, plain);
             }
             if named.len() <= MAX_NAMED {
-                let mut repos: Vec<String> = (0..found.len()).map(|i| found.get(i)).collect();
-                let listed = repos.len();
+                let mut repos = Repos {
+                    found: &found,
+                    fresh: Vec::new(),
+                };
                 let named = Named {
                     folders: &named,
                     since: at,
@@ -123,9 +151,12 @@ impl FindCache {
                     &named,
                     top.as_deref_mut(),
                 );
-                let found = if repos.len() > listed {
-                    Found::from_paths(roots, &repos)
+                let fresh = std::mem::take(&mut repos.fresh);
+                let found = if fresh.is_empty() {
+                    found
                 } else {
+                    let mut found = found;
+                    found.add(&fresh);
                     found
                 };
                 if changed {
@@ -227,7 +258,7 @@ impl FindCache {
         if !(0..MAX_AGE_MS).contains(&now.saturating_sub(at)) || first != head(roots, at) {
             return None;
         }
-        let mut repos = Vec::new();
+        let mut repos = Found::builder(roots);
         let mut copies = 0usize;
         let mut n_lines = 0;
         let mut whole = false;
@@ -236,7 +267,7 @@ impl FindCache {
             if let Some(repo) = line.strip_prefix("R\t") {
                 n_lines += 1;
                 if dot_git(repo).is_ok_and(|m| m.is_dir()) {
-                    repos.push(repo.to_string());
+                    repos.push(repo);
                 }
             } else if let Some(pair) = line.strip_prefix("P\t") {
                 pair.split_once('\t')?;
@@ -260,11 +291,7 @@ impl FindCache {
                 }
             }
         }
-        Some((
-            at,
-            Found::from_paths(roots, &repos),
-            plain.finish(Some(self.file.clone())),
-        ))
+        Some((at, repos.finish(), plain.finish(Some(self.file.clone()))))
     }
 }
 
@@ -287,7 +314,7 @@ fn depth(path: &str, root: &str) -> Option<usize> {
 /// A repository the list does not have is added to `repos`. Gives whether `repos` or `plain` changed.
 fn update(
     roots: &[String],
-    repos: &mut Vec<String>,
+    repos: &mut Repos,
     plain: &PlainSet,
     edit: &mut Edit,
     named: &Named,
@@ -295,7 +322,9 @@ fn update(
 ) -> bool {
     use std::os::unix::fs::MetadataExt;
     // The known repositories as sorted hashes of their paths, 8 bytes each, not a set of the paths.
-    let mut known: Vec<u64> = repos.iter().map(|r| crate::owners::fnv1a(r)).collect();
+    let mut known: Vec<u64> = (0..repos.len())
+        .map(|i| crate::owners::fnv1a(&repos.get(i)))
+        .collect();
     known.sort_unstable();
     let mut changed = false;
     let mut tops = Tops::default();
@@ -372,7 +401,7 @@ fn update(
                         .flatten()
                         .map(|e| e.file_name().to_string_lossy().into_owned())
                         .collect();
-                    tops.copy_of(&names, repos, top)
+                    tops.copy_of_at(&names, repos.len(), &|i| repos.get(i), top)
                 }),
                 _ => None,
             };
