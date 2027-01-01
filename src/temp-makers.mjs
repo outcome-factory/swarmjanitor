@@ -6,8 +6,9 @@
  * the names stay on this Mac (the maker goes only to the act log).
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { listDir, walkDirs } from "./walk.mjs";
 
 const TEST_DIRS = ["test", "tests", "spec", "scripts", "ops", "__tests__"];
 const SOURCE_EXT = /\.(?:m?[jt]s|cjs|jsx?|tsx?|py|sh|rs|swift)$/;
@@ -30,29 +31,14 @@ export function prefixesIn(text) {
 
 function sourceFiles(repo) {
 	const files = [];
-	const walk = (dir, depth) => {
-		let names;
-		try {
-			names = readdirSync(dir);
-		} catch {
-			return;
-		}
-		for (const n of names) {
-			if (files.length >= MAX_FILES) return;
-			if (n === "node_modules" || n.startsWith(".")) continue;
-			const p = join(dir, n);
-			let st;
-			try {
-				st = statSync(p);
-			} catch {
-				continue;
-			}
-			if (st.isDirectory()) {
-				if (depth < 2) walk(p, depth + 1);
-			} else if (SOURCE_EXT.test(n) && st.size <= MAX_BYTES) files.push(p);
-		}
+	const take = (dir) => {
+		for (const e of listDir(dir, { types: true })) if (e.isFile() && files.length < MAX_FILES && SOURCE_EXT.test(e.name)) files.push(join(dir, e.name));
 	};
-	for (const d of TEST_DIRS) walk(join(repo, d), 0);
+	for (const d of TEST_DIRS) {
+		const root = join(repo, d);
+		take(root);
+		walkDirs(root, { maxDepth: 2, skip: (n) => n === "node_modules" || n.startsWith("."), visit: (p) => (take(p), true) });
+	}
 	return files;
 }
 
@@ -61,7 +47,8 @@ function repoPrefixes(repo, read = (p) => readFileSync(p, "utf8")) {
 	const out = new Set();
 	for (const f of sourceFiles(repo)) {
 		try {
-			for (const p of prefixesIn(read(f))) out.add(p);
+			const text = read(f);
+			if (text.length <= MAX_BYTES) for (const p of prefixesIn(text)) out.add(p);
 		} catch {
 			// an unreadable file names nothing
 		}
