@@ -9,6 +9,9 @@
  *
  *   { at, check: "space-view", case: "agent"|"session"|"kind", ok, unknownPct }
  *
+ * A row whose lists are capped (`bytesOf: "listed"`, written by the light version) counts when every listed folder is
+ * sized, and its bytes are those folders' bytes; any other row counts only when its list holds all its folders.
+ *
  * `ok` is true when the view's total and the separate measure agree within 5 percent and at most 10 percent of the
  * view's bytes have an unknown key. Counts, percentages and case names only: no path, agent or session is written.
  */
@@ -51,7 +54,14 @@ function touchedAfter(path, atMs) {
 }
 
 const sumBytes = (row) => STATES.reduce((n, st) => n + (Number.isFinite(row.bytes?.[st]) ? row.bytes[st] : 0), 0);
-const complete = (row) => STATES.every((st) => (row.counts?.[st] ?? 0) === (row[st]?.length ?? 0) && (row.sized?.[st] ?? 0) === (row.counts?.[st] ?? 0));
+// A row is compared whole when every folder it counts is listed and sized. A row that says `bytesOf: "listed"` (the light
+// version, whose lists are capped and whose `bytes` sum only the listed folders) is compared by its listed folders: each
+// listed folder is sized, and the row's bytes are the measure of those folders alone. Both rules add no other key.
+const complete = (row) =>
+	row.bytesOf === "listed"
+		? STATES.every((st) => (row.sized?.[st] ?? 0) >= (row[st]?.length ?? 0) && (row.sized?.[st] ?? 0) <= (row.counts?.[st] ?? 0))
+		: STATES.every((st) => (row.counts?.[st] ?? 0) === (row[st]?.length ?? 0) && (row.sized?.[st] ?? 0) === (row.counts?.[st] ?? 0));
+const unknownKey = (v) => v === null || v === undefined || v === "" || v === "unknown";
 
 /** The three readings `{ case, ok, unknownPct, viewBytes, measuredBytes }` for a status object. Pure but for `measure`. */
 export function spaceReadings(status, { measure = duBytes, touched = touchedAfter, now = Date.now } = {}) {
@@ -97,7 +107,7 @@ export function spaceReadings(status, { measure = duBytes, touched = touchedAfte
 		for (const row of rows) {
 			const b = sumBytes(row);
 			all += b;
-			if (row[name] === null || row[name] === undefined || row[name] === "unknown") unknown += b;
+			if (unknownKey(row[name])) unknown += b;
 		}
 		const unknownPct = all > 0 ? Math.round((unknown / all) * 1000) / 10 : 0;
 		return { case: name, ok: agree && all > 0 && unknownPct <= UNKNOWN_MAX_PCT, unknownPct, viewBytes, measuredBytes, viewAt: Number.isFinite(viewAt) ? new Date(viewAt).toISOString() : null, measuredAt: new Date(measuredAt).toISOString() };

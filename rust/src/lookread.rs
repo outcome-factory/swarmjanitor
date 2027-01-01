@@ -239,7 +239,12 @@ impl Owners {
         ];
         for (reader, a) in answers {
             match a {
-                Answer::No(why) => return OwnerAnswer::Mine { who: why },
+                Answer::No(why) => {
+                    // A reader that says the session is live still names its agent and session for the status views.
+                    let session = item.id.clone().unwrap_or_default();
+                    self.named = Some((path.to_string(), reader.to_string(), session));
+                    return OwnerAnswer::Mine { who: why };
+                }
                 Answer::Yes(_) => {
                     over = true;
                     // The first reader that says the session is over names the agent and its session (`verdict.agent`).
