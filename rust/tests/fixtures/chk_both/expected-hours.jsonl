@@ -1,0 +1,6 @@
+{"at":"2026-12-20T12:30:00.000Z","check":"history-hour","case":"2026-12-20T06","ok":true,"light":0}
+{"at":"2026-12-20T12:30:00.000Z","check":"history-hour","case":"2026-12-20T07","ok":true,"light":4}
+{"at":"2026-12-20T12:30:00.000Z","check":"history-hour","case":"2026-12-20T08","ok":true,"light":4}
+{"at":"2026-12-20T12:30:00.000Z","check":"history-hour","case":"2026-12-20T09","ok":true,"light":4}
+{"at":"2026-12-20T12:30:00.000Z","check":"history-hour","case":"2026-12-20T10","ok":true,"missing":true}
+{"at":"2026-12-20T12:30:00.000Z","check":"history-hour","case":"2026-12-20T11","ok":true,"missing":true}

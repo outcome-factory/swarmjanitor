@@ -561,3 +561,38 @@ fn an_act_in_the_kept_file_and_in_a_log_a_few_ms_apart_counts_once() {
         vec![1.0, 5.0, 0.0, 0.0]
     );
 }
+
+#[test]
+fn both_logs_parity_history_hour_lines_equal_the_node_lines() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    let got: Vec<String> = run(&t.0, now, &args("history-hours"))
+        .iter()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    let want = text_lines(&both().join("expected-hours.jsonl"));
+    assert_eq!(got, want);
+    // Hours no log holds say so and carry no light.
+    assert!(got.iter().any(|l| l.ends_with("\"missing\":true}")));
+    assert!(got.iter().any(|l| l.ends_with("\"light\":4}")));
+}
+
+#[test]
+fn an_hour_whose_newest_line_has_no_light_is_written_again_once() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    run(&t.0, now, &args("history-hours"));
+    // Take the light field off the lines of hour 08, as an older engine wrote them.
+    let file = t.0.join("results.jsonl");
+    let old = fs::read_to_string(&file).unwrap().replace(
+        "\"case\":\"2026-12-20T08\",\"ok\":true,\"light\":4}",
+        "\"case\":\"2026-12-20T08\",\"ok\":true}",
+    );
+    fs::write(&file, old).unwrap();
+    let again = run(&t.0, now + 1000, &args("history-hours"));
+    assert_eq!(again.len(), 1);
+    assert!(again[0].contains("2026-12-20T08") && again[0].ends_with("\"light\":4}\n"));
+    assert!(run(&t.0, now + 2000, &args("history-hours")).is_empty());
+}
