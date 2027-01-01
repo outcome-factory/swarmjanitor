@@ -51,6 +51,13 @@ const TIME_KEEPS: &[&str] = &[
     "something in it or in its git folder changed within the quiet hours, or that could not be checked",
 ];
 
+/// The keeps of a plain copy that git's answer gave. Whatever lifts one can only let the copy go, so holding it only
+/// delays a removal; it is held like an unchecked checkout.
+const PLAIN_KEEPS: &[&str] = &[
+    crate::plaincopy::UNMATCHED_COPY,
+    "the commit it matches is on no remote that still exists, or git could not say",
+];
+
 /// How long from now the keep `why` holds with no look at the folder; `None` when it is asked on every walk.
 /// `gap` is what the walks of the question noted.
 pub fn hold_for(why: &str, gap: Option<i64>) -> Option<i64> {
@@ -59,7 +66,8 @@ pub fn hold_for(why: &str, gap: Option<i64>) -> Option<i64> {
     }
     (why == "an app's own name"
         || why.starts_with("no rule reaches ")
-        || why.starts_with(UNCHECKED))
+        || why.starts_with(UNCHECKED)
+        || PLAIN_KEEPS.contains(&why))
     .then_some(MAX_HOLD_MS)
 }
 
@@ -294,7 +302,7 @@ impl<J: Facts> Indexed<J> {
                     owner,
                     question: answer.1,
                     pause,
-                    stamp: if why.starts_with(UNCHECKED) {
+                    stamp: if why.starts_with(UNCHECKED) || PLAIN_KEEPS.contains(&why) {
                         before
                     } else {
                         0

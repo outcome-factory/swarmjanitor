@@ -904,6 +904,8 @@ pub struct Judging {
     plain: HashMap<String, String>,
     /// The keys of `plain`, sorted, so "does a copy sit inside this folder" is one search, not one look at each copy.
     plain_sorted: Vec<String>,
+    /// The maps of the copies' repositories, built when a copy is first asked and dropped at the next walk.
+    plain_git: crate::gitcli::PlainGit,
     /// When the Mac started, in ms; 0 when the kernel does not say. The backstop is the later of this and the idle days.
     boot_ms: i64,
     /// A test's answer for the process list: no process runs and none is unreadable (Linux cannot read processes).
@@ -949,6 +951,7 @@ impl Judging {
             fresh: false,
             plain: HashMap::new(),
             plain_sorted: Vec::new(),
+            plain_git: Default::default(),
             boot_ms: crate::sys::boot_ms().unwrap_or(0),
             no_processes: false,
             extras: Default::default(),
@@ -1187,6 +1190,7 @@ impl crate::run::Judge for Judging {
     }
 
     fn note_plain(&mut self, copies: Vec<(String, String)>) {
+        self.plain_git.clear();
         self.plain = copies.into_iter().collect();
         self.plain_sorted = self.plain.keys().cloned().collect();
         self.plain_sorted.sort_unstable();
@@ -1515,7 +1519,7 @@ impl Judging {
         }
         if rule == Some("plain-copies") {
             if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.get(path)) {
-                let git = crate::gitcli::GitCli::new(repo);
+                let git = self.plain_git.source(repo);
                 // The plain-copy judge is the whole rule: no other folder judge speaks for a copy.
                 return judge_plain_asked(t, path, &git);
             }

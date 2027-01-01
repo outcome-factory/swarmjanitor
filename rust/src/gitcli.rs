@@ -475,6 +475,207 @@ impl GitSource for GitCli {
     }
 }
 
+/// The most trees one repository's map holds, and all maps together. Past the first the repository is asked copy by
+/// copy (`GitCli`); past the second every map is dropped and built again when next asked.
+const TREES_PER_REPO: usize = 60_000;
+const TREES_TOTAL: usize = 120_000;
+
+/// The commits of one repository that an existing remote holds, as (first 16 hex of the tree, first 16 hex of the
+/// commit) sorted by tree; the newest commit of a tree comes first, as `git log --remotes` prints it.
+struct RepoTrees {
+    algo: Algo,
+    rows: Vec<(u64, u64)>,
+}
+
+fn head16(hex: &str) -> Option<u64> {
+    u64::from_str_radix(hex.get(..16)?, 16).ok()
+}
+
+/// The repository's object format and the remotes that still exist, read from its own config file; `None` when the
+/// file is not a plain one (a linked worktree, an include) so git itself must be asked.
+fn read_config(repo: &str) -> Option<(Algo, Vec<String>)> {
+    let text = std::fs::read_to_string(format!("{repo}/.git/config")).ok()?;
+    let mut section = String::new();
+    let mut algo = Algo::Sha1;
+    let mut remotes: Vec<(String, String)> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(head) = line.strip_prefix('[').and_then(|l| l.split(']').next()) {
+            let (s, n) = head.split_once(' ').unwrap_or((head, ""));
+            section = s.to_ascii_lowercase();
+            let name = n.trim().trim_matches('"').to_string();
+            if section.starts_with("include") {
+                return None;
+            }
+            if section == "remote" {
+                remotes.push((name.clone(), String::new()));
+            }
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().trim_matches('"'));
+        if section == "extensions" && k == "objectformat" && v.eq_ignore_ascii_case("sha256") {
+            algo = Algo::Sha256;
+        }
+        if section == "remote" && k == "url" {
+            remotes.last_mut()?.1 = v.to_string();
+        }
+    }
+    let mut live = Vec::new();
+    for (n, url) in remotes {
+        if n.is_empty() || n.contains(['*', '?', '[', '\\']) {
+            return None;
+        }
+        let local = url.starts_with("file://") || !url.contains(':');
+        let dir = url.trim_start_matches("file://");
+        let at = if dir.starts_with('/') {
+            std::path::PathBuf::from(dir)
+        } else {
+            std::path::Path::new(repo).join(dir)
+        };
+        if !(local && !at.exists()) {
+            live.push(n);
+        }
+    }
+    Some((algo, live))
+}
+
+impl RepoTrees {
+    /// One git start reads every commit an existing remote holds; `None` when that cannot be held or read.
+    fn build(repo: &str) -> Option<RepoTrees> {
+        let (algo, remotes) = read_config(repo)?;
+        if remotes.is_empty() {
+            return Some(RepoTrees {
+                algo,
+                rows: Vec::new(),
+            });
+        }
+        let want = if algo == Algo::Sha256 { 64 } else { 40 };
+        let mut args = vec!["log".to_string(), "--format=%T %H".to_string()];
+        args.extend(remotes.iter().map(|r| format!("--remotes={r}")));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut child = GitCli::new(repo)
+            .cmd(&args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let out = child.stdout.take()?;
+        let mut rows = Vec::new();
+        let mut whole = true;
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else {
+                whole = false;
+                break;
+            };
+            let parsed = line
+                .split_once(' ')
+                .filter(|(t, c)| t.len() == want && c.len() == want);
+            let Some((t, c)) = parsed else {
+                whole = false;
+                break;
+            };
+            let (Some(t), Some(c)) = (head16(t), head16(c)) else {
+                whole = false;
+                break;
+            };
+            rows.push((t, c));
+            if rows.len() > TREES_PER_REPO {
+                whole = false;
+                break;
+            }
+        }
+        let status = child.wait().ok();
+        if !whole || !status.is_some_and(|s| s.success()) {
+            return None;
+        }
+        // Stable, so the newest commit of a tree stays first among equals.
+        rows.sort_by_key(|r| r.0);
+        rows.dedup_by_key(|r| r.0);
+        rows.shrink_to_fit();
+        Some(RepoTrees { algo, rows })
+    }
+
+    fn commit_of(&self, tree: &str) -> Option<String> {
+        let key = head16(tree)
+            .filter(|_| tree.len() == if self.algo == Algo::Sha256 { 64 } else { 40 })?;
+        let at = self.rows.binary_search_by_key(&key, |r| r.0).ok()?;
+        Some(format!("{:016x}", self.rows[at].1))
+    }
+}
+
+/// What a walk knows of the plain copies' repositories: one map for each, built by one git start when its first copy is
+/// asked, so a copy costs no start. A repository that cannot be mapped is asked copy by copy. The walk drops it all.
+#[derive(Default)]
+pub struct PlainGit {
+    repos: std::cell::RefCell<std::collections::HashMap<String, Option<std::rc::Rc<RepoTrees>>>>,
+    held: Cell<usize>,
+}
+
+impl PlainGit {
+    pub fn clear(&self) {
+        self.repos.borrow_mut().clear();
+        self.held.set(0);
+    }
+
+    /// The git source of the copies of `repo`.
+    pub fn source<'a>(&'a self, repo: &str) -> CopyGit<'a> {
+        CopyGit {
+            plain: self,
+            repo: repo.to_string(),
+            cli: GitCli::new(repo),
+        }
+    }
+
+    fn trees(&self, repo: &str) -> Option<std::rc::Rc<RepoTrees>> {
+        if let Some(t) = self.repos.borrow().get(repo) {
+            return t.clone();
+        }
+        let built = RepoTrees::build(repo).map(std::rc::Rc::new);
+        if let Some(t) = &built {
+            if self.held.get() + t.rows.len() > TREES_TOTAL {
+                self.clear();
+            }
+            self.held.set(self.held.get() + t.rows.len());
+        }
+        self.repos
+            .borrow_mut()
+            .insert(repo.to_string(), built.clone());
+        built
+    }
+}
+
+/// `GitSource` of one plain copy: the repository's map when it has one, else git copy by copy. A commit the map gives is
+/// held by an existing remote by how the map was read, so `remote_holds` starts nothing; its text is 16 hex characters.
+pub struct CopyGit<'a> {
+    plain: &'a PlainGit,
+    repo: String,
+    cli: GitCli,
+}
+
+impl GitSource for CopyGit<'_> {
+    fn algo(&self) -> Algo {
+        match self.plain.trees(&self.repo) {
+            Some(t) => t.algo,
+            None => self.cli.algo(),
+        }
+    }
+
+    fn commit_of_tree(&self, tree: &str) -> Result<Option<String>, String> {
+        match self.plain.trees(&self.repo) {
+            Some(t) => Ok(t.commit_of(tree)),
+            None => self.cli.commit_of_tree(tree),
+        }
+    }
+
+    fn remote_holds(&self, commit: &str) -> Option<bool> {
+        match self.plain.trees(&self.repo) {
+            Some(_) => Some(true),
+            None => self.cli.remote_holds(commit),
+        }
+    }
+}
+
 impl GitCli {
     /// What git says of the checkout this holds, for the check of unsaved work before a process is ended: `Dirty` for a
     /// changed or untracked file, `Unpushed` for a commit no remote branch holds, `Clean` otherwise. A question git
