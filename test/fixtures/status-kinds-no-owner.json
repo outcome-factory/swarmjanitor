@@ -1,0 +1,74 @@
+[
+ {
+  "kind": "chrome-copies",
+  "path": "/t/chrome-copy-1",
+  "agent": "shared",
+  "session": "shared"
+ },
+ {
+  "kind": "dev-caches",
+  "path": "/h/.cache/x",
+  "agent": "shared",
+  "session": "shared"
+ },
+ {
+  "kind": "idle-node-modules",
+  "path": "/w/app/node_modules",
+  "agent": "shared",
+  "session": "shared"
+ },
+ {
+  "kind": "no-rule-folder",
+  "path": "/t/loose",
+  "agent": "other tool",
+  "session": "other tool"
+ },
+ {
+  "kind": "plain-copies",
+  "path": "/t/plain/repo",
+  "agent": null,
+  "session": null
+ },
+ {
+  "kind": "private-tmp-folders",
+  "path": "/private/tmp/x",
+  "agent": "other tool",
+  "session": "other tool"
+ },
+ {
+  "kind": "rebuildable-folders",
+  "path": "/w/app/dist",
+  "agent": "shared",
+  "session": "shared"
+ },
+ {
+  "kind": "session-scratch",
+  "path": "/tmp/claude-501/-proj/sess-1",
+  "agent": "claude",
+  "session": "sess-1"
+ },
+ {
+  "kind": "temp-entries",
+  "path": "/tmp/entry",
+  "agent": "other tool",
+  "session": "other tool"
+ },
+ {
+  "kind": "worktrees",
+  "path": "/h/repo/.claude/worktrees/wt-a",
+  "agent": "desktop",
+  "session": "wt-a"
+ },
+ {
+  "kind": "worktrees",
+  "path": "/h/.outcome-factory/cell/scratch/worktrees/abc123",
+  "agent": "board",
+  "session": "abc123"
+ },
+ {
+  "kind": "worktrees",
+  "path": "/h/code/wt-b",
+  "agent": "manual",
+  "session": "wt-b"
+ }
+]

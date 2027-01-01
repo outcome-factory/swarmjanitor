@@ -107,9 +107,10 @@ impl Status {
         alive: bool,
     ) {
         let Some(rule) = rule else { return };
+        // No owner reader knew the folder: its rule and path name the agent and session, as the Node status does.
         let (agent, session) = match owner {
             Some((a, s)) => (Some(a), Some(s)),
-            None => (None, None),
+            None => crate::makers::folder_names(rule, path),
         };
         let mut key = (agent.clone(), session, rule.to_string());
         if !self.rows.contains_key(&key) {
@@ -361,6 +362,36 @@ mod tests {
         assert!(s.listed[0] <= LIST_TOTAL);
         let total: u64 = s.rows.values().map(|r| r.counts[0]).sum();
         assert_eq!(total, 1000);
+    }
+
+    /// Each kind of folder with no owner answer names the agent and session the Node status names for it
+    /// (`test/fixtures/status-kinds-no-owner.json` holds the Node answers, read back by the Node test too).
+    #[test]
+    fn folders_with_no_owner_answer_name_the_agent_and_session_the_node_status_names() {
+        let text = include_str!("../../test/fixtures/status-kinds-no-owner.json");
+        let want = crate::json::parse(text).expect("fixture");
+        let mut s = Status::default();
+        for f in want.arr() {
+            let (kind, path) = (
+                f.get("kind").unwrap().as_str().unwrap(),
+                f.get("path").unwrap().as_str().unwrap(),
+            );
+            s.seen(path, Some(kind), None, &Verdict::keep("in use"), 3);
+        }
+        assert_eq!(s.rows.len(), want.arr().len());
+        for f in want.arr() {
+            let (kind, path) = (
+                f.get("kind").unwrap().as_str().unwrap(),
+                f.get("path").unwrap().as_str().unwrap(),
+            );
+            let name = |k: &str| f.get(k).and_then(|v| v.as_str()).map(String::from);
+            let key = (name("agent"), name("session"), kind.to_string());
+            let row = s
+                .rows
+                .get(&key)
+                .unwrap_or_else(|| panic!("no row for {kind} {path}"));
+            assert!(row.lists[3].iter().any(|p| p == path), "{kind} {path}");
+        }
     }
 
     #[test]
