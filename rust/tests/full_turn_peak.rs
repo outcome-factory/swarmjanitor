@@ -1,15 +1,15 @@
-//! A full turn of the loop on a planted home stays within the 5 MB bar (docs/rust.md). The home holds what made the
-//! first turn peak at 12 MB on a real Mac: about 30,000 session scratch folders, most of them named by the cache file.
-//! The binary runs one turn, and its own `full-pass` line of `results.jsonl` gives the peak physical footprint, so the
-//! number is the one `/usr/bin/time -l` shows. A Mac footprint: the `mac` job of CI runs this with the rest of `cargo test`.
+//! A full pass of the loop on a planted home stays within the 5 MB bar (docs/rust.md). The home holds what a real Mac
+//! holds: 120,000 session scratch folders, two thirds of them named by the cache file. The binary runs two full passes,
+//! and its own `full-pass` lines of `results.jsonl` give the peak physical footprint of each, so the number is the one
+//! `/usr/bin/time -l` shows: the first pass after a start and a later pass must both be within the bar. A Mac footprint: the `mac` job of CI runs this with the rest of `cargo test`.
 #![cfg(target_os = "macos")]
 
 use std::fs;
 use std::process::Command;
 
 const BAR_BYTES: f64 = 5.0 * 1024.0 * 1024.0;
-const SCRATCH_FOLDERS: usize = 30_000;
-const CACHED: usize = 20_000;
+const SCRATCH_FOLDERS: usize = 120_000;
+const CACHED: usize = 80_000;
 
 /// The text after `"key":` in `line`, up to the next comma or brace.
 fn field<'a>(line: &'a str, key: &str) -> &'a str {
@@ -19,10 +19,13 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 }
 
 #[test]
-fn a_full_turn_on_thirty_thousand_scratch_folders_peaks_under_five_megabytes() {
+fn a_full_pass_on_120000_scratch_folders_peaks_under_five_megabytes_first_and_later() {
     let root = std::env::temp_dir().join(format!("sj-peak-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let (home, work, tmp) = (root.join("home"), root.join("work"), root.join("tmp"));
+    // The user temp folder the engine walks is this empty one, never the machine's own.
+    let utmp = root.join("utmp");
+    fs::create_dir_all(&utmp).unwrap();
     let dir = home.join(".swarmjanitor");
     fs::create_dir_all(&dir).unwrap();
     for r in 0..20 {
@@ -36,10 +39,10 @@ fn a_full_turn_on_thirty_thousand_scratch_folders_peaks_under_five_megabytes() {
     // The scratch root the loop reads: `<CLAUDE_CODE_TMPDIR>/claude-<uid>/<group>/<session folder>`.
     let scratch = tmp.join(format!("claude-{}", swarmjanitor::current_uid()));
     let mut cache = String::from("{\"format\":4,\"roots\":{\"at\":1,\"list\":[]},\"keeps\":[]}\n");
-    for g in 0..300 {
+    for g in 0..1200 {
         let group = scratch.join(format!("-made-up-home-worktrees-{g:03}"));
         let mut line = format!("{{\"{}\":{{", group.display());
-        for s in 0..SCRATCH_FOLDERS / 300 {
+        for s in 0..SCRATCH_FOLDERS / 1200 {
             let name = format!("0f3a1c2e-7b4d-4e8a-9c1d-{g:04}{s:08}");
             fs::create_dir_all(group.join(&name)).unwrap();
             if g * 100 + s < CACHED {
@@ -59,9 +62,10 @@ fn a_full_turn_on_thirty_thousand_scratch_folders_peaks_under_five_megabytes() {
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
         .env("CLAUDE_CODE_TMPDIR", &tmp)
+        .env("TMPDIR", &utmp)
         .args(["--dir", dir.to_str().unwrap(), "--walk-root"])
         .arg(&work)
-        .args(["--turns", "1"])
+        .args(["--turns", "2", "--walk-every", "1"])
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
@@ -76,16 +80,20 @@ fn a_full_turn_on_thirty_thousand_scratch_folders_peaks_under_five_megabytes() {
         "the planted tree held {candidates} candidates: {walk}"
     );
     let results = fs::read_to_string(dir.join("results.jsonl")).unwrap();
-    let pass = results
+    let passes: Vec<&str> = results
         .lines()
-        .rev()
-        .find(|l| l.contains("\"check\":\"full-pass\"") && l.contains("\"engine\":\"rust\""))
-        .unwrap_or_else(|| panic!("no full-pass line: {results}"));
-    let mb: f64 = field(pass, "mb").parse().unwrap();
-    println!("full-turn-peak {mb} MB over {candidates} candidates");
-    assert!(
-        mb * 1024.0 * 1024.0 <= BAR_BYTES,
-        "a full turn over {candidates} candidates peaked at {mb} MB: {pass}"
-    );
+        .filter(|l| l.contains("\"check\":\"full-pass\"") && l.contains("\"engine\":\"rust\""))
+        .collect();
+    assert_eq!(passes.len(), 2, "two full passes were expected: {results}");
+    assert_eq!(field(passes[0], "first"), "true", "{}", passes[0]);
+    assert_eq!(field(passes[1], "first"), "false", "{}", passes[1]);
+    for pass in passes {
+        let mb: f64 = field(pass, "mb").parse().unwrap();
+        println!("full-pass-peak {mb} MB over {candidates} candidates");
+        assert!(
+            mb * 1024.0 * 1024.0 <= BAR_BYTES,
+            "a full pass over {candidates} candidates peaked at {mb} MB: {pass}"
+        );
+    }
     let _ = fs::remove_dir_all(&root);
 }
