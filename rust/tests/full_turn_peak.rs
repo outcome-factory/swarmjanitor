@@ -1,6 +1,6 @@
 //! A full pass of the loop on a planted home stays within the 5 MB bar (docs/rust.md). The home has the shape of the
 //! dev Mac's real folders (read on 2027-01-01): 1.2 million folders, about 198,000 candidates (120,000 plain copies,
-//! 63,000 folders no rule names and a few thousand session scratch folders), and a `cache.json` of about 9 MB that holds
+//! 66,000 folders no rule names and a few thousand session scratch folders), and a `cache.json` of about 9 MB that holds
 //! a verdict for each candidate and the records of some sessions. The binary runs two full passes, and its own
 //! `full-pass` lines of `results.jsonl` give the peak physical footprint of each, so the number is the one
 //! `/usr/bin/time -l` shows: the first pass after a start and a later pass must both be within the bar. A Mac
@@ -17,7 +17,7 @@ const FOLDERS: usize = 1_200_000;
 const GROUPS: usize = 1_200;
 const PER_GROUP: usize = 100;
 /// Folders right inside the walk root that no rule names (their names start with a dot, so the plain-copy finder skips them).
-const NO_RULE: usize = 63_000;
+const NO_RULE: usize = 66_000;
 const SCRATCH_GROUPS: usize = 30;
 const SCRATCH_PER_GROUP: usize = 100;
 const CANDIDATES: usize = 190_000;
@@ -50,7 +50,8 @@ fn verdicts(parent: &std::path::Path, names: impl Iterator<Item = String>) -> St
 }
 
 #[test]
-fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabytes_first_and_later() {
+fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabytes_first_and_later()
+{
     let root = std::env::temp_dir().join(format!("sj-peak-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let (home, work, tmp) = (root.join("home"), root.join("work"), root.join("tmp"));
@@ -137,7 +138,8 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
     for g in 0..SCRATCH_GROUPS {
         let group = scratch.join(format!("-made-up-home-worktrees-{g:03}"));
         for s in 0..SCRATCH_PER_GROUP {
-            fs::create_dir_all(group.join(format!("0f3a1c2e-7b4d-4e8a-9c1d-{g:04}{s:08}"))).unwrap();
+            fs::create_dir_all(group.join(format!("0f3a1c2e-7b4d-4e8a-9c1d-{g:04}{s:08}")))
+                .unwrap();
         }
         cache.push_str(&verdicts(
             &group,

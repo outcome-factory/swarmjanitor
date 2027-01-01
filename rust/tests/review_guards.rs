@@ -114,7 +114,9 @@ fn a_folder_that_holds_a_plain_copy_is_kept() {
     let copy = b.join("outer/copy");
     fs::create_dir_all(&copy).unwrap();
     let mut j = judging(&b, None, None, 30);
-    j.note_plain(vec![(text(&copy).into(), "/none".into())]);
+    j.note_plain(std::rc::Rc::new(
+        swarmjanitor::plainset::PlainSet::from_pairs(vec![(text(&copy).into(), "/none".into())]),
+    ));
     for rule in ["no-rule-folder", "temp-entries", "private-tmp-folders"] {
         assert!(!goes(&mut j, &b.join("outer"), rule), "{rule}");
     }

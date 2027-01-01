@@ -12,9 +12,9 @@ use crate::candset::CandSet;
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::{find_found, plain_copies_walked, TopNames};
-use crate::plainset::PlainSet;
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
+use crate::plainset::PlainSet;
 use crate::readings::Pressure;
 use crate::readings::Source;
 use crate::report::Report;
@@ -842,10 +842,10 @@ fn walk_once<W: Write>(
     for p in crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i))) {
         set.add_fixed(&p, 2);
     }
-    set.reserve(plain_of.len());
-    plain_of.each(&mut |p, _| set.add_listed(p, 0));
-    // The judge and the listing below share one set: the copies are keys, and their paths stay in the list file.
+    // The judge, the candidates and the listing below share one set: the copies are keys, and their paths stay in the
+    // list file.
     let plain_of = std::rc::Rc::new(plain_of);
+    set.set_plain(plain_of.clone());
     // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
     if let Some(j) = job.judge.as_deref_mut() {
         j.note_plain(plain_of.clone());
@@ -975,7 +975,10 @@ fn walk_once<W: Write>(
     let mut held_back = 0i64;
     let (mut judged, mut would_remove, mut kept_by_judge, recorded_own, reused);
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
-    let mut recorded = Verdicts::default();
+    let mut recorded = job.cache_file.as_deref().map_or_else(
+        crate::cachefile::Spool::none,
+        crate::cachefile::Spool::beside,
+    );
     let mut reasons: BTreeMap<String, i64>;
     let mut owned = Owned {
         held: vec![false; if owns { set.len() } else { 0 }],
@@ -1011,7 +1014,6 @@ fn walk_once<W: Write>(
                 if named.is_empty() {
                     return;
                 }
-                trace_peak("TMP chunk-in");
                 let candidates = named.into_iter().map(candidate);
                 let part = slow_pass_noting(
                     candidates,
@@ -1025,17 +1027,17 @@ fn walk_once<W: Write>(
                         })
                     },
                 );
-                trace_peak("TMP after-slow");
                 tally.take(
                     &mut job.judge,
                     &mut pacer,
                     part,
                     &mut slow,
-                    &mut recorded,
+                    recorded.verdicts(),
                     report,
                     now,
                     &rule_of,
                 );
+                recorded.settle();
             });
         }
         // The candidates no cache line named are listed again and asked, a slice at a time.
@@ -1044,7 +1046,6 @@ fn walk_once<W: Write>(
             if batch.is_empty() {
                 return;
             }
-            trace_peak("TMP flush-in");
             let candidates = std::mem::take(batch).into_iter().map(candidate);
             let part = slow_pass_noting(
                 candidates,
@@ -1058,17 +1059,17 @@ fn walk_once<W: Write>(
                     })
                 },
             );
-            trace_peak("TMP after-slow-f");
             tally.take(
                 &mut job.judge,
                 &mut pacer,
                 part,
                 &mut slow,
-                &mut recorded,
+                recorded.verdicts(),
                 report,
                 now,
                 &rule_of,
             );
+            recorded.settle();
         };
         let scratch = job.scratch_root.clone();
         set.each_unmarked(
@@ -1124,7 +1125,6 @@ fn walk_once<W: Write>(
                 if named.is_empty() {
                     return;
                 }
-                trace_peak("TMP chunk-in");
                 let candidates = named.into_iter().map(candidate);
                 let part = slow_pass_noting(
                     candidates,
@@ -1152,7 +1152,6 @@ fn walk_once<W: Write>(
                         owned.used.extend(hit.number_mut().map(|n| *n));
                     }
                 }
-                trace_peak("TMP after-slow-o");
                 owned.judge(
                     &mut job.judge,
                     &mut pacer,
@@ -1173,7 +1172,6 @@ fn walk_once<W: Write>(
             if batch.is_empty() {
                 return;
             }
-            trace_peak("TMP flush-in");
             let candidates = std::mem::take(batch).into_iter().map(candidate);
             let part = slow_pass_noting(
                 candidates,
@@ -1187,7 +1185,6 @@ fn walk_once<W: Write>(
                     })
                 },
             );
-            trace_peak("TMP after-slow-of");
             owned.judge(
                 &mut job.judge,
                 &mut pacer,
@@ -1310,6 +1307,7 @@ fn walk_once<W: Write>(
             log.write_object(&line);
         }
     }
+    recorded.close();
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {
             // The head line is kept as it was; the verdicts are what this walk saw and judged.

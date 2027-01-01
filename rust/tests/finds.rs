@@ -32,7 +32,7 @@ fn the_kept_list_holds_an_hour_and_drops_what_changed_kind() {
     let text = |p: &PathBuf| p.to_str().unwrap().to_string();
     let mut get = |cache: &mut FindCache, now| {
         let (found, plain) = cache.get(&roots, Some(&mut top), now);
-        let mut plain: Vec<String> = plain.into_iter().map(|p| p.0).collect();
+        let mut plain: Vec<String> = plain.to_pairs().into_iter().map(|p| p.0).collect();
         plain.sort();
         (names(&found), plain)
     };

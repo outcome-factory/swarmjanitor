@@ -27,6 +27,9 @@ pub type Finds = (Found, PlainSet);
 /// A list read from the file: when it was looked for, and what was found.
 type Loaded = (i64, Found, PlainSet);
 
+/// Hands each copy and its repository to the function it is given.
+type Feed<'a> = dyn FnMut(&mut dyn FnMut(&str, &str)) + 'a;
+
 /// What an event changed in the copies of a list: the copies that are gone and the copies that are new.
 #[derive(Default)]
 struct Edit {
@@ -180,7 +183,7 @@ impl FindCache {
         roots: &[String],
         found: &Found,
         at: i64,
-        feed: &mut dyn FnMut(&mut dyn FnMut(&str, &str)),
+        feed: &mut Feed,
     ) -> std::io::Result<()> {
         let odd = |s: &str| s.contains(['\n', '\t']);
         crate::replace::replace_private(&self.file, |w| {

@@ -165,6 +165,23 @@ impl PlainSet {
         self.repos.get((k & IDX_MASK) as usize).map(String::as_str)
     }
 
+    /// The place of `path` among the copies, in the order of their keys.
+    pub fn position(&self, path: &str) -> Option<usize> {
+        let h = hash_of(path) >> IDX_BITS;
+        let at = self.keys.partition_point(|k| (*k >> IDX_BITS) < h);
+        self.keys
+            .get(at)
+            .filter(|k| (**k >> IDX_BITS) == h)
+            .map(|_| at)
+    }
+
+    /// Whether a copy's path has this 64-bit hash (`fnv1a`), as far as the set's 48 bits tell.
+    pub fn has_hash(&self, fnv: u64) -> bool {
+        let h = fnv >> IDX_BITS;
+        let at = self.keys.partition_point(|k| (*k >> IDX_BITS) < h);
+        self.keys.get(at).is_some_and(|k| (*k >> IDX_BITS) == h)
+    }
+
     /// Whether `dir` is a copy or holds one.
     pub fn holds(&self, dir: &str) -> bool {
         let dir = dir.trim_end_matches('/');
