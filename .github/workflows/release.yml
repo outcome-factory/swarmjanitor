@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the tag and its release
+      pull-requests: read # the kind line of each merged pull request
     env:
       SHA: ${{ github.sha }}
     steps:

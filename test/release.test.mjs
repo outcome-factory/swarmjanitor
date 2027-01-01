@@ -6,11 +6,33 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { INSTALLED, NODE_ENGINE, RUST_ENGINE, decide, nextVersion, releaseFor } from "../ops/release.mjs";
+import { releaseVersion } from "../src/daemon.mjs";
+import { INSTALLED, NODE_ENGINE, RUST_ENGINE, decide, isFeature, nextVersion, releaseFor } from "../ops/release.mjs";
 
 test("release-next-version: the first is v0.1.0, then the last number counts up", () => {
 	assert.equal(nextVersion(null), "v0.1.0");
 	assert.equal(nextVersion("v0.1.9"), "v0.1.10");
+});
+
+test("release-feature-middle-number: a feature raises the middle number and sets the last to 0; fixes alone raise the last by 1", () => {
+	assert.equal(nextVersion("v0.1.204", true), "v0.2.0");
+	assert.equal(nextVersion("v0.2.7", true), "v0.3.0");
+	assert.equal(nextVersion("v0.2.0"), "v0.2.1");
+	assert.equal(nextVersion(null, true), "v0.1.0");
+	assert.equal(releaseFor({ last: "v0.1.204", paths: ["src/a.mjs"], feature: true }), "v0.2.0");
+	assert.equal(releaseFor({ last: "v0.1.204", paths: ["src/a.mjs"] }), "v0.1.205");
+	assert.equal(releaseFor({ last: "v0.1.204", paths: ["README.md"], feature: true }), null);
+	assert.ok(isFeature("Words.\n\nKind: feature\nTitle: X") && isFeature("kind: Feature"));
+	assert.ok(!isFeature("Kind: fix") && !isFeature("a Kind: feature in a line") && !isFeature(null));
+});
+
+test("release-newest-4: the middle number shows in the newest four versions and a tag of a higher middle number sorts newest", () => {
+	const r = repo();
+	r.push(r.merge("src/a.mjs"));
+	const feat = () => [ "Kind: feature" ];
+	const seen = [];
+	for (const [file, bodies] of [["src/b.mjs", () => ["Kind: fix"]], ["src/c.mjs", feat], ["src/d.mjs", () => []], ["src/e.mjs", feat]]) seen.push(r.push(r.merge(file), bodies));
+	assert.deepEqual(seen, ["v0.1.1", "v0.2.0", "v0.2.1", "v0.3.0"]);
 });
 
 test("release-only-installed-code: words, tests and CI files make no release; engine, probe and Rust code do", () => {
@@ -24,7 +46,7 @@ test("release-only-installed-code: words, tests and CI files make no release; en
 // A made-up repository: each merge is one commit; a release is a tag on the commit that held it.
 function repo() {
 	const dir = mkdtempSync(join(tmpdir(), "sj-release-"));
-	const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...args], { encoding: "utf8" });
+	const git = (...args) => execFileSync("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...args], { encoding: "utf8" });
 	git("init", "-q", "-b", "main");
 	let n = 0;
 	const merge = (...files) => {
@@ -37,14 +59,15 @@ function repo() {
 		return git("rev-parse", "HEAD").trim();
 	};
 	// What release.yml does for a push: decide at that commit, and tag the version it names.
-	const push = (sha) => {
+	const push = (sha, bodies) => {
 		git("checkout", "-q", sha);
-		const version = decide(git);
+		const version = decide(git, bodies);
 		if (version) git("tag", version, sha);
 		git("checkout", "-q", "main");
 		return version;
 	};
-	return { merge, push };
+	const tags = () => git("tag", "-l", "v*.*.*", "--sort=-v:refname").split("\n").filter(Boolean);
+	return { merge, push, tags, dir };
 }
 
 test("release-on-merge: a merge of a file users run is due at once; a merge of words, tests or CI files is not", () => {
@@ -104,4 +127,16 @@ test("release-no-schedule: main starts the release workflow on each push, no sch
 	assert.match(ci, /needs\.linux\.outputs\.release != ''/);
 	// Not required: the `ci` check does not wait for it.
 	assert.match(ci, /^ {4}needs: \[linux, mac\]$/m);
+});
+
+test("release-update-to-higher-middle: the newest-tag sort the update reads picks a higher middle number, and an install moves to it", () => {
+	const r = repo();
+	r.push(r.merge("src/a.mjs"));
+	for (let i = 0; i < 12; i++) r.push(r.merge(`src/f${i}.mjs`));
+	const present = r.tags()[0];
+	assert.equal(present, "v0.1.12");
+	assert.equal(r.push(r.merge("src/g.mjs"), () => ["Kind: feature"]), "v0.2.0");
+	// The same command the update runs (src/setup.mjs) names the new version, not v0.1.12 nor an older tag of a higher last number.
+	assert.equal(r.tags()[0], "v0.2.0");
+	assert.equal(releaseVersion(r.dir), "0.2.0");
 });
