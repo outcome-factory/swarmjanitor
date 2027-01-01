@@ -37,6 +37,10 @@ pub fn is_shared_temp_root(p: &str) -> bool {
     p == "/private/tmp"
 }
 
+/// Shared cache folders with a fixed name that a running program makes again at once (the Node compile cache): neither
+/// temp rule takes one. Keep in step with `SHARED_CACHE_NAMES` in src/temp-rules.mjs.
+pub const SHARED_CACHE_NAMES: [&str; 1] = ["node-compile-cache"];
+
 /// The names a person lists as prefixes: split on ":", an empty one or one that names a path dropped.
 pub fn prefix_list(text: &str) -> Vec<String> {
     text.split(':')
@@ -164,7 +168,11 @@ pub fn list_entries_packed(
     };
     let mut names = Packed::default();
     for e in rd.flatten() {
-        names.push(&e.file_name().to_string_lossy());
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        if !SHARED_CACHE_NAMES.contains(&&*n) {
+            names.push(&n);
+        }
     }
     names.sort();
     let mut forms = vec![real_s.clone()];

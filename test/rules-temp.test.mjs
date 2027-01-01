@@ -471,3 +471,16 @@ test("an entry with a process working inside it and no open file stays", async (
 	const r = await unlisted(root, { look: { cwds: [join(at("inside"), "deep")], openPaths: [] } });
 	assert.deepEqual([r.goes, r.kept], [["gone"], { "a process works inside it": 1 }]);
 });
+
+test("a shared cache folder with a fixed name that a program makes again is never taken, by either temp rule", async () => {
+	const { root, at } = scene(["node-compile-cache", "old-work"]);
+	const late = { now: Date.now() + 31 * DAY, ctx: { bootMs: Date.now() - 60 * DAY } };
+	const first = await shared(root, late);
+	assert.deepEqual(first.found, ["old-work"]);
+	// The program makes the folder again after a clear, and the next pass leaves it.
+	rmSync(at("old-work"), { recursive: true, force: true });
+	mkdirSync(at("node-compile-cache"), { recursive: true });
+	const next = await shared(root, late);
+	assert.deepEqual([next.found, next.goes], [[], []]);
+	assert.deepEqual((await user(root, { ...late, marks: { prefixes: "node-", unlisted: true } })).found, []);
+});
