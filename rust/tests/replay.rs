@@ -376,6 +376,37 @@ fn one_root_that_cannot_start_loses_the_whole_history() {
     assert_eq!(got, Err(Full::NoStream));
 }
 
+/// Counts the streams held at once; a drop gives one back.
+struct Held(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_replay_over_many_roots_holds_few_streams_at_once_beside_the_live_watch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    // The process may hold only so many streams: the live watch holds one for each root, so the replay may hold
+    // only a few more at a time (launchd on the dev Mac stopped the 29th replay stream beside 39 live ones).
+    const ROOMS: usize = 2;
+    let held = Arc::new(AtomicUsize::new(0));
+    let h = held.clone();
+    let open = move |_: &str, _: u64, mut sink: replay::Sink| -> Option<Held> {
+        if h.fetch_add(1, Ordering::SeqCst) >= ROOMS {
+            h.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        sink(&[("/r/changed", 0), ("/r", HISTORY_DONE)]);
+        Some(Held(h.clone()))
+    };
+    let roots: Vec<String> = (0..9).map(|_| "/r".to_string()).collect();
+    let got = replay::history_with(roots, 5, &open).unwrap();
+    assert_eq!(got, vec!["/r/changed".to_string()]);
+    assert_eq!(held.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn every_root_must_finish_its_history() {
     // /b never says done: the wait would run out, so a broken history ends it early instead.

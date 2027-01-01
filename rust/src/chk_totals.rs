@@ -952,7 +952,8 @@ fn result_line(now: i64, check: &str, case: &str, ok: bool) -> String {
 /// The key of an act for the merge: its time and its slim form (`slimKey`).
 fn slim_key(l: &Json) -> String {
     let at = match l.get("at") {
-        Some(Json::Str(s)) => s.clone(),
+        // The time counts to the second (`slimKey`): the log stamps a line a few ms after the kept act file.
+        Some(Json::Str(s)) => s.chars().take(19).collect(),
         _ => "undefined".to_string(),
     };
     let mut text = String::new();
@@ -1003,7 +1004,7 @@ pub fn merge_acts(lists: Vec<Vec<Json>>) -> Vec<Json> {
 
 /// The act lines of both logs: `engine.log` and `rust.log`, each with its older copy (one act in both counts once),
 /// oldest first, and the time of the first line of either log.
-fn read_log_acts(dir: &Path) -> (Vec<Json>, Option<f64>) {
+fn read_log_acts(dir: &Path) -> (Vec<Json>, Option<f64>, Vec<f64>) {
     let node = read_jsonl(&dir.join("engine.log"));
     let light = read_jsonl(&dir.join("rust.log"));
     let first = node
@@ -1017,18 +1018,33 @@ fn read_log_acts(dir: &Path) -> (Vec<Json>, Option<f64>) {
             .filter(|l| l.get("act").is_some_and(Json::is_object))
             .collect()
     };
-    (merge_acts(vec![acts(node), acts(light)]), first)
+    let node = acts(node);
+    let light = acts(light);
+    // The time of the first act of each log that holds one.
+    let first_acts = [&node, &light]
+        .iter()
+        .filter_map(|v| {
+            v.iter()
+                .map(|l| parse_at(l.get("at")))
+                .filter(|t| t.is_finite())
+                .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t))))
+        })
+        .collect();
+    (merge_acts(vec![node, light]), first, first_acts)
 }
 
 /// `checkSplits`: one `split` line for each split, or none while the engine log holds no full hour.
 pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
     let now = now_ms as f64;
-    let (lines, first_at) = read_log_acts(dir);
+    let (lines, first_at, first_acts) = read_log_acts(dir);
     let Some(first_at) = first_at else {
         return Vec::new();
     };
     let logged = fold_acts(&lines);
-    let Some(first_start) = hour_start(&hour_of(first_at)) else {
+    // Every log that holds acts must cover the window: it starts at the first full hour after the latest first act.
+    let anchor = first_acts.iter().copied().fold(f64::NAN, f64::max);
+    let anchor = if anchor.is_finite() { anchor } else { first_at };
+    let Some(first_start) = hour_start(&hour_of(anchor)) else {
         return Vec::new();
     };
     let from = hour_of(first_start + HOUR_MS);
@@ -1068,7 +1084,14 @@ pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
                 Some(Json::Str(s)) if s != UNKNOWN => Some(s.clone()),
                 _ => None,
             })
-            .collect();
+            .collect::<Vec<Option<String>>>();
+        // A stopped program has no source, agent or session: the splits name that part "program".
+        let mut parts = parts;
+        if parts[1].as_deref() == Some("process") {
+            for i in [2, 4, 5] {
+                parts[i].get_or_insert_with(|| "program".to_string());
+            }
+        }
         let n = [0, 1, 2].map(|i| plus_value(r.n[i].as_ref()));
         mine.push((parts, n));
     }
@@ -1096,7 +1119,14 @@ pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
         }
         let known = parts.iter().any(|(k, _)| k.is_some());
         let ok = sum == want && (known || mine.is_empty());
-        let line = result_line(now_ms, "split", split, ok);
+        let mut line = result_line(now_ms, "split", split, ok);
+        if sum != want {
+            // A line whose sums differ line names both totals (count, bytes, mb), so a later failure shows its numbers.
+            let [a, b, c] = sum.map(js_num);
+            let [d, e, f] = want.map(js_num);
+            line.truncate(line.trim_end().len() - 1);
+            line.push_str(&format!(",\"sum\":[{a},{b},{c}],\"log\":[{d},{e},{f}]}}\n"));
+        }
         append_line(dir, &line);
         written.push(line);
     }
@@ -1151,7 +1181,7 @@ fn acts_start(dir: &Path, now: f64) -> f64 {
     {
         return at;
     }
-    let (lines, first_at) = read_log_acts(dir);
+    let (lines, first_at, _) = read_log_acts(dir);
     let acts = dir.join("acts.jsonl");
     let kept = read_jsonl(&acts);
     let at = match first_at {
