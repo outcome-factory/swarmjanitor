@@ -38,7 +38,7 @@ jobs:
       # Shipsheet decides, numbers and publishes: a merge that changes a shipped file (.shipsheet/not-shipped lists the rest)
       # makes the next release, a `Kind: feature` merge raising the middle number. The release holds its notes and
       # shipsheet.json. The tag is what `swarmjanitor update` installs.
-      - uses: outcome-factory/shipsheet@b2c81a6dd3fd325e35296dd31c1b1897a745c55a
+      - uses: outcome-factory/shipsheet@e42877bf164d9c113503c0acf332f7b641d0bdc0
         with:
           mode: release
           target: ${{ env.SHA }}
