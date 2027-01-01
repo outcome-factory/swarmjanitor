@@ -147,6 +147,12 @@ struct Runs {
     over: Hashes,
 }
 
+impl std::fmt::Debug for BoardOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BoardOwner({} bytes)", self.kept_bytes())
+    }
+}
+
 pub struct BoardOwner {
     works: Vec<Work>,
     runs: Vec<Runs>,

@@ -39,7 +39,7 @@ fn the_last_look_before_1000_removals_in_a_temp_folder_of_41000_entries_adds_und
     }
     let with = |repo: &str| {
         let n: usize = repo.rsplit('-').next()?.parse().ok()?;
-        (n % (REPOS / WITH_BRANCH) == 0)
+        n.is_multiple_of(REPOS / WITH_BRANCH)
             .then(|| vec![format!("top-{}.txt", n / (REPOS / WITH_BRANCH))])
     };
     let (roots, temp_root) = (

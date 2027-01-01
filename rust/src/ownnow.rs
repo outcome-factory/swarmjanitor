@@ -214,7 +214,7 @@ impl<'a> OwnNow<'a> {
         &mut self,
         path: &str,
         rule: Option<&str>,
-        mut top: Option<&mut TopNames>,
+        top: Option<&mut TopNames>,
     ) -> Option<&'static str> {
         let rule = rule.unwrap_or("");
         if let Some(why) = self.places.placed(path, rule) {
@@ -233,7 +233,7 @@ impl<'a> OwnNow<'a> {
         let has_top = top.is_some();
         let seen = self
             .seen
-            .get_or_insert_with(|| Seen::read(places.roots, top.as_deref_mut()));
+            .get_or_insert_with(|| Seen::read(places.roots, top));
         if seen.worktrees.iter().any(|w| w == path) && rule != "worktrees" {
             return Some("it is a linked worktree now");
         }
@@ -253,10 +253,7 @@ impl<'a> OwnNow<'a> {
         }
         // Lies in a copy.
         let mut at = above;
-        while has_top {
-            if at.is_empty() || places.roots.iter().any(|r| within(r, at)) {
-                break;
-            }
+        while has_top && !at.is_empty() && !places.roots.iter().any(|r| within(r, at)) {
             if !places.in_checkout(at) {
                 match list(at, false) {
                     Some(l) if seen.is_copy(&l.have) => {
@@ -303,10 +300,12 @@ impl<'a> OwnNow<'a> {
             }
             let in_checkout = in_checkout || l.git || l.bare;
             // The path itself may be the plain-copy rule's own copy.
-            if !in_checkout && (inside || rule != "plain-copies") {
-                if has_top && seen.is_copy(&l.have) {
-                    return Some("it is or holds a copy of a repository now");
-                }
+            if !in_checkout
+                && (inside || rule != "plain-copies")
+                && has_top
+                && seen.is_copy(&l.have)
+            {
+                return Some("it is or holds a copy of a repository now");
             }
             frames.push((folder, l.folders, in_checkout));
         }

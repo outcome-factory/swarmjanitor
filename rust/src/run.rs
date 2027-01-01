@@ -1908,6 +1908,7 @@ fn run_inner<W: Write>(
                         }
                     };
                     trace_peak("look-judged");
+                    crate::give_back_memory();
                     log.write(&[
                         ("engine", Value::Str("rust")),
                         ("event", Value::Str("look")),
