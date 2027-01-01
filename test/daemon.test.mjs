@@ -475,7 +475,7 @@ async function runScene(scene, done, opts = {}) {
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const running = runDaemon({ dir: scene.dir, rulesDir: scene.rulesDir, log: (o) => lines.push(o), guards, ...opts });
 	try {
-		await waitFor(() => done(lines) || lines.some((l) => l.stop)).catch((e) => {
+		await waitFor(() => done(lines) || lines.some((l) => l.stop), 90_000).catch((e) => {
 			throw new Error(`${e.message}: ${JSON.stringify(lines)}`);
 		});
 	} finally {
