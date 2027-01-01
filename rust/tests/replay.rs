@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
-use swarmjanitor::replay::{self, Full, History, Mark};
+use swarmjanitor::replay::{self, Full, History, Mark, Seen};
 
 const DB: [u8; 16] = [7; 16];
 
@@ -39,11 +39,7 @@ fn saved(file: &Path, root: &str, event_id: u64) {
 }
 
 /// `resume` over a history that names `changed`, or fails as given.
-fn resume(
-    file: &Path,
-    root: &str,
-    history: Result<Vec<String>, Full>,
-) -> Result<Vec<String>, Full> {
+fn resume(file: &Path, root: &str, history: Result<Seen, Full>) -> Result<Seen, Full> {
     replay::resume(file, &[root.to_string()], &db, 100, &mut |_, _| {
         history.clone()
     })
@@ -64,10 +60,10 @@ fn a_crash_before_the_save_replays_from_the_older_id() {
             &mut |under, since| {
                 asked = since;
                 assert_eq!(under, vec![root.clone()]);
-                Ok(Vec::new())
+                Ok(Seen::default())
             },
         );
-        assert_eq!((got, asked), (Ok(Vec::new()), 10));
+        assert_eq!((got, asked), (Ok(Seen::default()), 10));
     }
     // A save that fails part way leaves the old file whole: it is replaced by a rename.
     assert_eq!(replay::load(&file).unwrap().event_id, 10);
@@ -105,7 +101,7 @@ fn each_fault_of_the_history_is_a_loss() {
 #[test]
 fn a_state_that_cannot_be_trusted_gives_no_history() {
     let (base, root, file) = scene("trust");
-    let ask = |file: &Path| resume(file, &root, Ok(Vec::new()));
+    let ask = |file: &Path| resume(file, &root, Ok(Seen::default()));
 
     assert_eq!(ask(&file), Err(Full::NoState));
     saved(&file, &root, 0);
@@ -142,7 +138,13 @@ fn a_state_that_cannot_be_trusted_gives_no_history() {
 #[test]
 fn a_replay_names_the_changed_folders_and_a_loss_names_every_root() {
     let roots = vec!["/r".to_string()];
-    let named = replay::dirty(Ok(vec!["/r/a".to_string()]), &roots);
+    let named = replay::dirty(
+        Ok(Seen {
+            folders: vec!["/r/a".to_string()],
+            lost: Vec::new(),
+        }),
+        &roots,
+    );
     assert!(named.replayed && !named.rescan && named.lost.is_empty());
     assert_eq!(named.folders, ["/r/a"]);
     let lost = replay::dirty(Err(Full::Dropped), &roots);
@@ -303,7 +305,7 @@ fn a_lost_start_keeps_the_mark_before_its_walk_ends() {
     let (base, root, file) = scene("keep");
     let started = |f: &Path| {
         let done = replay::resume(f, std::slice::from_ref(&root), &db, 100, &mut |_, _| {
-            Ok(Vec::new())
+            Ok(Seen::default())
         });
         replay::Started {
             walk: if done.is_ok() { "replay" } else { "lost" },
@@ -347,33 +349,65 @@ fn a_replay_from_a_mark_names_the_changed_folder_and_leaves_the_unchanged_one_ou
         ("/elsewhere/x", 0),
         ("/r", HISTORY_DONE),
     ]);
-    let got = replay::history_with(vec!["/r".to_string()], 5, &open).unwrap();
-    assert_eq!(got, vec!["/r/changed".to_string()]);
-    assert!(!got.contains(&"/r/same".to_string()));
+    let got = replay::history_with(vec!["/r".to_string()], 5, &open);
+    assert_eq!(got.folders, vec!["/r/changed".to_string()]);
+    assert!(got.lost.is_empty());
 }
 
 #[test]
-fn a_stream_that_cannot_start_is_a_full_walk_that_removes_nothing_unread() {
+fn a_stream_that_cannot_start_loses_its_root_and_judges_nothing_unread() {
     let none = |_: &str, _: u64, _: replay::Sink| -> Option<()> { None };
     let got = replay::history_with(vec!["/r".to_string()], 5, &none);
-    assert_eq!(got, Err(Full::NoStream));
-    let d = replay::dirty(got, &["/r".to_string()]);
-    assert!(d.rescan);
+    assert_eq!(got.lost, vec!["/r".to_string()]);
+    let d = replay::dirty(Ok(got), &["/r".to_string()]);
     assert_eq!(d.lost, vec!["/r".to_string()]);
     assert!(d.folders.is_empty());
 }
 
 #[test]
-fn one_root_that_cannot_start_loses_the_whole_history() {
+fn one_root_that_cannot_start_loses_only_that_root() {
     let open = |root: &str, _: u64, mut sink: replay::Sink| -> Option<()> {
         if root == "/bad" {
             return None;
         }
-        sink(&[("/ok", HISTORY_DONE)]);
+        sink(&[("/ok/x", 0), ("/ok", HISTORY_DONE)]);
         Some(())
     };
     let got = replay::history_with(vec!["/ok".to_string(), "/bad".to_string()], 5, &open);
-    assert_eq!(got, Err(Full::NoStream));
+    assert_eq!(got.folders, vec!["/ok/x".to_string()]);
+    assert_eq!(got.lost, vec!["/bad".to_string()]);
+}
+
+#[test]
+fn dropped_events_on_one_root_of_several_keep_only_that_roots_folders_as_changed() {
+    let open = |root: &str, _: u64, mut sink: replay::Sink| -> Option<()> {
+        let dropped = if root == "/b" { 0x01 | 0x02 } else { 0 };
+        sink(&[(&format!("{root}/x"), dropped), (root, HISTORY_DONE)]);
+        Some(())
+    };
+    let roots: Vec<String> = ["/a", "/b", "/c"].map(String::from).to_vec();
+    let got = replay::history_with(roots.clone(), 5, &open);
+    assert_eq!(got.folders, ["/a/x", "/c/x"]);
+    assert_eq!(got.lost, ["/b"]);
+    let d = replay::dirty(Ok(got), &roots);
+    assert!(!d.rescan, "a partial loss is no rescan of everything");
+    assert_eq!(d.lost, ["/b"]);
+}
+
+#[test]
+fn a_replay_that_passes_the_time_limit_loses_the_roots_it_did_not_reach() {
+    // /slow never says done: the wait runs out in it, so it and every root after it are lost, and /first stays judged.
+    let open = |root: &str, _: u64, mut sink: replay::Sink| -> Option<()> {
+        if root == "/first" {
+            sink(&[("/first/x", 0), ("/first", HISTORY_DONE)]);
+        }
+        Some(())
+    };
+    let roots: Vec<String> = ["/first", "/slow", "/after"].map(String::from).to_vec();
+    let wait = std::time::Duration::from_millis(300);
+    let got = replay::history_within(roots, 5, &open, wait);
+    assert_eq!(got.folders, ["/first/x"]);
+    assert_eq!(got.lost, ["/slow", "/after"]);
 }
 
 /// Counts the streams held at once; a drop gives one back.
@@ -402,22 +436,25 @@ fn a_replay_over_many_roots_holds_few_streams_at_once_beside_the_live_watch() {
         Some(Held(h.clone()))
     };
     let roots: Vec<String> = (0..9).map(|_| "/r".to_string()).collect();
-    let got = replay::history_with(roots, 5, &open).unwrap();
-    assert_eq!(got, vec!["/r/changed".to_string()]);
+    let got = replay::history_with(roots, 5, &open);
+    assert_eq!(got.folders, vec!["/r/changed".to_string()]);
+    assert!(got.lost.is_empty());
     assert_eq!(held.load(Ordering::SeqCst), 0);
 }
 
 #[test]
-fn every_root_must_finish_its_history() {
-    // /b never says done: the wait would run out, so a broken history ends it early instead.
+fn a_root_with_a_broken_history_ends_early_and_the_next_root_is_still_read() {
     let broken = |root: &str, _: u64, mut sink: replay::Sink| -> Option<()> {
         if root == "/a" {
             sink(&[("/a", 0x01)]);
+        } else {
+            sink(&[("/b/y", 0), ("/b", HISTORY_DONE)]);
         }
         Some(())
     };
     let got = replay::history_with(vec!["/a".to_string(), "/b".to_string()], 5, &broken);
-    assert_eq!(got, Err(Full::MustScanSubDirs));
+    assert_eq!(got.lost, ["/a"]);
+    assert_eq!(got.folders, ["/b/y"]);
 }
 
 #[cfg(target_os = "macos")]
@@ -432,7 +469,8 @@ fn the_real_replay_starts_beside_a_running_stream_and_names_the_changed_folder()
     fs::create_dir(Path::new(&root).join("c/d/new")).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     let got = replay::history(vec![root.clone()], since);
-    let folders = got.expect("the event stream starts");
+    assert!(got.lost.is_empty(), "the event stream starts");
+    let folders = got.folders;
     assert!(folders.contains(&format!("{root}/c/d")), "{folders:?}");
     drop(live);
     fs::remove_dir_all(&base).unwrap();

@@ -119,6 +119,52 @@ impl Found {
         out
     }
 
+    /// Adds paths to the lists of the roots they lie under, and keeps the lists sorted.
+    pub fn add(&mut self, paths: &[String]) {
+        for (pre, list) in &mut self.roots {
+            for path in paths {
+                if let Some(rest) = path
+                    .strip_prefix(pre.as_str())
+                    .and_then(|r| r.strip_prefix('/'))
+                {
+                    list.push(rest);
+                }
+            }
+            list.sort();
+        }
+    }
+
+    /// A list with a place for each root, filled one path at a time with `push` and sorted by `finish`: no vector of
+    /// the paths is held.
+    pub fn builder(roots: &[String]) -> Found {
+        Found {
+            roots: roots
+                .iter()
+                .map(|r| (r.trim_end_matches('/').to_string(), Packed::default()))
+                .collect(),
+        }
+    }
+
+    /// Adds one path to the list of each root it lies under (see `builder`).
+    pub fn push(&mut self, path: &str) {
+        for (pre, list) in &mut self.roots {
+            if let Some(rest) = path
+                .strip_prefix(pre.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+            {
+                list.push(rest);
+            }
+        }
+    }
+
+    /// Sorts the lists the builder filled.
+    pub fn finish(mut self) -> Found {
+        for (_, list) in &mut self.roots {
+            list.sort();
+        }
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.roots.iter().map(|(_, p)| p.len()).sum()
     }
@@ -343,16 +389,15 @@ pub fn copy_of(names: &HashSet<String>, repos: &[String], top: &mut TopNames) ->
         .cloned()
 }
 
-/// The top-level names of repositories, each read once: asking for many folders reads no repository twice. The
-/// repositories read so far are indexed by their smallest top-level name, so a folder is matched by looking up its own
-/// names, not by looking at every repository.
+/// The top-level names of repositories, each read once: asking for many folders reads no repository twice. Each
+/// repository's names are held as sorted 64-bit hashes in the place of the repository in the list, so 20,000
+/// repositories hold about 2 MB, not the names as text. The repositories read so far are indexed by their smallest
+/// name's hash, so a folder is matched by looking up its own names, not by looking at every repository.
 #[derive(Default)]
 pub struct Tops {
-    held: std::collections::HashMap<String, Option<Vec<String>>>,
-    /// The smallest top-level name of a repository read so far, with the positions of the repositories that have it.
-    by_name: std::collections::HashMap<String, Vec<usize>>,
-    /// How many of the first repositories of the list are read and indexed.
-    built: usize,
+    held: Vec<Option<Box<[u64]>>>,
+    /// The smallest top-level name hash of a repository read so far, with the positions of the repositories that have it.
+    by_name: std::collections::HashMap<u64, Vec<u32>>,
 }
 
 impl Tops {
@@ -363,36 +408,50 @@ impl Tops {
         repos: &[String],
         top: &mut TopNames,
     ) -> Option<String> {
-        if repos.len() < self.built {
+        self.copy_of_at(names, repos.len(), &|i| repos[i].clone(), top)
+    }
+
+    /// As `copy_of`, with the repositories given as a count and a reader of each one's path.
+    pub fn copy_of_at(
+        &mut self,
+        names: &HashSet<String>,
+        count: usize,
+        repo: &dyn Fn(usize) -> String,
+        top: &mut TopNames,
+    ) -> Option<String> {
+        if count < self.held.len() {
             *self = Tops::default();
         }
-        let fits = |t: &Option<Vec<String>>| {
+        let mut have: Vec<u64> = names.iter().map(|n| name_hash(n)).collect();
+        have.sort_unstable();
+        let fits = |t: &Option<Box<[u64]>>| {
             t.as_ref()
-                .is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n)))
+                .is_some_and(|t| !t.is_empty() && t.iter().all(|h| have.binary_search(h).is_ok()))
         };
         // The first repository already read that fits: its smallest name is one of the folder's.
-        let best = names
+        let best = have
             .iter()
-            .filter_map(|n| self.by_name.get(n))
+            .filter_map(|h| self.by_name.get(h))
             .flatten()
             .copied()
-            .filter(|&i| fits(self.held.get(&repos[i]).unwrap_or(&None)))
+            .filter(|&i| fits(&self.held[i as usize]))
             .min();
         if let Some(i) = best {
-            return Some(repos[i].clone());
+            return Some(repo(i as usize));
         }
         // Then the repositories not read yet, in order, until one fits.
-        for (i, repo) in repos.iter().enumerate().skip(self.built) {
-            if !self.held.contains_key(repo) {
-                self.held.insert(repo.clone(), top(repo));
+        for i in self.held.len()..count {
+            let read = top(&repo(i)).filter(|t| !t.is_empty()).map(|t| {
+                let mut h: Vec<u64> = t.iter().map(|n| name_hash(n)).collect();
+                h.sort_unstable();
+                h.into_boxed_slice()
+            });
+            if let Some(least) = read.as_ref().and_then(|t| t.first()) {
+                self.by_name.entry(*least).or_default().push(i as u32);
             }
-            let t = self.held.get(repo).unwrap_or(&None);
-            if let Some(least) = t.as_ref().and_then(|t| t.iter().min()) {
-                self.by_name.entry(least.clone()).or_default().push(i);
-            }
-            self.built = i + 1;
-            if fits(t) {
-                return Some(repo.clone());
+            self.held.push(read);
+            if fits(&self.held[i]) {
+                return Some(repo(i));
             }
         }
         None
@@ -465,10 +524,13 @@ pub fn plain_copies_in(
     top: &mut TopNames,
 ) -> Vec<(String, String)> {
     let mut groups = Groups::default();
+    let mut out = Vec::new();
+    let mut sink = |c: String, r: String| out.push((c, r));
     for dir in plain {
-        groups.add(dir, known, top);
+        groups.add(dir, known, top, &mut sink);
     }
-    groups.end(known, top)
+    groups.end(known, top, &mut sink);
+    out
 }
 
 /// The plain copies under the roots, found as the folders are walked: no list of the plain folders is made (a home
@@ -478,13 +540,31 @@ pub fn plain_copies_walked(
     known: &Found,
     top: &mut TopNames,
 ) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    plain_copies_each(roots, known, top, &mut |c, r| out.push((c, r)));
+    out
+}
+
+/// As `plain_copies_walked`, but each copy with its repository goes to `sink` as its group is matched: no list is made.
+pub fn plain_copies_each(
+    roots: &[String],
+    known: &Found,
+    top: &mut TopNames,
+    sink: &mut dyn FnMut(String, String),
+) {
     let groups = std::cell::RefCell::new(Groups::default());
     let top = std::cell::RefCell::new(top);
+    let sink = std::cell::RefCell::new(sink);
     let mut refused = Vec::new();
     for_each_root(roots, &mut refused, &mut |root, checkouts| {
         let mut on_plain = |p: &Path| {
             if let Some(dir) = p.to_str() {
-                groups.borrow_mut().add(dir, known, &mut **top.borrow_mut());
+                groups.borrow_mut().add(
+                    dir,
+                    known,
+                    &mut **top.borrow_mut(),
+                    &mut **sink.borrow_mut(),
+                );
             }
         };
         walk(
@@ -497,7 +577,7 @@ pub fn plain_copies_walked(
     });
     let groups = groups.into_inner();
     let top = top.into_inner();
-    groups.end(known, top)
+    groups.end(known, top, &mut **sink.borrow_mut());
 }
 
 /// The copies read so far and not yet matched, and the copies matched.
@@ -505,14 +585,19 @@ pub fn plain_copies_walked(
 struct Groups {
     copies: Vec<(String, Vec<u64>)>,
     held: usize,
-    out: Vec<(String, String)>,
     /// The names of each repository asked so far in this walk, as hashes (a repository with none is `None`): a walk
     /// of many groups asks each repository once, not once for each group, so its files are read once.
     tops: std::collections::HashMap<usize, Option<Vec<u64>>>,
 }
 
 impl Groups {
-    fn add(&mut self, dir: &str, known: &Found, top: &mut TopNames) {
+    fn add(
+        &mut self,
+        dir: &str,
+        known: &Found,
+        top: &mut TopNames,
+        sink: &mut dyn FnMut(String, String),
+    ) {
         'read: {
             let Ok(real) = fs::canonicalize(dir) else {
                 break 'read;
@@ -537,24 +622,23 @@ impl Groups {
                 .push((real.to_string_lossy().into_owned(), names));
         }
         if self.held >= GROUP_NAMES || self.copies.len() >= GROUP_COPIES {
-            self.flush(known, top);
+            self.flush(known, top, sink);
         }
     }
 
-    fn flush(&mut self, known: &Found, top: &mut TopNames) {
+    fn flush(&mut self, known: &Found, top: &mut TopNames, sink: &mut dyn FnMut(String, String)) {
         copy_group(
             std::mem::take(&mut self.copies),
             known,
             top,
-            &mut self.out,
+            sink,
             &mut self.tops,
         );
         self.held = 0;
     }
 
-    fn end(mut self, known: &Found, top: &mut TopNames) -> Vec<(String, String)> {
-        self.flush(known, top);
-        self.out
+    fn end(mut self, known: &Found, top: &mut TopNames, sink: &mut dyn FnMut(String, String)) {
+        self.flush(known, top, sink);
     }
 }
 
@@ -562,7 +646,7 @@ fn copy_group(
     copies: Vec<(String, Vec<u64>)>,
     known: &Found,
     top: &mut TopNames,
-    out: &mut Vec<(String, String)>,
+    sink: &mut dyn FnMut(String, String),
     tops: &mut std::collections::HashMap<usize, Option<Vec<u64>>>,
 ) {
     let mut of: Vec<Option<String>> = vec![None; copies.len()];
@@ -587,24 +671,11 @@ fn copy_group(
             }
         }
     }
-    if std::env::var_os("SJ_TRACE").is_some() {
-        let n: usize = tops
-            .values()
-            .map(|v| v.as_ref().map_or(0, |x| x.len()))
-            .sum();
-        eprintln!(
-            "TOPS repos={} entries={} names={}",
-            known.len(),
-            tops.len(),
-            n
-        );
+    for ((copy, _), repo) in copies.into_iter().zip(of) {
+        if let Some(r) = repo {
+            sink(copy, r);
+        }
     }
-    out.extend(
-        copies
-            .into_iter()
-            .zip(of)
-            .filter_map(|((copy, _), repo)| repo.map(|r| (copy, r))),
-    );
 }
 
 #[cfg(test)]

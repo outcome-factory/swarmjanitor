@@ -846,8 +846,17 @@ fn or_zero(v: Option<&Json>) -> Json {
     given(v).cloned().unwrap_or(Json::Num(0.0))
 }
 
-/// A row whose folders are all listed and all sized.
+/// A row whose folders are all listed and all sized; a row of capped lists (`"bytesOf":"listed"`, the light version's)
+/// counts when every listed folder is sized, and its bytes are those folders' bytes.
 fn complete(row: &Json) -> bool {
+    if matches!(row.get("bytesOf"), Some(Json::Str(s)) if s == "listed") {
+        return STATES.iter().all(|st| {
+            let sized = fin(member(row, "sized", st)).unwrap_or(0.0);
+            let counts = fin(member(row, "counts", st)).unwrap_or(0.0);
+            let listed = fin(Some(&length_of(given(row.get(st))))).unwrap_or(0.0);
+            sized >= listed && sized <= counts
+        });
+    }
     STATES.iter().all(|st| {
         let counts = or_zero(member(row, "counts", st));
         counts == length_of(given(row.get(st))) && or_zero(member(row, "sized", st)) == counts
@@ -939,7 +948,7 @@ pub fn space_readings(
                 all += b;
                 match row.get(name) {
                     None | Some(Json::Null) => unknown += b,
-                    Some(Json::Str(s)) if s == "unknown" => unknown += b,
+                    Some(Json::Str(s)) if s == "unknown" || s.is_empty() => unknown += b,
                     _ => {}
                 }
             }

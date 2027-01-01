@@ -6,7 +6,7 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{self, parse, Json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
@@ -472,7 +472,8 @@ pub fn write_owned(
     file: &Path,
     keeps: Option<&Json>,
     pick: &mut dyn FnMut(&str, &mut Hit) -> bool,
-    added: &Verdicts,
+    added: &mut Spool,
+    remap: &mut dyn FnMut(&mut Hit),
 ) -> std::io::Result<()> {
     let old = open_after_head(file);
     crate::replace::replace(file, |out| {
@@ -511,12 +512,17 @@ pub fn write_owned(
                 out.write_all(Json::Obj(first).render().as_bytes())?;
             }
         }
-        let mut new: Vec<(&String, &Hit)> = added.iter().collect();
-        new.sort_by(|a, b| split(a.0).cmp(&split(b.0)));
-        for (path, hit) in new {
+        let mut bad = false;
+        added.each_judged(&mut |path, hit| {
+            if bad {
+                return;
+            }
+            remap(hit);
             let (dir, name) = split(path);
-            line.put(out, dir, name, &json_of(hit).render())
-                .ok_or_else(failed)?;
+            bad = line.put(out, dir, name, &json_of(hit).render()).is_none();
+        });
+        if bad {
+            return Err(failed());
         }
         line.flush(out).ok_or_else(failed)
     })
@@ -688,7 +694,7 @@ pub fn rewrite_keeping_by(file: &Path, keep: impl Fn(&str) -> bool) -> Option<Re
 pub fn rewrite_keeping_with(
     file: &Path,
     keep: impl Fn(&str) -> bool,
-    added: &Verdicts,
+    added: &dyn Added,
 ) -> Option<Rewrite> {
     let mut from = open_after_head(file)?;
     // The first line is copied as it is, from the start of the same open file, and never held whole.
@@ -703,7 +709,7 @@ fn write_kept(
     mut out: &mut BufWriter<File>,
     mut from: BufReader<File>,
     keep: &dyn Fn(&str) -> bool,
-    added: &Verdicts,
+    added: &dyn Added,
 ) -> Option<Rewrite> {
     copy_head(&mut from, &mut out)?;
     from.skip_until(b'\n').ok()?;
@@ -734,20 +740,234 @@ fn write_kept(
             return None;
         }
     }
-    for (path, hit) in added.iter() {
-        let (dir, name) = split(path);
-        line.put(&mut out, dir, name, &json_of(hit).render())?;
-        kept += 1;
-    }
+    kept += added.write_all(out, &mut line)?;
     line.flush(&mut out)?;
     out.flush().ok()?;
     Some(Rewrite { kept, dropped })
 }
 
+/// The verdicts a rewrite adds to the file: each replaces the file's own verdict of its path.
+pub trait Added {
+    /// Whether the file's verdict of `path` is replaced (an answer of yes that is wrong only costs that verdict, which
+    /// is judged again at the next walk).
+    fn contains(&self, path: &str) -> bool;
+    /// Writes the added verdicts after the ones kept; gives how many.
+    fn write_all(&self, out: &mut BufWriter<File>, line: &mut Line) -> Option<usize>;
+}
+
+impl Added for Verdicts {
+    fn contains(&self, path: &str) -> bool {
+        Verdicts::contains(self, path)
+    }
+    fn write_all(&self, out: &mut BufWriter<File>, line: &mut Line) -> Option<usize> {
+        let mut n = 0;
+        for (path, hit) in self.iter() {
+            let (dir, name) = split(path);
+            line.put(out, dir, name, &json_of(hit).render())?;
+            n += 1;
+        }
+        Some(n)
+    }
+}
+
+/// Bits of the filter that tells which paths the spool holds (256 KB).
+const SPOOL_BITS: usize = 1 << 21;
+/// The verdicts held before they go to the spool file.
+const SPOOL_AT: usize = 256;
+
+/// The verdicts a walk judged, held a few hundred at a time and written to a file beside the cache as they come, so the
+/// memory of a walk does not grow with the folders it judged. The rewrite copies the file after the kept verdicts, and
+/// asks a small filter (`contains`) which of the file's own verdicts the spool replaces.
+pub struct Spool {
+    buf: Verdicts,
+    /// The cache file the spool lies beside.
+    near: std::path::PathBuf,
+    /// The spool's draft file: removed when the spool is dropped.
+    draft: Option<crate::replace::Draft>,
+    out: Option<BufWriter<File>>,
+    /// The file once written and closed, to be copied.
+    done: Option<File>,
+    line: Line,
+    bits: Vec<u8>,
+    written: usize,
+    /// The look keep numbers the written verdicts name.
+    numbers: BTreeSet<u32>,
+}
+
+impl Default for Spool {
+    fn default() -> Spool {
+        Spool::none()
+    }
+}
+
+impl Spool {
+    /// A spool that holds nothing and is never written (no cache file is given).
+    pub fn none() -> Spool {
+        Spool::beside(Path::new(""))
+    }
+
+    /// A spool whose file lies beside `cache`.
+    pub fn beside(cache: &Path) -> Spool {
+        Spool {
+            buf: Verdicts::default(),
+            near: cache.to_path_buf(),
+            draft: None,
+            out: None,
+            done: None,
+            line: Line::default(),
+            bits: Vec::new(),
+            written: 0,
+            numbers: BTreeSet::new(),
+        }
+    }
+
+    /// The verdicts held, for `record_judged`.
+    pub fn verdicts(&mut self) -> &mut Verdicts {
+        &mut self.buf
+    }
+
+    fn marks(path: &str) -> [usize; 4] {
+        let h = crate::owners::fnv1a(path);
+        let (a, b) = (h as u32 as usize, (h >> 32) as u32 as usize | 1);
+        [0, 1, 2, 3].map(|i: usize| a.wrapping_add(b.wrapping_mul(i)) % SPOOL_BITS)
+    }
+
+    /// Writes the verdicts held to the file once they are many.
+    pub fn settle(&mut self) {
+        if self.buf.len() >= SPOOL_AT {
+            self.spill();
+        }
+    }
+
+    fn spill(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        if self.bits.is_empty() {
+            self.bits = vec![0; SPOOL_BITS / 8];
+        }
+        if self.out.is_none() {
+            // A spool is a draft beside the cache that is never renamed: it is removed when the walk ends.
+            if let Ok((draft, file)) = crate::replace::Draft::open(
+                &self.near,
+                &format!("spool-{}", std::process::id()),
+                Some(0o600),
+            ) {
+                self.draft = Some(draft);
+                self.out = Some(BufWriter::new(file));
+            }
+        }
+        let mut buf = std::mem::take(&mut self.buf);
+        for (path, hit) in buf.iter_mut() {
+            self.numbers.extend(hit.number_mut().map(|n| *n));
+            for m in Spool::marks(path) {
+                self.bits[m / 8] |= 1 << (m % 8);
+            }
+            if let Some(out) = self.out.as_mut() {
+                let (dir, name) = split(path);
+                if self
+                    .line
+                    .put(out, dir, name, &json_of(hit).render())
+                    .is_some()
+                {
+                    self.written += 1;
+                }
+            }
+        }
+        if let Some(out) = self.out.as_mut() {
+            let _ = self.line.flush(out);
+        }
+    }
+
+    /// Writes what is held and closes the file: the rewrite reads it whole.
+    pub fn close(&mut self) {
+        self.spill();
+        if let Some(mut out) = self.out.take() {
+            let _ = out.flush();
+            self.done = out.into_inner().ok();
+        }
+    }
+
+    /// The look keep numbers the verdicts named, held or written.
+    pub fn numbers(&mut self) -> BTreeSet<u32> {
+        let mut all = self.numbers.clone();
+        for (_, hit) in self.buf.iter_mut() {
+            all.extend(hit.number_mut().map(|n| *n));
+        }
+        all
+    }
+
+    /// Gives each verdict the spool holds, the ones written and closed first, a line at a time, so they are never held
+    /// whole. The ones still held are given in path order.
+    pub fn each_judged(&mut self, each: &mut dyn FnMut(&str, &mut Hit)) {
+        if let Some(from) = self.done.as_mut() {
+            if from.rewind().is_ok() {
+                let mut lines = LineBuf::new(BufReader::new(&*from));
+                while let Ok(Some(text)) = lines.next_line() {
+                    // The spool's lines each begin after a line break: the first one is empty.
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let whole = json::each_pair(text, &mut |dir, name, _, v| {
+                        if let Some(mut hit) = hit_of(&v) {
+                            each(&joined(dir, name), &mut hit);
+                        }
+                    });
+                    if whole.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut held: Vec<(&String, &mut Hit)> = self.buf.iter_mut().collect();
+        held.sort_by(|a, b| split(a.0).cmp(&split(b.0)));
+        for (path, hit) in held {
+            each(path, hit);
+        }
+    }
+
+    /// The number of verdicts judged and recorded.
+    pub fn len(&self) -> usize {
+        self.buf.len() + self.written
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Added for Spool {
+    fn contains(&self, path: &str) -> bool {
+        self.buf.contains(path)
+            || (!self.bits.is_empty()
+                && Spool::marks(path)
+                    .iter()
+                    .all(|m| self.bits[m / 8] & (1 << (m % 8)) != 0))
+    }
+
+    fn write_all(&self, out: &mut BufWriter<File>, line: &mut Line) -> Option<usize> {
+        let mut n = 0;
+        for (path, hit) in self.buf.iter() {
+            let (dir, name) = split(path);
+            line.put(out, dir, name, &json_of(hit).render())?;
+            n += 1;
+        }
+        line.flush(out)?;
+        if self.written > 0 {
+            use std::io::Seek;
+            let mut from = self.done.as_ref()?;
+            from.rewind().ok()?;
+            std::io::copy(&mut from, out).ok()?;
+            n += self.written;
+        }
+        Some(n)
+    }
+}
+
 /// One output line of the cache as text: up to `CHUNK` verdicts, `{"dir":{"name":verdict,...},...}`, a folder that
 /// follows its own kept as one object.
 #[derive(Default)]
-struct Line {
+pub struct Line {
     text: String,
     dir: Option<String>,
     /// The folders already in the line.
@@ -806,6 +1026,58 @@ impl Line {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_spool_writes_the_judged_verdicts_to_a_file_and_the_rewrite_replaces_the_old_ones_and_leaves_no_file(
+    ) {
+        let dir = std::env::temp_dir().join(format!("sj-rs-spool-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cache.json");
+        fs::write(
+            &file,
+            "{\"format\":4}\n{\"/a\":{\"old\":7,\"stay\":8,\"gone\":9}}\n",
+        )
+        .unwrap();
+        let mut spool = Spool::beside(&file);
+        let own = |why: &str| {
+            Hit::Own(OwnKeep {
+                keep: why.to_string(),
+                question: 0,
+                print: "p".to_string(),
+                until: 5,
+                extra: Vec::new(),
+            })
+        };
+        // More than the spool holds at once, so some go to its file and some stay held.
+        for n in 0..(SPOOL_AT + 10) {
+            spool.verdicts().put(&format!("/a/new{n}"), own("in use"));
+            spool.settle();
+        }
+        spool.verdicts().put("/a/old", own("fresh"));
+        spool.settle();
+        spool.close();
+        assert_eq!(spool.len(), SPOOL_AT + 11);
+        let r = rewrite_keeping_with(&file, |p| p != "/a/gone", &spool).unwrap();
+        assert_eq!(r.kept, 1 + SPOOL_AT + 11);
+        assert_eq!(r.dropped, 1);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"stay\":8"), "{text}");
+        assert!(
+            !text.contains("\"old\":7") && !text.contains("\"gone\""),
+            "{text}"
+        );
+        assert!(text.contains("\"old\":{\"keep\":\"fresh\""), "{text}");
+        assert_eq!(text.matches("\"keep\":\"in use\"").count(), SPOOL_AT + 10);
+        drop(spool);
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["cache.json"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_cache_with_many_look_keeps_makes_only_the_keeps_its_verdicts_name() {
@@ -868,11 +1140,18 @@ mod tests {
         // The folder /a comes back on a later line, after another one.
         let text = "{\"format\":4,\"keeps\":[{\"look\":\"old\"}],\"records\":{\"k\":\"}\\\"{\"},\"walkedAt\":7}\n{\"/a\":{\"one\":0,\"gone\":0},\"/b\":{\"two\":[1,9]}}\n{\"/a\":{\"three\":3}}\n";
         fs::write(&file, text).unwrap();
-        let mut added = Verdicts::default();
-        added.put("/b/new", Hit::Look(5));
-        added.put("/a/new", Hit::Look(4));
+        let mut added = Spool::none();
+        added.verdicts().put("/b/new", Hit::Look(5));
+        added.verdicts().put("/a/new", Hit::Look(4));
         let keeps = Json::Arr(vec![Json::Num(1.0)]);
-        write_owned(&file, Some(&keeps), &mut |p, _| p != "/a/gone", &added).unwrap();
+        write_owned(
+            &file,
+            Some(&keeps),
+            &mut |p, _| p != "/a/gone",
+            &mut added,
+            &mut |_| {},
+        )
+        .unwrap();
         let out = fs::read_to_string(&file).unwrap();
         let mut lines = out.lines();
         assert_eq!(
@@ -895,8 +1174,33 @@ mod tests {
         assert!(v.contains("/a/one") && v.contains("/a/three") && v.contains("/a/new"));
         // With no file, a new one holds what was judged.
         let fresh = dir.join("new.json");
-        write_owned(&fresh, None, &mut |_, _| false, &added).unwrap();
+        write_owned(&fresh, None, &mut |_, _| false, &mut added, &mut |_| {}).unwrap();
         assert_eq!(read_verdicts(&fresh).unwrap().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_spool_gives_back_every_verdict_it_wrote_and_the_ones_it_held_and_the_numbers_they_name() {
+        let dir = std::env::temp_dir().join(format!("sj-rs-spool-each-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut spool = Spool::beside(&dir.join("cache.json"));
+        for i in 0..(SPOOL_AT * 2 + 5) {
+            spool
+                .verdicts()
+                .put(&format!("/r/d{}/n{i}", i % 7), Hit::Look(i as u32 % 3));
+            spool.settle();
+        }
+        assert_eq!(spool.len(), SPOOL_AT * 2 + 5);
+        assert_eq!(spool.numbers(), BTreeSet::from([0, 1, 2]));
+        spool.close();
+        let mut seen = HashSet::new();
+        spool.each_judged(&mut |p, h| {
+            assert!(matches!(h, Hit::Look(_)));
+            seen.insert(p.to_string());
+        });
+        assert_eq!(seen.len(), SPOOL_AT * 2 + 5);
+        drop(spool);
         fs::remove_dir_all(&dir).unwrap();
     }
 

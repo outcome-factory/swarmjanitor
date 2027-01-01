@@ -1,0 +1,52 @@
+{
+ "entries": [
+  {
+   "version": "0.1.70",
+   "date": "2026-12-28",
+   "title": "Clear unused Docker images",
+   "sentence": "Swarm Janitor now clears Docker images that no container uses and a registry can give back after a day."
+  },
+  {
+   "version": "0.1.51",
+   "date": "2026-12-28",
+   "title": "See how much it helped",
+   "sentence": "Open one panel that shows the space and memory Swarm Janitor won and how long your Mac ran hot.",
+   "picture": "https://raw.githubusercontent.com/outcome-factory/swarmjanitor/main/.github/notes/help-panel.svg"
+  },
+  {
+   "version": "0.1.50",
+   "date": "2026-12-28",
+   "title": "See what was cleared",
+   "sentence": "See the disk space cleared and kept over a chosen period, split by app, rule or session.",
+   "picture": "https://raw.githubusercontent.com/outcome-factory/swarmjanitor/main/.github/notes/distribution-dashboard.svg"
+  },
+  {
+   "version": "0.1.0",
+   "date": "2026-12-27",
+   "title": "Read each item's reason",
+   "sentence": "Each item in the three groups says why it can go now, must wait or is never cleared.",
+   "picture": "https://raw.githubusercontent.com/outcome-factory/swarmjanitor/main/.github/notes/item-reasons.svg"
+  },
+  {
+   "version": "0.1.0",
+   "date": "2026-12-27",
+   "title": "Clean from the menu bar",
+   "sentence": "Open the menu bar window to see what was ruled, and press Run now to clean at once.",
+   "picture": "https://raw.githubusercontent.com/outcome-factory/swarmjanitor/main/.github/notes/menu-bar-window.svg"
+  },
+  {
+   "version": "0.1.0",
+   "date": "2026-12-27",
+   "title": "Read your scorecard",
+   "sentence": "Read a scorecard of the space and memory Swarm Janitor freed and how often your Mac ran hot.",
+   "picture": "https://raw.githubusercontent.com/outcome-factory/swarmjanitor/main/.github/notes/scorecard.svg"
+  },
+  {
+   "version": "0.1.0",
+   "date": "2026-12-27",
+   "title": "See disk space by state",
+   "sentence": "See each group's whole disk space by state: clear now, later, never or kept.",
+   "picture": "https://raw.githubusercontent.com/outcome-factory/swarmjanitor/main/.github/notes/disk-space-by-state.svg"
+  }
+ ]
+}

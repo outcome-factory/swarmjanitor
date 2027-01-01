@@ -27,11 +27,24 @@ pub struct CandSet {
     keys: Vec<u64>,
     fixed: Packed,
     fixed_tags: Vec<u8>,
+    /// The plain copies, found by the first rule (number 0): their keys are the set's own, so they are held once. Their
+    /// places follow the places of `keys`.
+    plain: std::rc::Rc<crate::plainset::PlainSet>,
     /// Where the window of the user temp folder began (`foldwalk::each_again` starts there).
     pub temp_from: usize,
 }
 
 impl CandSet {
+    /// Room for `n` more candidates, so the keys do not grow by doubling.
+    pub fn reserve(&mut self, n: usize) {
+        self.keys.reserve_exact(n);
+    }
+
+    /// The plain copies are candidates of rule 0. Call it before `finish`.
+    pub fn set_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.plain = plain;
+    }
+
     pub fn add_fixed(&mut self, path: &str, tag: u8) {
         self.fixed.push(path);
         self.fixed_tags.push(tag);
@@ -47,19 +60,25 @@ impl CandSet {
         self.keys.sort_unstable();
         self.keys
             .dedup_by(|b, a| (*a & !TAG_MASK) == (*b & !TAG_MASK));
+        // A copy is asked under rule 0, whatever rule found its folder too.
+        let plain = &self.plain;
+        self.keys.retain(|k| !plain.has_hash(*k));
         self.keys.shrink_to_fit();
     }
 
     pub fn len(&self) -> usize {
-        self.keys.len()
+        self.keys.len() + self.plain.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+        self.len() == 0
     }
 
     /// The place of `path` among the candidates, whatever rule found it.
     pub fn index_of(&self, path: &str) -> Option<usize> {
+        if let Some(at) = self.plain.position(path) {
+            return Some(self.keys.len() + at);
+        }
         let h = fnv1a(path) & !TAG_MASK;
         let at = self.keys.partition_point(|k| (*k & !TAG_MASK) < h);
         self.keys
@@ -74,6 +93,9 @@ impl CandSet {
 
     /// The number of the rule that found candidate `i`.
     pub fn tag(&self, i: usize) -> u8 {
+        if i >= self.keys.len() {
+            return 0;
+        }
         (self.keys[i] & TAG_MASK) as u8
     }
 

@@ -42,6 +42,11 @@ pub fn count_program() {
     PROGRAMS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The programs started so far in this process.
+pub fn programs_started() -> u64 {
+    PROGRAMS.load(Ordering::Relaxed)
+}
+
 /// The least time between two refreshes during a walk.
 pub const REFRESH_MS: i64 = 10_000;
 

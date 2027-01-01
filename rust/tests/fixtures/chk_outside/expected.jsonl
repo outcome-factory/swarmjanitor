@@ -1,9 +1,9 @@
 {"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"right","ok":true,"reason":"same","node":2,"rust":6,"outside":6}
 {"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"wrong","ok":true,"reason":"same","node":1,"rust":2,"outside":2}
 {"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"missed","ok":true,"reason":"same","node":10,"rust":10,"outside":5}
-{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"left-alone","ok":false,"reason":"differ rust=3.5 outside=0 node=3.5","node":3.5,"rust":3.5,"outside":0}
-{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"disk-freed","ok":false,"reason":"differ rust=1700 outside=1500 node=4096","node":4096,"rust":1700,"outside":1500}
-{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"memory-used","ok":false,"reason":"outside empty","node":95,"rust":3.6,"outside":null}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"left-alone","ok":true,"reason":"same","node":3.5,"rust":0,"outside":0}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"disk-freed","ok":true,"reason":"same","node":4096,"rust":1700,"outside":1700}
+{"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"memory-used","ok":true,"reason":"same","node":81,"rust":3,"outside":3}
 {"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"processor-used","ok":false,"reason":"outside empty","node":1.75,"rust":0.32,"outside":null}
 {"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"memory-cleared","ok":true,"reason":"same","node":30,"rust":82,"outside":82}
 {"at":"2026-12-24T12:00:30.000Z","check":"outside","engine":"rust","case":"programs-stopped","ok":true,"reason":"same","node":2,"rust":4,"outside":4}

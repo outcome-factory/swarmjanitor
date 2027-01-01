@@ -239,7 +239,12 @@ impl Owners {
         ];
         for (reader, a) in answers {
             match a {
-                Answer::No(why) => return OwnerAnswer::Mine { who: why },
+                Answer::No(why) => {
+                    // A reader that says the session is live still names its agent and session for the status views.
+                    let session = item.id.clone().unwrap_or_default();
+                    self.named = Some((path.to_string(), reader.to_string(), session));
+                    return OwnerAnswer::Mine { who: why };
+                }
                 Answer::Yes(_) => {
                     over = true;
                     // The first reader that says the session is over names the agent and its session (`verdict.agent`).
@@ -900,10 +905,10 @@ pub struct Judging {
     taken: Option<Taken>,
     /// The look was taken for its print: the next `begin` keeps it.
     fresh: bool,
-    /// The plain copies of this walk, by path, each with the known repository it copies.
-    plain: HashMap<String, String>,
-    /// The keys of `plain`, sorted, so "does a copy sit inside this folder" is one search, not one look at each copy.
-    plain_sorted: Vec<String>,
+    /// The plain copies of this walk, each with the known repository it copies.
+    plain: std::rc::Rc<crate::plainset::PlainSet>,
+    /// The maps of the copies' repositories, built when a copy is first asked and dropped at the next walk.
+    plain_git: crate::gitcli::PlainGit,
     /// When the Mac started, in ms; 0 when the kernel does not say. The backstop is the later of this and the idle days.
     boot_ms: i64,
     /// A test's answer for the process list: no process runs and none is unreadable (Linux cannot read processes).
@@ -947,8 +952,8 @@ impl Judging {
             kept: Kept::default(),
             taken: None,
             fresh: false,
-            plain: HashMap::new(),
-            plain_sorted: Vec::new(),
+            plain: Default::default(),
+            plain_git: Default::default(),
             boot_ms: crate::sys::boot_ms().unwrap_or(0),
             no_processes: false,
             extras: Default::default(),
@@ -1186,10 +1191,9 @@ impl crate::run::Judge for Judging {
         }
     }
 
-    fn note_plain(&mut self, copies: Vec<(String, String)>) {
-        self.plain = copies.into_iter().collect();
-        self.plain_sorted = self.plain.keys().cloned().collect();
-        self.plain_sorted.sort_unstable();
+    fn note_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.plain_git.clear();
+        self.plain = plain;
     }
 
     fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
@@ -1411,21 +1415,6 @@ impl crate::run::Judge for Judging {
     }
 }
 
-/// Whether a path of the sorted list is `dir` or sits inside it. The paths inside `dir` follow `dir/` in the order,
-/// so one search finds them.
-fn holds_in_sorted(sorted: &[String], dir: &str) -> bool {
-    let dir = dir.trim_end_matches('/');
-    if dir.is_empty() {
-        return !sorted.is_empty();
-    }
-    if sorted.binary_search_by(|h| h.as_str().cmp(dir)).is_ok() {
-        return true;
-    }
-    let inside = format!("{dir}/");
-    let at = sorted.partition_point(|h| h.as_str() < inside.as_str());
-    sorted.get(at).is_some_and(|h| h.starts_with(&inside))
-}
-
 /// How long one fresh read of the processes serves the removals of a batch.
 const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -1483,7 +1472,7 @@ impl Judging {
             .iter()
             .chain(self.scratch_root.iter())
             .any(|h| std::path::Path::new(h).starts_with(p))
-            || holds_in_sorted(&self.plain_sorted, real);
+            || self.plain.holds(real);
         (group || holds).then(|| {
             (
                 Verdict::keep("it holds folders that have their own rules"),
@@ -1514,8 +1503,8 @@ impl Judging {
             }
         }
         if rule == Some("plain-copies") {
-            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.get(path)) {
-                let git = crate::gitcli::GitCli::new(repo);
+            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.repo_of(path)) {
+                let git = self.plain_git.source(repo);
                 // The plain-copy judge is the whole rule: no other folder judge speaks for a copy.
                 return judge_plain_asked(t, path, &git);
             }
@@ -1569,23 +1558,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn a_sorted_list_tells_whether_a_path_is_or_sits_inside_a_folder() {
-        let mut l: Vec<String> = ["/a/b-x", "/a/b/c/d", "/a/e", "/z"]
-            .map(String::from)
-            .into();
-        l.sort_unstable();
-        assert!(holds_in_sorted(&l, "/a/b"));
-        assert!(holds_in_sorted(&l, "/a/b/c"));
-        assert!(holds_in_sorted(&l, "/a/b/c/d"));
-        assert!(holds_in_sorted(&l, "/a/e"));
-        assert!(holds_in_sorted(&l, "/"));
-        assert!(!holds_in_sorted(&l, "/a/b/c/d/e"));
-        assert!(!holds_in_sorted(&l, "/a/b-"));
-        assert!(!holds_in_sorted(&l, "/a/ee"));
-        assert!(!holds_in_sorted(&[], "/"));
-    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("sj-look-{}-{name}", std::process::id()));

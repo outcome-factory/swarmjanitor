@@ -100,7 +100,12 @@ fn the_loops_judge_sends_a_plain_copies_folder_to_that_judge_and_no_other_folder
     j.begin();
     let c = copy.to_str().unwrap().to_string();
     let unrouted = j.ask_rule(&c, Some("plain-copies")).0;
-    j.note_plain(vec![(c.clone(), repo.to_str().unwrap().to_string())]);
+    j.note_plain(std::rc::Rc::new(
+        swarmjanitor::plainset::PlainSet::from_pairs(vec![(
+            c.clone(),
+            repo.to_str().unwrap().to_string(),
+        )]),
+    ));
     let routed = j.ask_rule(&c, Some("plain-copies")).0;
     // The same folder answers differently once the walk has named its repository: the plain-copy judge speaks.
     assert_ne!(text(&unrouted), text(&routed), "{unrouted:?} {routed:?}");

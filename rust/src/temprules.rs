@@ -4,6 +4,7 @@
 //! checks in the Node order (`judge_temp_entry`). The age and git answers are read by the caller, as for the board
 //! folders. A state that cannot be read (a look nobody took, open files, processes, a walk that fails) keeps the entry.
 
+use crate::packed::Packed;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -114,6 +115,37 @@ pub fn list_entries(
     s: &ListSpec,
     take: &mut dyn FnMut(Vec<String>) -> Vec<String>,
 ) -> Vec<TempEntry> {
+    list_entries_packed(s, &mut |rest| {
+        take(rest.sorted().map(String::from).collect())
+    })
+}
+
+/// The names in `names` (sorted) that a pass takes: as `window`, with no copy of the names as strings.
+pub fn window_packed(names: &Packed, per_pass: usize, next: &mut usize) -> Vec<String> {
+    let n = names.len();
+    if per_pass == 0 || n <= per_pass {
+        return names.sorted().map(String::from).collect();
+    }
+    let from = *next % n;
+    *next = from + per_pass;
+    let end = (*next).min(n);
+    let wrap = (*next).saturating_sub(n);
+    let mut out: Vec<String> = names
+        .sorted()
+        .skip(from)
+        .take(end - from)
+        .map(String::from)
+        .collect();
+    out.extend(names.sorted().take(wrap.min(n)).map(String::from));
+    out
+}
+
+/// As `list_entries`, with the unlisted names held packed, not as a string each: a folder of 40,000 entries holds
+/// about 2 MB for a moment, not the several copies of each name a `Vec<String>` sorted and split would.
+pub fn list_entries_packed(
+    s: &ListSpec,
+    take: &mut dyn FnMut(&Packed) -> Vec<String>,
+) -> Vec<TempEntry> {
     if s.root.is_empty() || (s.prefixes.is_empty() && !s.unlisted) {
         return Vec::new();
     }
@@ -130,10 +162,10 @@ pub fn list_entries(
     let Ok(rd) = fs::read_dir(&real) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
+    let mut names = Packed::default();
+    for e in rd.flatten() {
+        names.push(&e.file_name().to_string_lossy());
+    }
     names.sort();
     let mut forms = vec![real_s.clone()];
     if let Some(rest) = real_s.strip_prefix("/private") {
@@ -153,10 +185,24 @@ pub fn list_entries(
         })
         .collect();
     let is_listed = |n: &str| s.prefixes.iter().any(|p| n.starts_with(p.as_str()));
-    let (listed, rest): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| is_listed(n));
-    let mut order = listed;
-    if s.unlisted {
-        order.extend(take(rest));
+    let mut order: Vec<String> = Vec::new();
+    if s.prefixes.is_empty() {
+        if s.unlisted {
+            order = take(&names);
+        }
+    } else {
+        let mut rest = Packed::default();
+        for n in names.sorted() {
+            if is_listed(n) {
+                order.push(n.to_string());
+            } else {
+                rest.push(n);
+            }
+        }
+        rest.sort();
+        if s.unlisted {
+            order.extend(take(&rest));
+        }
     }
     let mut found = Vec::new();
     for name in order {
@@ -204,8 +250,9 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
     }
     let ms = |s: i64, n: i64| s * 1000 + n / 1_000_000;
     let mut has_git = false;
-    let mut stack = vec![(Path::new(path).to_path_buf(), top.clone())];
-    while let Some((at, st)) = stack.pop() {
+    // What keeps an entry: a change since the cutoff, another volume, another user. Asked of each file as it is met, so
+    // only the folders still to be read are held, never the files of a big one.
+    let check = |st: &fs::Metadata| -> Option<TempWalk> {
         let birth = st
             .created()
             .ok()
@@ -216,38 +263,55 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
             .max(ms(st.mtime(), st.mtime_nsec()));
         if changed >= cutoff_ms {
             crate::due::note(changed, cutoff_ms);
-            return TempWalk::Keep(TOO_YOUNG.into());
+            return Some(TempWalk::Keep(TOO_YOUNG.into()));
         }
         if st.dev() != top.dev() {
-            return TempWalk::Keep("holds another volume".into());
+            return Some(TempWalk::Keep("holds another volume".into()));
         }
         if st.uid() != uid {
-            return TempWalk::Keep(OTHER_USERS_FILE.into());
+            return Some(TempWalk::Keep(OTHER_USERS_FILE.into()));
         }
-        if !st.is_dir() {
-            continue;
+        None
+    };
+    // Each folder on the way down holds only its open listing: a folder of 100,000 entries is read one entry at a
+    // time, never listed as paths and metadata.
+    let mut open: Vec<(fs::ReadDir, u8)> = Vec::new();
+    let mut entered = Some((Path::new(path).to_path_buf(), top.clone()));
+    loop {
+        if let Some((at, st)) = entered.take() {
+            if let Some(keep) = check(&st) {
+                return keep;
+            }
+            if st.is_dir() {
+                let Ok(rd) = fs::read_dir(&at) else {
+                    return TempWalk::Keep("a folder that could not be read".into());
+                };
+                open.push((rd, 0));
+            }
         }
-        let Ok(rd) = fs::read_dir(&at) else {
-            return TempWalk::Keep("a folder that could not be read".into());
+        let Some((rd, bare_parts)) = open.last_mut() else {
+            break;
         };
+        let Some(e) = rd.next() else {
+            open.pop();
+            continue;
+        };
+        let Ok(e) = e else { continue };
+        let name = e.file_name();
         // A bare repository has no `.git`: its own parts name it, and it counts as a checkout.
-        let mut bare_parts = 0u8;
-        for e in rd.flatten() {
-            let name = e.file_name();
-            if name.eq_ignore_ascii_case(".git") {
-                has_git = true;
-            }
-            for (bit, part) in ["HEAD", "objects", "refs"].iter().enumerate() {
-                if name.eq_ignore_ascii_case(part) {
-                    bare_parts |= 1 << bit;
-                }
-            }
-            has_git |= bare_parts == 0b111;
-            let Ok(m) = fs::symlink_metadata(e.path()) else {
-                return TempWalk::Keep("it could not be read".into());
-            };
-            stack.push((e.path(), m));
+        if name.eq_ignore_ascii_case(".git") {
+            has_git = true;
         }
+        for (bit, part) in ["HEAD", "objects", "refs"].iter().enumerate() {
+            if name.eq_ignore_ascii_case(part) {
+                *bare_parts |= 1 << bit;
+            }
+        }
+        has_git |= *bare_parts == 0b111;
+        let Ok(m) = fs::symlink_metadata(e.path()) else {
+            return TempWalk::Keep("it could not be read".into());
+        };
+        entered = Some((e.path(), m));
     }
     if flagged.iter().any(|p| p == path) {
         return TempWalk::Keep(SYSTEM_PROTECTS.into());

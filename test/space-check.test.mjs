@@ -159,3 +159,33 @@ test("a failed check logs the view, both sizes and both times, and no path", () 
 	assert.deepEqual([lines[0].viewBytes, lines[0].measuredBytes, lines[0].viewAt, lines[0].measuredAt], [600, 5000, "2026-12-31T05:00:00.000Z", "2026-12-31T05:10:00.000Z"]);
 	assert.equal(JSON.stringify(lines).includes("/a/"), false);
 });
+
+test("a row of capped lists written by the light version is compared by its listed folders and names its owner", () => {
+	const capped = { agent: "desktop", session: "s1", kind: "worktrees", bytesOf: "listed", counts: { ...zero(), kept: 1800 }, sized: { ...zero(), kept: 2 }, bytes: { ...zero(), kept: 1000 }, clearable: [], backstop: [], never: [], kept: ["/a/one", "/a/two"] };
+	const readings = spaceReadings({ rows: [capped] }, { measure });
+	for (const r of readings) assert.deepEqual([r.ok, r.unknownPct, r.viewBytes], [true, 0, 1000]);
+	// A listed folder with no size leaves the row out, so nothing is compared.
+	const open = { ...capped, sized: { ...zero(), kept: 1 } };
+	assert.equal(spaceReadings({ rows: [open] }, { measure })[0].viewBytes, 0);
+	// An empty session is unknown, and a row without the field still needs all its folders listed.
+	const nameless = { ...capped, session: "" };
+	assert.equal(spaceReadings({ rows: [nameless] }, { measure })[1].unknownPct, 100);
+	assert.equal(spaceReadings({ rows: [{ ...capped, bytesOf: undefined }] }, { measure })[0].viewBytes, 0);
+});
+
+test("rows of the light version's shared and unnamed kinds name the same agent and session as the Node status, and the readings pass", async () => {
+	const { makerOf, UNKNOWN } = await import("../src/makers.mjs");
+	const kinds = JSON.parse(readFileSync(new URL("./fixtures/status-kinds-no-owner.json", import.meta.url), "utf8"));
+	for (const k of kinds) {
+		const m = makerOf({ path: k.path, rule: k.rule ?? k.kind }, { source: () => UNKNOWN });
+		assert.deepEqual([k.agent, k.session], [m.agent === UNKNOWN ? null : m.agent, m.session === UNKNOWN ? null : m.session], k.kind);
+	}
+	const rows = kinds.map((k) => row(k.agent, k.session, k.kind, k.path, 1000));
+	const sizes = Object.fromEntries(kinds.map((k) => [k.path, 1000]));
+	const readings = spaceReadings({ rows }, { measure: (p) => sizes[p] });
+	assert.equal(readings.length, 3);
+	// plain-copies holds one twelfth and stays unknown, as in the Node status.
+	for (const r of readings) assert.deepEqual([r.ok, r.unknownPct <= 10], [true, true]);
+	const before = kinds.map((k) => row(null, null, k.kind, k.path, 1000));
+	assert.equal(spaceReadings({ rows: before }, { measure: (p) => sizes[p] })[0].unknownPct, 100);
+});

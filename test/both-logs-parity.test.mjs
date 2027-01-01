@@ -24,6 +24,15 @@ test("the Node checks write the lines of the saved fixture that the Rust checks 
 	assert.ok(want.every((l) => JSON.parse(l).ok === true));
 });
 
+test("the Node hourly check writes the history-hour lines that the Rust check also writes", () => {
+	const dir = mkdtempSync(join(tmpdir(), "sj-both-"));
+	cpSync(join(FIXTURE, "input"), dir, { recursive: true });
+	checkHours(dir, { now: Date.parse("2026-12-20T12:30:00Z") });
+	const got = readFileSync(join(dir, "results.jsonl"), "utf8");
+	assert.equal(got, readFileSync(join(FIXTURE, "expected-hours.jsonl"), "utf8"));
+	assert.ok(got.includes('"missing":true}') && got.includes('"light":4}'));
+});
+
 test("a window with nothing cleared gives ok on every split", () => {
 	const dir = mkdtempSync(join(tmpdir(), "sj-both-"));
 	// A log that starts in hour 5 and holds no act: the want and the kept totals are both 0.
