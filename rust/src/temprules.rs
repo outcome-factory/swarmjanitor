@@ -273,39 +273,45 @@ pub fn walk_entry(path: &str, cutoff_ms: i64, uid: u32, flagged: &[String]) -> T
         }
         None
     };
-    let mut stack = vec![(Path::new(path).to_path_buf(), top.clone())];
-    while let Some((at, st)) = stack.pop() {
-        if let Some(keep) = check(&st) {
-            return keep;
-        }
-        if !st.is_dir() {
-            continue;
-        }
-        let Ok(rd) = fs::read_dir(&at) else {
-            return TempWalk::Keep("a folder that could not be read".into());
-        };
-        // A bare repository has no `.git`: its own parts name it, and it counts as a checkout.
-        let mut bare_parts = 0u8;
-        for e in rd.flatten() {
-            let name = e.file_name();
-            if name.eq_ignore_ascii_case(".git") {
-                has_git = true;
-            }
-            for (bit, part) in ["HEAD", "objects", "refs"].iter().enumerate() {
-                if name.eq_ignore_ascii_case(part) {
-                    bare_parts |= 1 << bit;
-                }
-            }
-            has_git |= bare_parts == 0b111;
-            let Ok(m) = fs::symlink_metadata(e.path()) else {
-                return TempWalk::Keep("it could not be read".into());
-            };
-            if m.is_dir() {
-                stack.push((e.path(), m));
-            } else if let Some(keep) = check(&m) {
+    // Each folder on the way down holds only its open listing: a folder of 100,000 entries is read one entry at a
+    // time, never listed as paths and metadata.
+    let mut open: Vec<(fs::ReadDir, u8)> = Vec::new();
+    let mut entered = Some((Path::new(path).to_path_buf(), top.clone()));
+    loop {
+        if let Some((at, st)) = entered.take() {
+            if let Some(keep) = check(&st) {
                 return keep;
             }
+            if st.is_dir() {
+                let Ok(rd) = fs::read_dir(&at) else {
+                    return TempWalk::Keep("a folder that could not be read".into());
+                };
+                open.push((rd, 0));
+            }
         }
+        let Some((rd, bare_parts)) = open.last_mut() else {
+            break;
+        };
+        let Some(e) = rd.next() else {
+            open.pop();
+            continue;
+        };
+        let Ok(e) = e else { continue };
+        let name = e.file_name();
+        // A bare repository has no `.git`: its own parts name it, and it counts as a checkout.
+        if name.eq_ignore_ascii_case(".git") {
+            has_git = true;
+        }
+        for (bit, part) in ["HEAD", "objects", "refs"].iter().enumerate() {
+            if name.eq_ignore_ascii_case(part) {
+                *bare_parts |= 1 << bit;
+            }
+        }
+        has_git |= *bare_parts == 0b111;
+        let Ok(m) = fs::symlink_metadata(e.path()) else {
+            return TempWalk::Keep("it could not be read".into());
+        };
+        entered = Some((e.path(), m));
     }
     if flagged.iter().any(|p| p == path) {
         return TempWalk::Keep(SYSTEM_PROTECTS.into());

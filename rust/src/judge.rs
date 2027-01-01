@@ -207,32 +207,36 @@ pub(crate) fn changed_since(path: &Path, since: i64) -> bool {
 
 /// `change_after`, leaving out the folder at `skip` (a full path) and everything inside it.
 pub(crate) fn change_after_skip(path: &str, since: i64, skip: Option<&str>) -> Change {
-    let mut stack = vec![PathBuf::from(path)];
-    while let Some(cur) = stack.pop() {
-        if skip.is_some_and(|s| cur == Path::new(s)) {
-            continue;
-        }
-        let Ok(m) = fs::symlink_metadata(&cur) else {
-            return Change::Unreadable;
-        };
-        let at = changed_ms(&m);
-        if at > since {
-            crate::due::note(at, since);
-            return Change::At(at, cur);
-        }
-        if m.is_dir() {
-            let Ok(entries) = fs::read_dir(&cur) else {
+    // A folder of 100,000 entries must never be held as a list of paths: each folder on the way down keeps only its
+    // open listing, and one entry is read at a time.
+    let mut open: Vec<fs::ReadDir> = Vec::new();
+    let mut next = Some(PathBuf::from(path));
+    loop {
+        if let Some(cur) = next.take().filter(|c| !skip.is_some_and(|s| c == Path::new(s))) {
+            let Ok(m) = fs::symlink_metadata(&cur) else {
                 return Change::Unreadable;
             };
-            for e in entries {
-                match e {
-                    Ok(e) => stack.push(e.path()),
+            let at = changed_ms(&m);
+            if at > since {
+                crate::due::note(at, since);
+                return Change::At(at, cur);
+            }
+            if m.is_dir() {
+                match fs::read_dir(&cur) {
+                    Ok(rd) => open.push(rd),
                     Err(_) => return Change::Unreadable,
                 }
             }
         }
+        match open.last_mut().map(Iterator::next) {
+            None => return Change::Nothing,
+            Some(None) => {
+                open.pop();
+            }
+            Some(Some(Ok(e))) => next = Some(e.path()),
+            Some(Some(Err(_))) => return Change::Unreadable,
+        }
     }
-    Change::Nothing
 }
 
 // ── the questions ───────────────────────────────────────────────────────────
