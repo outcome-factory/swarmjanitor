@@ -12,6 +12,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
+/// Set by a measuring run: no act runs, whatever the setting names, so the run can work on a copy that names rust.
+static ACTS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns every act of this process off for the rest of its life.
+pub fn forbid_acts() {
+    ACTS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub const LEASE_FILE: &str = "act.lease";
 /// A lease older than this is stale, whatever process id it holds.
 pub const LEASE_STALE: Duration = Duration::from_secs(5 * 60);
@@ -64,6 +72,8 @@ pub enum Refused {
     OtherEngine(Engine),
     /// The lease stayed held for the whole wait.
     LeaseHeld,
+    /// This run is a measuring run: it acts on nothing.
+    ActsOff,
     Io(String),
 }
 
@@ -72,6 +82,7 @@ impl Refused {
         match self {
             Refused::OtherEngine(e) => format!("the engine setting names {}", e.name()),
             Refused::LeaseHeld => "another act holds the lease".to_string(),
+            Refused::ActsOff => "this run acts on nothing".to_string(),
             Refused::Io(e) => format!("the lease cannot be taken: {e}"),
         }
     }
@@ -181,6 +192,9 @@ pub fn with_lease<T>(
     wait: Duration,
     f: impl FnOnce() -> T,
 ) -> Result<T, Refused> {
+    if ACTS_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(Refused::ActsOff);
+    }
     let start = Instant::now();
     loop {
         match take_lease(dir) {

@@ -5,6 +5,10 @@
 //! `full-pass` lines of `results.jsonl` give the peak physical footprint of each, so the number is the one
 //! `/usr/bin/time -l` shows: the first pass after a start and a later pass must both be within the bar. A Mac
 //! footprint: the `mac` job of CI runs this with the rest of `cargo test`.
+//!
+//! The engine runs as the installed one does: its own cache on (`--own-cache yes`), the roots read from the cache
+//! (`--roots-from-cache yes`), the facts file of the repository, a transcripts history of 230,000 files (the list the
+//! engine keeps of it is 3.7 MB on the dev Mac), and a removals wait list at its cap.
 #![cfg(target_os = "macos")]
 
 use std::fs;
@@ -25,6 +29,13 @@ const CANDIDATES: usize = 190_000;
 const RECORDS: usize = 2_000;
 /// Known repositories the plain copies copy.
 const REPOS: usize = 20;
+/// The fewest verdicts the cache file must hold (the dev Mac's holds about 90,000).
+const VERDICTS: usize = 90_000;
+/// Transcripts of the history folder: `HISTORY_FOLDERS` folders of `HISTORY_PER` files.
+const HISTORY_FOLDERS: usize = 230;
+const HISTORY_PER: usize = 1_000;
+/// Items waiting for their second look in `rust-removals.json` (its cap).
+const WAITING: usize = 2_000;
 
 /// The text after `"key":` in `line`, up to the next comma or brace.
 fn field<'a>(line: &'a str, key: &str) -> &'a str {
@@ -102,7 +113,10 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
             "\"/made/up/sessions/{r:08}-3881-4be9-883f-489857842ea7/{r:08}-19c4-4cc9-915c-991c81eab315/scheduled-tasks.json\":{{\"key\":\"1788057880989.5862:125\",\"paths\":[],\"ids\":[],\"cli\":null,\"cwds\":[],\"archived\":false,\"side\":false}}"
         ));
     }
-    cache.push_str("},\"roots\":{\"at\":1,\"list\":[]},\"keeps\":[]}\n");
+    cache.push_str(&format!(
+        "}},\"roots\":{{\"at\":1,\"list\":[\"{}\"]}},\"keeps\":[]}}\n",
+        work.display()
+    ));
     // Plain copies: GROUPS groups of PER_GROUP copies, each copy holding the rest of the folders.
     let mut made = 0;
     let per_copy = (FOLDERS - NO_RULE - GROUPS).div_ceil(GROUPS * PER_GROUP) - 1;
@@ -146,16 +160,52 @@ fn a_full_pass_on_1200000_folders_and_190000_candidates_peaks_under_five_megabyt
             (0..SCRATCH_PER_GROUP).map(|s| format!("0f3a1c2e-7b4d-4e8a-9c1d-{g:04}{s:08}")),
         ));
     }
+    let verdicts_held = cache.matches("\":[0,1798749263801]").count();
+    assert!(
+        verdicts_held >= VERDICTS,
+        "the cache holds {verdicts_held} verdicts"
+    );
     fs::write(dir.join("cache.json"), cache).unwrap();
+    // The transcripts history the loop lists and keeps a list of.
+    let history = home.join(".claude").join("projects");
+    for f in 0..HISTORY_FOLDERS {
+        let folder = history.join(format!("-made-up-home-worktrees-{f:04}"));
+        fs::create_dir_all(&folder).unwrap();
+        for n in 0..HISTORY_PER {
+            let id = f * HISTORY_PER + n;
+            fs::write(
+                folder.join(format!("{id:08x}-1a2b-4c3d-8e4f-{id:012x}.jsonl")),
+                "",
+            )
+            .unwrap();
+        }
+    }
+    // The removals waiting for their second look.
+    let mut waiting = String::from("{\"hourAt\":1,\"n\":0,\"stops\":0,\"pending\":[");
+    for w in 0..WAITING {
+        if w > 0 {
+            waiting.push(',');
+        }
+        waiting.push_str(&format!(
+            "{{\"stop\":false,\"at\":{},\"rule\":\"plain-copy\",\"key\":\"/made/up/removed/folder-{w:06}\"}}",
+            1798749263801i64 + w as i64
+        ));
+    }
+    waiting.push_str("]}\n");
+    fs::write(dir.join("rust-removals.json"), waiting).unwrap();
 
+    // The engine starts well after the files were made, as the installed one does: the file event stream names no
+    // folder of the planting then.
+    std::thread::sleep(std::time::Duration::from_secs(30));
     let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
         .env("CLAUDE_CODE_TMPDIR", &tmp)
         .env("TMPDIR", &utmp)
-        .args(["--dir", dir.to_str().unwrap(), "--walk-root"])
-        .arg(&work)
+        .args(["--dir", dir.to_str().unwrap()])
+        .args(["--roots-from-cache", "yes", "--own-cache", "yes", "--facts"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/facts.json"))
         .args(["--turns", "2", "--walk-every", "1"])
         .output()
         .unwrap();

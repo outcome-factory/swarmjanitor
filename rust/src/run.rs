@@ -580,7 +580,7 @@ struct Owned {
     /// The look keep numbers the held verdicts name.
     used: BTreeSet<u32>,
     /// The verdicts judged this walk.
-    recorded: Verdicts,
+    recorded: crate::cachefile::Spool,
     goes: Vec<Go>,
     unmatched: Vec<String>,
     reasons: BTreeMap<String, i64>,
@@ -639,7 +639,7 @@ impl Owned {
             }
             let after = folder_print(path);
             let own = record_checked(
-                &mut self.recorded,
+                self.recorded.verdicts(),
                 path,
                 &answer,
                 before.as_deref(),
@@ -653,9 +653,10 @@ impl Owned {
                         rule: set.tag_of(path).map(rule_name),
                         low: l.low,
                     };
-                    record_look_judged(&mut self.recorded, keeps, path, &answer, &note, now)
+                    record_look_judged(self.recorded.verdicts(), keeps, path, &answer, &note, now)
                 });
             self.recorded_own += i64::from(own || by_look);
+            self.recorded.settle();
             // The folder the judge let go is removed by the act of the engine, and its act line is logged.
             if rule.is_none() {
                 self.unmatched.push(path.clone());
@@ -690,15 +691,9 @@ impl Owned {
         let (numbers, list) = match keeps {
             Some(keeps) => {
                 let before = keeps.to_json();
-                for (_, hit) in self.recorded.iter_mut() {
-                    self.used.extend(hit.number_mut().map(|n| *n));
-                }
+                self.recorded.close();
+                self.used.extend(self.recorded.numbers());
                 let numbers = keeps.compact_numbers(&self.used);
-                for (_, hit) in self.recorded.iter_mut() {
-                    if let Some(n) = hit.number_mut() {
-                        *n = numbers.get(n).copied().unwrap_or(*n);
-                    }
-                }
                 let after = keeps.to_json();
                 keeps_same = before == after;
                 (Some(numbers), Some(after))
@@ -722,7 +717,19 @@ impl Owned {
                 _ => true,
             }
         };
-        write_owned(file, list.as_ref(), &mut pick, &self.recorded).map(|()| true)
+        let mut remap = |hit: &mut Hit| {
+            if let (Some(n), Some(map)) = (hit.number_mut(), &numbers) {
+                *n = map.get(n).copied().unwrap_or(*n);
+            }
+        };
+        write_owned(
+            file,
+            list.as_ref(),
+            &mut pick,
+            &mut self.recorded,
+            &mut remap,
+        )
+        .map(|()| true)
     }
 }
 
@@ -982,6 +989,10 @@ fn walk_once<W: Write>(
     let mut reasons: BTreeMap<String, i64>;
     let mut owned = Owned {
         held: vec![false; if owns { set.len() } else { 0 }],
+        recorded: job.cache_file.as_deref().filter(|_| owns).map_or_else(
+            crate::cachefile::Spool::none,
+            crate::cachefile::Spool::beside,
+        ),
         ..Owned::default()
     };
     if !owns {
