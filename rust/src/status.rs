@@ -264,6 +264,8 @@ fn row_json(key: &Key, row: &Row, out: &mut String) {
         pairs(&row.bytes),
         pairs(&row.sized)
     ));
+    // The lists are capped and `bytes` sum the listed folders only: the space check compares such a row by its listed folders.
+    out.push_str(",\"bytesOf\":\"listed\"");
     for (s, list) in STATES.iter().zip(&row.lists) {
         out.push_str(&format!(",\"{s}\":["));
         for (i, p) in list.iter().enumerate() {
@@ -488,6 +490,38 @@ mod tests {
         .expect("a status that reads");
         assert_eq!(got.0.len(), 3);
         for r in &got.0 {
+            assert!(r.ok, "{}: {} of {}", r.case, r.view_bytes, r.measured_bytes);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn a_row_with_more_folders_than_its_list_holds_passes_the_three_space_views() {
+        let dir = std::env::temp_dir().join(format!("sj-status-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Status::default();
+        for i in 0..(LIST_MAX + 5) {
+            let f = dir.join(format!("f{i}"));
+            std::fs::create_dir_all(&f).unwrap();
+            std::fs::write(f.join("x"), vec![1u8; 2000 + i]).unwrap();
+            s.held(
+                &f.to_string_lossy(),
+                Some("session-scratch"),
+                Some(("agent-q".into(), "sess-q".into())),
+            );
+        }
+        s.write(&dir, 1_767_000_000_000, &crate::clean::tree_bytes)
+            .unwrap();
+        let got = crate::chk_scores::space_check(
+            &dir,
+            1_767_000_060_000,
+            &mut |p| crate::clean::tree_bytes(Path::new(p)).map(|b| b as f64),
+            &mut |_, _| false,
+        )
+        .expect("a status that reads");
+        for r in &got.0 {
+            assert!(r.view_bytes > 0.0, "{}: nothing compared", r.case);
+            assert!(r.unknown_pct <= 10.0, "{}: {}", r.case, r.unknown_pct);
             assert!(r.ok, "{}: {} of {}", r.case, r.view_bytes, r.measured_bytes);
         }
         std::fs::remove_dir_all(&dir).ok();
