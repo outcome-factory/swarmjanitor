@@ -9,7 +9,8 @@
 //! and a copy that gained one are also left out as the file is read. A restart reads the same file: its first lines say
 //! when it was looked and under which roots.
 
-use crate::find::{find_found, plain_copies_walked, Found, TopNames, Tops};
+use crate::find::{find_found, plain_copies_each, Found, TopNames, Tops};
+use crate::plainset::{PlainBuilder, PlainSet};
 use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -21,10 +22,17 @@ pub const MAX_AGE_MS: i64 = 60 * 60 * 1000;
 const MAX_NAMED: usize = 8192;
 
 /// What a walk takes: the repositories, and each plain copy with its repository (empty with no names reader).
-pub type Finds = (Found, Vec<(String, String)>);
+pub type Finds = (Found, PlainSet);
 
 /// A list read from the file: when it was looked for, and what was found.
-type Loaded = (i64, Found, Vec<(String, String)>);
+type Loaded = (i64, Found, PlainSet);
+
+/// What an event changed in the copies of a list: the copies that are gone and the copies that are new.
+#[derive(Default)]
+struct Edit {
+    removed: HashSet<String>,
+    added: Vec<(String, String)>,
+}
 
 /// The folders to look at again.
 struct Named<'a> {
@@ -88,7 +96,7 @@ impl FindCache {
             .collect();
         let mut named = std::mem::take(&mut self.named);
         let sweep = !std::mem::replace(&mut self.swept, true);
-        if let Some((at, found, mut plain)) = self.load(roots, now) {
+        if let Some((at, found, plain)) = self.load(roots, now) {
             if sweep {
                 named.extend(self.roots.iter().cloned());
             }
@@ -103,22 +111,59 @@ impl FindCache {
                     since: at,
                     sweep,
                 };
-                let changed = update(roots, &mut repos, &mut plain, &named, top.as_deref_mut());
+                let mut edit = Edit::default();
+                let changed = update(
+                    roots,
+                    &mut repos,
+                    &plain,
+                    &mut edit,
+                    &named,
+                    top.as_deref_mut(),
+                );
                 let found = if repos.len() > listed {
                     Found::from_paths(roots, &repos)
                 } else {
                     found
                 };
                 if changed {
-                    let _ = self.save(roots, &found, &plain, at);
+                    // The list is written again with the edit, then read back: a copy the file lost is no candidate.
+                    let wrote = self.write_file(roots, &found, at, &mut |emit| {
+                        plain.each(&mut |c, r| {
+                            if !edit.removed.contains(c) {
+                                emit(c, r);
+                            }
+                        });
+                        for (c, r) in &edit.added {
+                            emit(c, r);
+                        }
+                    });
+                    let plain = match wrote {
+                        Ok(()) => self.load(roots, at).map(|l| l.2).unwrap_or_default(),
+                        Err(_) => plain,
+                    };
+                    return (found, plain);
                 }
                 return (found, plain);
             }
         }
         let found = find_found(roots);
-        let plain = top.map_or_else(Vec::new, |top| plain_copies_walked(roots, &found, top));
-        // A list that cannot be written is looked for again at the next walk.
-        let _ = self.save(roots, &found, &plain, now);
+        // The copies go to the file as they are matched and are read back as a set: no list of them is held.
+        let plain = match top {
+            Some(top) => {
+                let wrote = self.write_file(roots, &found, now, &mut |emit| {
+                    plain_copies_each(roots, &found, top, &mut |c, r| emit(&c, &r));
+                });
+                match wrote {
+                    Ok(()) => self.load(roots, now).map(|l| l.2).unwrap_or_default(),
+                    Err(_) => PlainSet::default(),
+                }
+            }
+            None => {
+                // A list that cannot be written is looked for again at the next walk.
+                let _ = self.write_file(roots, &found, now, &mut |_| {});
+                PlainSet::default()
+            }
+        };
         (found, plain)
     }
 
@@ -128,36 +173,47 @@ impl FindCache {
         let _ = crate::replace::replace_private(&self.file, |_| Ok(()));
     }
 
-    fn save(
+    /// Writes the list: the repositories of `found`, then the copies `feed` hands to the function it is given. A name with
+    /// a tab or a line break cannot be written a line each: it is left out (fewer candidates is safe).
+    fn write_file(
         &self,
         roots: &[String],
         found: &Found,
-        plain: &[(String, String)],
-        now: i64,
+        at: i64,
+        feed: &mut dyn FnMut(&mut dyn FnMut(&str, &str)),
     ) -> std::io::Result<()> {
-        // A name with a tab or a line break cannot be written a line each: such a list is not kept.
         let odd = |s: &str| s.contains(['\n', '\t']);
-        if (0..found.len()).any(|i| odd(&found.get(i)))
-            || plain.iter().any(|(c, r)| odd(c) || odd(r))
-        {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
         crate::replace::replace_private(&self.file, |w| {
-            writeln!(w, "{}", head(roots, now))?;
+            writeln!(w, "{}", head(roots, at))?;
+            let mut lines = 0usize;
             for i in 0..found.len() {
-                writeln!(w, "R\t{}", found.get(i))?;
+                let repo = found.get(i);
+                if !odd(&repo) {
+                    writeln!(w, "R\t{repo}")?;
+                    lines += 1;
+                }
             }
-            for (copy, repo) in plain {
-                writeln!(w, "P\t{copy}\t{repo}")?;
+            let mut failed = None;
+            feed(&mut |copy, repo| {
+                if failed.is_none() && !odd(copy) && !odd(repo) {
+                    match writeln!(w, "P\t{copy}\t{repo}") {
+                        Ok(()) => lines += 1,
+                        Err(e) => failed = Some(e),
+                    }
+                }
+            });
+            if let Some(e) = failed {
+                return Err(e);
             }
-            writeln!(w, "E\t{}", found.len() + plain.len())
+            writeln!(w, "E\t{lines}")
         })
     }
 
-    /// The file's list; `None` when it is missing, damaged, an hour old or made under other roots.
+    /// The file's list; `None` when it is missing, damaged, an hour old or made under other roots. The copies are read
+    /// twice, once to count them and check the file, once to make the set, so no vector grows by doubling.
     fn load(&self, roots: &[String], now: i64) -> Option<Loaded> {
-        let file = std::fs::File::open(&self.file).ok()?;
-        let mut lines = std::io::BufReader::new(file).lines();
+        let open = || std::fs::File::open(&self.file).map(std::io::BufReader::new);
+        let mut lines = open().ok()?.lines();
         let first = lines.next()?.ok()?;
         let at: i64 = first
             .strip_prefix("T\t")?
@@ -169,8 +225,9 @@ impl FindCache {
             return None;
         }
         let mut repos = Vec::new();
-        let mut plain = Vec::new();
+        let mut copies = 0usize;
         let mut n_lines = 0;
+        let mut whole = false;
         for line in lines {
             let line = line.ok()?;
             if let Some(repo) = line.strip_prefix("R\t") {
@@ -179,17 +236,32 @@ impl FindCache {
                     repos.push(repo.to_string());
                 }
             } else if let Some(pair) = line.strip_prefix("P\t") {
-                let (copy, repo) = pair.split_once('\t')?;
+                pair.split_once('\t')?;
                 n_lines += 1;
-                if dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                    plain.push((copy.to_string(), repo.to_string()));
-                }
+                copies += 1;
             } else {
                 let n: usize = line.strip_prefix("E\t")?.parse().ok()?;
-                return (n == n_lines).then(|| (at, Found::from_paths(roots, &repos), plain));
+                whole = n == n_lines;
+                break;
             }
         }
-        None
+        if !whole {
+            return None;
+        }
+        let mut plain = PlainBuilder::with_capacity(copies);
+        for line in open().ok()?.lines().skip(1) {
+            let line = line.ok()?;
+            if let Some((copy, repo)) = line.strip_prefix("P\t").and_then(|p| p.split_once('\t')) {
+                if dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                    plain.add(copy, repo);
+                }
+            }
+        }
+        Some((
+            at,
+            Found::from_paths(roots, &repos),
+            plain.finish(Some(self.file.clone())),
+        ))
     }
 }
 
@@ -213,7 +285,8 @@ fn depth(path: &str, root: &str) -> Option<usize> {
 fn update(
     roots: &[String],
     repos: &mut Vec<String>,
-    plain: &mut Vec<(String, String)>,
+    plain: &PlainSet,
+    edit: &mut Edit,
     named: &Named,
     mut top: Option<&mut TopNames>,
 ) -> bool {
@@ -275,7 +348,8 @@ fn update(
         }
         for (folder, repo) in looked {
             let spelled = format!("{real}{}", &folder[root.len()..]);
-            let before = plain.iter().position(|(c, _)| *c == spelled);
+            let before = plain.contains(&spelled) && !edit.removed.contains(&spelled)
+                || edit.added.iter().any(|(c, _)| *c == spelled);
             let in_checkout =
                 std::iter::successors(Some(folder.as_str()), |at| at.rsplit_once('/').map(|p| p.0))
                     .take_while(|at| at.len() > root.len())
@@ -291,12 +365,14 @@ fn update(
                 _ => None,
             };
             match (before, copy) {
-                (Some(i), None) => {
-                    plain.remove(i);
+                (true, None) => {
+                    edit.added.retain(|(c, _)| *c != spelled);
+                    edit.removed.insert(spelled);
                     changed = true;
                 }
-                (None, Some(repo)) => {
-                    plain.push((spelled, repo));
+                (false, Some(repo)) => {
+                    edit.removed.remove(&spelled);
+                    edit.added.push((spelled, repo));
                     changed = true;
                 }
                 _ => {}

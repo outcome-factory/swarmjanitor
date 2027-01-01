@@ -32,6 +32,11 @@ pub struct CandSet {
 }
 
 impl CandSet {
+    /// Room for `n` more candidates, so the keys do not grow by doubling.
+    pub fn reserve(&mut self, n: usize) {
+        self.keys.reserve_exact(n);
+    }
+
     pub fn add_fixed(&mut self, path: &str, tag: u8) {
         self.fixed.push(path);
         self.fixed_tags.push(tag);
