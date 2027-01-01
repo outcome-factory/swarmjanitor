@@ -774,8 +774,13 @@ const SPOOL_AT: usize = 256;
 /// asks a small filter (`contains`) which of the file's own verdicts the spool replaces.
 pub struct Spool {
     buf: Verdicts,
-    file: std::path::PathBuf,
+    /// The cache file the spool lies beside.
+    near: std::path::PathBuf,
+    /// The spool's draft file: removed when the spool is dropped.
+    draft: Option<crate::replace::Draft>,
     out: Option<BufWriter<File>>,
+    /// The file once written and closed, to be copied.
+    done: Option<File>,
     line: Line,
     bits: Vec<u8>,
     written: usize,
@@ -791,8 +796,10 @@ impl Spool {
     pub fn beside(cache: &Path) -> Spool {
         Spool {
             buf: Verdicts::default(),
-            file: cache.with_extension(format!("spool-{}", std::process::id())),
+            near: cache.to_path_buf(),
+            draft: None,
             out: None,
+            done: None,
             line: Line::default(),
             bits: Vec::new(),
             written: 0,
@@ -825,16 +832,15 @@ impl Spool {
             self.bits = vec![0; SPOOL_BITS / 8];
         }
         if self.out.is_none() {
-            // A spool is no state file: it is private, and it is removed when the walk ends.
-            use std::os::unix::fs::OpenOptionsExt;
-            self.out = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&self.file)
-                .ok()
-                .map(BufWriter::new);
+            // A spool is a draft beside the cache that is never renamed: it is removed when the walk ends.
+            if let Ok((draft, file)) = crate::replace::Draft::open(
+                &self.near,
+                &format!("spool-{}", std::process::id()),
+                Some(0o600),
+            ) {
+                self.draft = Some(draft);
+                self.out = Some(BufWriter::new(file));
+            }
         }
         let buf = std::mem::take(&mut self.buf);
         for (path, hit) in buf.iter() {
@@ -862,6 +868,7 @@ impl Spool {
         self.spill();
         if let Some(mut out) = self.out.take() {
             let _ = out.flush();
+            self.done = out.into_inner().ok();
         }
     }
 
@@ -893,18 +900,13 @@ impl Added for Spool {
         }
         line.flush(out)?;
         if self.written > 0 {
-            let mut from = File::open(&self.file).ok()?;
+            use std::io::Seek;
+            let mut from = self.done.as_ref()?;
+            from.rewind().ok()?;
             std::io::copy(&mut from, out).ok()?;
             n += self.written;
         }
         Some(n)
-    }
-}
-
-impl Drop for Spool {
-    fn drop(&mut self) {
-        self.out = None;
-        let _ = std::fs::remove_file(&self.file);
     }
 }
 
@@ -970,6 +972,58 @@ impl Line {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_spool_writes_the_judged_verdicts_to_a_file_and_the_rewrite_replaces_the_old_ones_and_leaves_no_file(
+    ) {
+        let dir = std::env::temp_dir().join(format!("sj-rs-spool-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cache.json");
+        fs::write(
+            &file,
+            "{\"format\":4}\n{\"/a\":{\"old\":7,\"stay\":8,\"gone\":9}}\n",
+        )
+        .unwrap();
+        let mut spool = Spool::beside(&file);
+        let own = |why: &str| {
+            Hit::Own(OwnKeep {
+                keep: why.to_string(),
+                question: 0,
+                print: "p".to_string(),
+                until: 5,
+                extra: Vec::new(),
+            })
+        };
+        // More than the spool holds at once, so some go to its file and some stay held.
+        for n in 0..(SPOOL_AT + 10) {
+            spool.verdicts().put(&format!("/a/new{n}"), own("in use"));
+            spool.settle();
+        }
+        spool.verdicts().put("/a/old", own("fresh"));
+        spool.settle();
+        spool.close();
+        assert_eq!(spool.len(), SPOOL_AT + 11);
+        let r = rewrite_keeping_with(&file, |p| p != "/a/gone", &spool).unwrap();
+        assert_eq!(r.kept, 1 + SPOOL_AT + 11);
+        assert_eq!(r.dropped, 1);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"stay\":8"), "{text}");
+        assert!(
+            !text.contains("\"old\":7") && !text.contains("\"gone\""),
+            "{text}"
+        );
+        assert!(text.contains("\"old\":{\"keep\":\"fresh\""), "{text}");
+        assert_eq!(text.matches("\"keep\":\"in use\"").count(), SPOOL_AT + 10);
+        drop(spool);
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["cache.json"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_cache_with_many_look_keeps_makes_only_the_keeps_its_verdicts_name() {
