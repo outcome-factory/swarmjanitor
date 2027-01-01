@@ -8,4 +8,4 @@
 {"at":"2026-12-20T05:10:00.000Z","check":"split","case":"company","ok":true}
 {"at":"2026-12-20T05:10:00.000Z","check":"split","case":"agent","ok":false}
 {"at":"2026-12-20T05:10:00.000Z","check":"split","case":"session","ok":true}
-{"at":"2026-12-20T05:10:00.000Z","check":"split","case":"rule","ok":false}
+{"at":"2026-12-20T05:10:00.000Z","check":"split","case":"rule","ok":false,"sum":[22,2190266534,369.70000000000005],"log":[22,2190266534,369.7]}

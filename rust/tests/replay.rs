@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 use swarmjanitor::replay::{self, Full, History, Mark};
 
@@ -324,5 +325,115 @@ fn a_lost_start_keeps_the_mark_before_its_walk_ends() {
     fs::remove_file(&file).unwrap();
     assert!(!replay::keep_at_start(&file, &first, Some(&mark_of(&root, 0))).unwrap());
     assert!(!file.exists());
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// A stand-in stream that hands the sink its batches at once and says the history is done.
+fn fake(batches: Vec<(&'static str, u32)>) -> impl Fn(&str, u64, replay::Sink) -> Option<()> {
+    move |_, _, mut sink| {
+        for (path, flags) in &batches {
+            sink(&[(*path, *flags)]);
+        }
+        Some(())
+    }
+}
+
+const HISTORY_DONE: u32 = 0x10;
+
+#[test]
+fn a_replay_from_a_mark_names_the_changed_folder_and_leaves_the_unchanged_one_out() {
+    let open = fake(vec![
+        ("/r/changed", 0),
+        ("/elsewhere/x", 0),
+        ("/r", HISTORY_DONE),
+    ]);
+    let got = replay::history_with(vec!["/r".to_string()], 5, &open).unwrap();
+    assert_eq!(got, vec!["/r/changed".to_string()]);
+    assert!(!got.contains(&"/r/same".to_string()));
+}
+
+#[test]
+fn a_stream_that_cannot_start_is_a_full_walk_that_removes_nothing_unread() {
+    let none = |_: &str, _: u64, _: replay::Sink| -> Option<()> { None };
+    let got = replay::history_with(vec!["/r".to_string()], 5, &none);
+    assert_eq!(got, Err(Full::NoStream));
+    let d = replay::dirty(got, &["/r".to_string()]);
+    assert!(d.rescan);
+    assert_eq!(d.lost, vec!["/r".to_string()]);
+    assert!(d.folders.is_empty());
+}
+
+#[test]
+fn one_root_that_cannot_start_loses_the_whole_history() {
+    let open = |root: &str, _: u64, mut sink: replay::Sink| -> Option<()> {
+        if root == "/bad" {
+            return None;
+        }
+        sink(&[("/ok", HISTORY_DONE)]);
+        Some(())
+    };
+    let got = replay::history_with(vec!["/ok".to_string(), "/bad".to_string()], 5, &open);
+    assert_eq!(got, Err(Full::NoStream));
+}
+
+/// Counts the streams held at once; a drop gives one back.
+struct Held(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_replay_over_many_roots_holds_few_streams_at_once_beside_the_live_watch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    // The process may hold only so many streams: the live watch holds one for each root, so the replay may hold
+    // only a few more at a time (launchd on the dev Mac stopped the 29th replay stream beside 39 live ones).
+    const ROOMS: usize = 2;
+    let held = Arc::new(AtomicUsize::new(0));
+    let h = held.clone();
+    let open = move |_: &str, _: u64, mut sink: replay::Sink| -> Option<Held> {
+        if h.fetch_add(1, Ordering::SeqCst) >= ROOMS {
+            h.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        sink(&[("/r/changed", 0), ("/r", HISTORY_DONE)]);
+        Some(Held(h.clone()))
+    };
+    let roots: Vec<String> = (0..9).map(|_| "/r".to_string()).collect();
+    let got = replay::history_with(roots, 5, &open).unwrap();
+    assert_eq!(got, vec!["/r/changed".to_string()]);
+    assert_eq!(held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn every_root_must_finish_its_history() {
+    // /b never says done: the wait would run out, so a broken history ends it early instead.
+    let broken = |root: &str, _: u64, mut sink: replay::Sink| -> Option<()> {
+        if root == "/a" {
+            sink(&[("/a", 0x01)]);
+        }
+        Some(())
+    };
+    let got = replay::history_with(vec!["/a".to_string(), "/b".to_string()], 5, &broken);
+    assert_eq!(got, Err(Full::MustScanSubDirs));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_real_replay_starts_beside_a_running_stream_and_names_the_changed_folder() {
+    use swarmjanitor::sys::fsevents::{Stream, SINCE_NOW};
+    let (base, root, _) = scene("beside");
+    let live = Stream::start(&root, SINCE_NOW, 1.0, false, Box::new(|_| {}))
+        .expect("a live stream starts");
+    std::thread::sleep(Duration::from_secs(1));
+    let since = swarmjanitor::sys::fsevents::current_event_id();
+    fs::create_dir(Path::new(&root).join("c/d/new")).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let got = replay::history(vec![root.clone()], since);
+    let folders = got.expect("the event stream starts");
+    assert!(folders.contains(&format!("{root}/c/d")), "{folders:?}");
+    drop(live);
     fs::remove_dir_all(&base).unwrap();
 }
