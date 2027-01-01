@@ -1720,10 +1720,11 @@ fn run_inner<W: Write>(
                         ("walk", Value::Str(s.walk)),
                         ("why", Value::Str(s.why)),
                         ("changed", Value::Int(s.dirty.folders.len() as i64)),
+                        ("lostRoots", Value::Int(s.dirty.lost.len() as i64)),
                         ("ms", Value::Int(s.ms as i64)),
                     ]);
                     if let Some(finds) = finds.as_mut() {
-                        if s.dirty.rescan {
+                        if s.dirty.rescan || !s.dirty.lost.is_empty() {
                             finds.outdate();
                         } else if s.walk == "replay" {
                             finds.note_replayed(&s.dirty.folders);
