@@ -116,7 +116,7 @@ fn a_fresh_lock_skips_a_run_and_a_run_adds_its_lines_once_and_frees_the_lock() {
     assert_eq!(
         run(&dir, NOW, &args(&["--scheduled"])),
         [format!(
-            "{{\"at\":\"{at}\",\"status\":\"done\",\"lines\":11,\"ok\":7}}\n"
+            "{{\"at\":\"{at}\",\"status\":\"done\",\"lines\":11,\"ok\":8}}\n"
         )]
     );
     assert!(!dir.join(LOCK_FILE).exists());
