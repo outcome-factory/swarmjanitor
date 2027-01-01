@@ -1,7 +1,7 @@
 //! The hourly checks of Swarm Janitor as one program of its own (no Node): `checks run <name|all> [--dir <settings folder>]
 //! [--hours <n>] [--scheduled]` and `checks install`. Each check appends its lines to `results.jsonl` and the program
 //! prints them. It is a separate process from the watcher, so it adds nothing to the watcher's memory or processor time.
-//! Names: finds-finished, outside, scores, space, help, splits, history-hours.
+//! Names: finds-finished, outside, scores, space, help, history-hours, splits.
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use swarmjanitor::{chk_finds, chk_outside, chk_scores, chk_totals, log};
@@ -12,14 +12,15 @@ const OLD_LABELS: [&str; 2] = [
     "dev.swarmjanitor.finds-finished",
     "dev.swarmjanitor.outside-check",
 ];
+/// In this order: `history-hours` fills the last finished hour, and `splits` then compares that hour with the logs.
 const NAMES: [&str; 7] = [
     "finds-finished",
     "outside",
     "scores",
     "space",
     "help",
-    "splits",
     "history-hours",
+    "splits",
 ];
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -155,5 +156,16 @@ fn main() -> ExitCode {
             eprintln!("usage: checks run <name|all> [--dir <folder>] [--hours <n>] [--scheduled] | checks install");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NAMES;
+
+    #[test]
+    fn the_last_hour_is_filled_before_the_splits_are_compared_with_the_logs() {
+        let at = |n: &str| NAMES.iter().position(|x| *x == n).unwrap();
+        assert!(at("history-hours") < at("splits"));
     }
 }
