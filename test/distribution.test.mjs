@@ -106,6 +106,22 @@ test("the split check adds up each split against the log and writes one line for
 	assert.ok(saved.every((r) => typeof r.ok === "boolean" && typeof r.at === "string"));
 });
 
+test("a window of only stopped programs names their source, agent and session 'program' and all seven splits pass; a folder of unknown source still fails", () => {
+	const NOW = Date.parse("2026-12-28T12:30:00Z");
+	const at = (m) => new Date(NOW - m * 60_000).toISOString();
+	const run = (maker, extra) => {
+		const dir = mkdtempSync(join(tmpdir(), "sj-dist-"));
+		const act = (m, rule, freed) => JSON.stringify({ at: at(m), act: { target: `/tmp/${rule}`, rule, maker, done: true, ...freed, ...extra } });
+		writeFileSync(join(dir, "engine.log"), `${[act(300, "r0", { freedMb: 1 }), act(200, "r1", { freedMb: 100 }), act(150, "r1", { freedMb: 50 })].join("\n")}\n`);
+		checkHours(dir, { now: NOW });
+		return Object.fromEntries(checkSplits(dir, { now: NOW }).map((l) => [l.case, l.ok]));
+	};
+	const proc = run({ type: "process", app: "Browser", company: "Acme" }, { act: "end" });
+	assert.deepEqual(Object.values(proc), TOTAL_SPLITS.map(() => true));
+	const folder = run({ type: "build-cache", app: "Editor", company: "Acme" }, { act: "remove", freedBytes: 5 });
+	assert.equal(folder.source, false);
+});
+
 test("the Swift model's made-up answer is the contract's example, and the view reads only the API", () => {
 	const swift = readFileSync(new URL("../mac/Sources/SwarmJanitorCore/Distribution.swift", import.meta.url), "utf8");
 	const block = swift.split('madeUpCleared = Data("""')[1].split('"""')[0];

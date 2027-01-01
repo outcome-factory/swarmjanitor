@@ -1084,7 +1084,14 @@ pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
                 Some(Json::Str(s)) if s != UNKNOWN => Some(s.clone()),
                 _ => None,
             })
-            .collect();
+            .collect::<Vec<Option<String>>>();
+        // A stopped program has no source, agent or session: the splits name that part "program".
+        let mut parts = parts;
+        if parts[1].as_deref() == Some("process") {
+            for i in [2, 4, 5] {
+                parts[i].get_or_insert_with(|| "program".to_string());
+            }
+        }
         let n = [0, 1, 2].map(|i| plus_value(r.n[i].as_ref()));
         mine.push((parts, n));
     }
