@@ -199,12 +199,19 @@ pub trait Judge {
     /// came back or were refused for want of permission only named). The default removes each in the order given.
     /// As `act_removes`, with `may` asked about each path: why it stays, or `None`. A judge that removes asks it
     /// inside its last check before each delete.
-    fn act_removes_checked(&mut self, goes: Vec<Go>, now: i64, may: &mut MayRemove) -> Vec<String> {
+    /// Each act line goes to `emit` as the act is done, so a walk holds no list of them.
+    fn act_removes_checked(
+        &mut self,
+        goes: Vec<Go>,
+        now: i64,
+        may: &mut MayRemove,
+        emit: &mut dyn FnMut(String),
+    ) {
         let goes = goes
             .into_iter()
             .filter(|g| may(&g.path, g.rule.as_deref()).is_none())
             .collect();
-        self.act_removes(goes, now)
+        self.act_removes(goes, now).into_iter().for_each(emit);
     }
     fn act_removes(&mut self, goes: Vec<Go>, _now: i64) -> Vec<String> {
         let mut lines = Vec::new();
@@ -671,6 +678,8 @@ impl Owned {
                 });
             }
         }
+        // A slice of folders read, judged and dropped leaves free blocks that still count in the footprint.
+        crate::give_back_memory();
     }
 
     /// Writes the file: the keeps that still hold and the verdicts judged. With `keeps` (the walk recorded under its
@@ -1229,6 +1238,7 @@ fn walk_once<W: Write>(
             },
         );
         flush(&mut batch);
+        trace("judge-loop-end");
         judged = owned.judged;
         would_remove = owned.would_remove;
         kept_by_judge = owned.kept;
@@ -1246,9 +1256,12 @@ fn walk_once<W: Write>(
                 }
                 why
             };
-            for line in j.act_removes_checked(std::mem::take(&mut owned.goes), now, &mut may) {
-                log.write_object(&line);
-            }
+            j.act_removes_checked(
+                std::mem::take(&mut owned.goes),
+                now,
+                &mut may,
+                &mut |line| log.write_object(&line),
+            );
             j.note_unmatched(std::mem::take(&mut owned.unmatched));
         }
     }
@@ -1296,9 +1309,7 @@ fn walk_once<W: Write>(
             }
             why
         };
-        for line in j.act_removes_checked(goes, now, &mut may) {
-            log.write_object(&line);
-        }
+        j.act_removes_checked(goes, now, &mut may, &mut |line| log.write_object(&line));
     }
     would_remove -= held_back;
     kept_by_judge += held_back;
@@ -1336,6 +1347,7 @@ fn walk_once<W: Write>(
         ),
         _ => None,
     };
+    trace("cache-written");
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
     // A switch to Node during the walk leaves the file to Node.
     if let Some(dir) = status_dir.as_deref().filter(|d| {
@@ -1343,6 +1355,7 @@ fn walk_once<W: Write>(
     }) {
         status.write(dir, now_ms(), &crate::clean::tree_bytes);
     }
+    trace("status-written");
     let by_reason = render_reasons(&reasons);
     let removed = crate::report::acts_counted().saturating_sub(acts0);
     let mut line = vec![

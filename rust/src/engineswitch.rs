@@ -20,6 +20,11 @@ pub fn forbid_acts() {
     ACTS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// True in a measuring run: the checks before a removal run as live, and the delete itself does nothing.
+pub fn acts_off() -> bool {
+    ACTS_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub const LEASE_FILE: &str = "act.lease";
 /// A lease older than this is stale, whatever process id it holds.
 pub const LEASE_STALE: Duration = Duration::from_secs(5 * 60);
