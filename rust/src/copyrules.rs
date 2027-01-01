@@ -6,7 +6,7 @@
 //! engine never does, so such a folder is kept and says so. The `worktrees` and `plain-copies` kinds need the same
 //! git status and a commit lookup, so they keep their folder (`rulejudge::gate_folder`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
@@ -53,48 +53,72 @@ pub fn inspect(path: &str, cutoff: i64, uid: u32) -> Result<Seen, String> {
     let mut seen = Seen::default();
     // A file with several names takes its space once, and frees it only when every name is inside the folder.
     let mut linked: HashMap<u64, (u64, u64, u64)> = HashMap::new();
-    let mut stack = vec![(std::path::PathBuf::from(path), top.clone(), false)];
-    while let Some((at, st, in_git)) = stack.pop() {
-        if changed_all(&st) >= cutoff {
-            crate::due::note(changed_all(&st), cutoff);
-            return Err(TOO_YOUNG.into());
-        }
-        if st.dev() != top.dev() {
-            return Err("holds another volume".into());
-        }
-        if st.uid() != uid {
-            return Err(OTHER_USERS_FILE.into());
-        }
-        let size = st.blocks() * 512;
-        if st.nlink() < 2 || st.is_dir() {
-            seen.bytes += size;
-        } else {
-            linked.entry(st.ino()).or_insert((size, 0, st.nlink())).1 += 1;
-        }
-        if !st.is_dir() {
-            continue;
-        }
-        let names: Vec<String> = fs::read_dir(&at)
-            .map_err(|_| unreadable())?
-            .map(|e| e.map(|e| e.file_name().to_string_lossy().to_string()))
-            .collect::<Result<_, _>>()
-            .map_err(|_| unreadable())?;
-        let lower: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
-        let base = at.file_name().map(|n| n.to_string_lossy().to_lowercase());
-        if !in_git
-            && base.as_deref() != Some(".git")
-            && BARE_PARTS.iter().all(|n| lower.contains(*n))
-        {
-            seen.bares += 1;
-        }
-        for n in names {
-            let is_git = n.to_lowercase() == ".git";
-            if is_git {
-                seen.checkouts += 1;
+    // Each folder on the way down holds only its open listing, read one entry at a time: a scratch folder of 100,000
+    // entries never becomes a list of paths and names.
+    struct Level {
+        rd: fs::ReadDir,
+        in_git: bool,
+        dot_git: bool,
+        parts: u8,
+    }
+    let mut open: Vec<Level> = Vec::new();
+    let mut entered = Some((std::path::PathBuf::from(path), top.clone(), false));
+    loop {
+        if let Some((at, st, in_git)) = entered.take() {
+            if changed_all(&st) >= cutoff {
+                crate::due::note(changed_all(&st), cutoff);
+                return Err(TOO_YOUNG.into());
             }
-            let child = at.join(&n);
-            let m = fs::symlink_metadata(&child).map_err(|_| unreadable())?;
-            stack.push((child, m, in_git || is_git));
+            if st.dev() != top.dev() {
+                return Err("holds another volume".into());
+            }
+            if st.uid() != uid {
+                return Err(OTHER_USERS_FILE.into());
+            }
+            let size = st.blocks() * 512;
+            if st.nlink() < 2 || st.is_dir() {
+                seen.bytes += size;
+            } else {
+                linked.entry(st.ino()).or_insert((size, 0, st.nlink())).1 += 1;
+            }
+            if st.is_dir() {
+                let rd = fs::read_dir(&at).map_err(|_| unreadable())?;
+                let dot_git = at
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(".git"));
+                open.push(Level {
+                    rd,
+                    in_git,
+                    dot_git,
+                    parts: 0,
+                });
+            }
+        }
+        let Some(level) = open.last_mut() else { break };
+        match level.rd.next() {
+            None => {
+                let done = open.pop().expect("a level is open");
+                // A bare repository outside any git folder: its own parts sit side by side.
+                if !done.in_git && !done.dot_git && done.parts == 0b111 {
+                    seen.bares += 1;
+                }
+            }
+            Some(Err(_)) => return Err(unreadable()),
+            Some(Ok(e)) => {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                for (bit, part) in BARE_PARTS.iter().enumerate() {
+                    if name == *part {
+                        level.parts |= 1 << bit;
+                    }
+                }
+                let is_git = name == ".git";
+                if is_git {
+                    seen.checkouts += 1;
+                }
+                let child = e.path();
+                let m = fs::symlink_metadata(&child).map_err(|_| unreadable())?;
+                entered = Some((child, m, level.in_git || is_git));
+            }
         }
     }
     for (size, names, nlink) in linked.values() {
