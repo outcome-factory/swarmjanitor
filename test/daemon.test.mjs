@@ -15,7 +15,7 @@ import { JUDGE_KINDS } from "../src/judge.mjs";
 import { RULES_DIR, loadRules, rulesFile } from "../src/rules.mjs";
 import { statusFile } from "../src/status.mjs";
 import { historyFile, readHistory } from "../src/history.mjs";
-import { OVER_CODE, backstopRoots, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
+import { OVER_CODE, backstopRoots, causeFile, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 import { get } from "./_lib/openapi.mjs";
 
@@ -137,6 +137,9 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	const verdict = join(home, ".swarmjanitor", "verdict");
 	assert.equal(verdictFile(join(home, ".swarmjanitor")), verdict);
 	assert.match(readFileSync(verdict, "utf8"), /^(hot|cool)\n$/);
+	// The cause sits beside it: a word while hot, empty while cool.
+	const hotNow = readFileSync(verdict, "utf8") === "hot\n";
+	assert.match(readFileSync(causeFile(join(home, ".swarmjanitor")), "utf8"), hotNow ? /^(memory|processor|both)\n$/ : /^$/);
 	utimesSync(verdict, 0, 0);
 	await waitFor(() => statSync(verdict).mtimeMs > 0);
 	// The self line comes at the start and then each minute.

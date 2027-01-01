@@ -351,10 +351,10 @@ export function cpuSampler(read = cpus) {
  * ms, at }` (`at`: what `where()` says the loop is in), its flag is cleared, `onHung(loop)` is called so the daemon cuts
  * the walk, and the next loop starts on its own clock. What the abandoned run gives later is dropped. While `idle()` is true (another engine cleans) no look or judge loop starts. Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
  */
-export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, onHung = () => {}, where = () => null, stopped = () => false, idle = () => false, now = Date.now, cpuMs = ownCpuMs, marks = MARKS, log = () => {} }) {
+export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, onCause = () => {}, onHung = () => {}, where = () => null, stopped = () => false, idle = () => false, now = Date.now, cpuMs = ownCpuMs, marks = MARKS, log = () => {} }) {
 	// A walk that began less than 15 minutes ago saw the disk as it is: a low disk at the first tick is no new crossing.
 	const walked = lastSlowAt !== null && now() - lastSlowAt < marks.slowEveryMs;
-	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), slowSince: null, reading: null, verdict: null, lastVerdictAt: -Infinity };
+	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), slowSince: null, reading: null, verdict: null, cause: undefined, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
 	// Each loop run has a number; the watch bumps it when it ends a hung run, so that run's late end changes nothing.
 	const run = { fast: 0, slow: 0 };
@@ -512,6 +512,16 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			if (coolLine && verdict === "cool" && t - coolLine.at >= (marks.coolLogHoldMs ?? MARKS.coolLogHoldMs)) {
 				log(coolLine.line);
 				coolLine = null;
+			}
+			// The cause while hot: memory, processor or both; null while cool.
+			const cause = !(memHot || cpuHot) ? null : memHot && cpuHot ? "both" : memHot ? "memory" : "processor";
+			if (cause !== state.cause) {
+				state.cause = cause;
+				try {
+					onCause(cause);
+				} catch (e) {
+					log({ verdict, error: String(e?.message ?? e), class: errorClass("verdict", e) });
+				}
 			}
 			if (verdict !== state.verdict || t - state.lastVerdictAt >= marks.verdictEveryMs) {
 				if (verdict === "cool" && state.verdict === "hot") coolLine = { at: t, line: { verdict, was: "hot", memory: reading.pressure ?? null, cpuPct: reading.cpuPct } };
