@@ -1574,7 +1574,14 @@ fn outside_numbers(
     n[PROCESSOR_RECOVERED] =
         Some(js_round(sum_of(gone_ends.iter().map(|&i| get(act(i), "freedCpuPct"))) * 10.0) / 10.0);
     n[HOT_TIMES] = Some(spells as f64);
-    Ok((n, usage.map(|u| u.life_sec).filter(|&s| s > 0.0)))
+    // `ps` is read after the window of `window_sec` that follows `now`, so the run time it gives is of that later
+    // moment: the engine's start is `now` less the run time of `now`, and the window is taken off.
+    Ok((
+        n,
+        usage
+            .map(|u| u.life_sec - u.window_sec.max(0.0))
+            .filter(|&s| s > 0.0),
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2596,6 +2603,38 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_with_a_first_walk_and_no_line_yet_reads_the_running_engine_on_both_sides() {
+        // `ps` answers after the reading window (60 s): its run time of 16 minutes is of that later moment, so the
+        // engine started 15 minutes before the check. The old engine's line of 16 minutes ago is not of this engine.
+        let dir = setup("firstwalk");
+        add_lines(
+            &dir,
+            "rust.log",
+            &[
+                self_line(30, 40.0, 46.0, 2.03),
+                self_line(16, 40.0, 46.0, 2.03),
+            ],
+        );
+        let probes = Fake {
+            usage: Some(Usage {
+                rss_mb: 20.0,
+                footprint_mb: 10.0,
+                peak_mb: 11.0,
+                window_cpu_sec: 21.0,
+                window_sec: 60.0,
+                life_cpu_sec: 340.0,
+                life_sec: 960.0,
+            }),
+            ..fake()
+        };
+        let r = check(&dir, &probes);
+        assert_eq!(by(&r, "processor-used").outside, Some(35.42));
+        assert_eq!(by(&r, "processor-used").rust, Some(35.42));
+        assert!(by(&r, "processor-used").ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn after_a_restart_each_self_line_counts_for_the_time_it_covers() {
         // The engine ran 9 minutes and wrote no line while its first walk ran: the first line holds 90 percent of the
         // 7 minutes before it, the second 2 percent of the minute after. The share over the run is 79, not the mean 46.
@@ -2615,8 +2654,8 @@ mod tests {
                 peak_mb: 11.0,
                 window_cpu_sec: 9.0,
                 window_sec: 60.0,
-                life_cpu_sec: 426.6,
-                life_sec: 540.0,
+                life_cpu_sec: 474.0,
+                life_sec: 600.0,
             }),
             ..fake()
         };
