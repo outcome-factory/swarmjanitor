@@ -418,11 +418,9 @@ export async function ensurePrograms({ home, dir = settingsDir(home), root, auto
 		}
 		// A new engine binary starts under its own label; a program that was only missing needs no restart.
 		if (missing.includes("swarmjanitor-rs") || missing.length === 0) {
-			try {
-				kickstart(RUST_LABEL, { launchctl, uid, restart: true });
-			} catch {}
+			restartRust(dir, { launchctl, uid, alive: isAlive, now });
 		}
-	}
+	} else if (existsSync(join(dir, "rust-restart.json"))) restartRust(dir, { launchctl, uid, alive: isAlive, now });
 	const job = await ensureRustJob({ home, dir, root, auto, launchctl, uid, wait });
 	changes.push(...job.changes);
 	problems.push(...job.problems);
@@ -668,6 +666,36 @@ function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < MARKS.slowEveryMs);
 }
 
+/** A Rust walk recorded this long ago is taken as hung: the engine is restarted for new code. A full pass takes about 24 minutes. */
+export const RUST_WALK_LIMIT_MS = 60 * 60_000;
+
+/** True while the Rust engine records a walk (`walkSince` in rust-walk.json, written by rust/src/walkmark.rs) under the limit old and its process lives. */
+function rustWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
+	const rec = readJsonChecked(join(dir, "rust-walk.json")).value;
+	return Boolean(rec && Number.isFinite(rec.pid) && alive(rec.pid) && Number.isFinite(rec.walkSince) && now - rec.walkSince >= 0 && now - rec.walkSince < RUST_WALK_LIMIT_MS);
+}
+
+/**
+ * Restarts the Rust engine for a new binary, unless it walks: then a mark (rust-restart.json) says a restart is due, and the first
+ * later run that finds no walk (or one past the limit) restarts it once and clears the mark. Never throws. True when it restarted.
+ */
+function restartRust(dir, { launchctl, uid, alive, now }) {
+	const mark = join(dir, "rust-restart.json");
+	if (rustWalking(dir, { alive, now })) {
+		try {
+			writeJson(mark, { at: now });
+		} catch {}
+		return false;
+	}
+	try {
+		rmSync(mark, { force: true });
+	} catch {}
+	try {
+		kickstart(RUST_LABEL, { launchctl, uid, restart: true });
+	} catch {}
+	return true;
+}
+
 export const FAILS_BEFORE_ROLLBACK = 3;
 
 /** The dry start: loads the engine of `commit` from a copy of it in a temp folder, and returns the fault text or null. */
@@ -772,9 +800,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		if (rust.built) {
 			changes.push("built the Rust engine");
 			// Its own job, never the Node engine's: a new binary starts under the same label.
-			try {
-				kickstart(RUST_LABEL, { launchctl, uid, restart: true });
-			} catch {}
+			restartRust(dir, { launchctl, uid, alive, now });
 			// One line in results.jsonl for each update of the Rust engine: did the new binary still read the same folders?
 			let commit = installed ?? "unknown";
 			try {
@@ -783,6 +809,8 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			const { asked } = updateCheck({ dir, commit, readFolders, now: () => now });
 			if (asked) early.push("the new Rust engine could not read a folder it read before: a permission question may have appeared");
 		}
+		// A restart that waited for a walk to end: once, by the first run that finds no walk.
+		else if (existsSync(join(dir, "rust-restart.json"))) restartRust(dir, { launchctl, uid, alive, now });
 		// No Rust binary and a build that failed: the setting names the Node engine once, so something cleans. A last good binary keeps the setting.
 		if (rust.problem && !existsSync(rustBinary(root)) && readSetting(dir, "engine") !== "node") {
 			try {

@@ -25,7 +25,7 @@ It runs on macOS only: on any other system every command prints `not supported` 
 - **`swarmjanitor update`** moves the installed git checkout to the newest release, never to a merge between two releases. It
   restarts the engine through launchd, after building the probe again, whenever a file the Node engine runs differs between the code it started from
   (`engine.json` beside its lock) and the installed copy. While the engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
-  is left running, and a later run restarts it once the walk ends. Nothing else restarts it for new code, so one release is one restart. The update job runs it with `--auto` every 5 minutes, which does nothing unless
+  is left running, and a later run restarts it once the walk ends. The Rust engine has the same guard: it records its walk start in `rust-walk.json`, and an update that builds a new Rust binary leaves it running while that walk is under 60 minutes old (a full pass takes about 24), then restarts it once in a later run; a walk past 60 minutes counts as hung and is restarted. Nothing else restarts it for new code, so one release is one restart. The update job runs it with `--auto` every 5 minutes, which does nothing unless
   `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. Each merge to main that changes what an installed copy runs
   (`src/`, `bin/`, `mac/` except its tests, `rust/` except its tests, `package.json`, `ops/error-tickets.mjs`; one list, `ops/release.mjs`) is released at once by
   `.github/workflows/release.yml`, with the next version after the newest release tag; a merge of only words, tests or CI files makes none. Two merges
