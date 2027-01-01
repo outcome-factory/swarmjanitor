@@ -825,7 +825,16 @@ impl Spool {
             self.bits = vec![0; SPOOL_BITS / 8];
         }
         if self.out.is_none() {
-            self.out = File::create(&self.file).ok().map(BufWriter::new);
+            // A spool is no state file: it is private, and it is removed when the walk ends.
+            use std::os::unix::fs::OpenOptionsExt;
+            self.out = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&self.file)
+                .ok()
+                .map(BufWriter::new);
         }
         let buf = std::mem::take(&mut self.buf);
         for (path, hit) in buf.iter() {
