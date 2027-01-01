@@ -12,6 +12,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import { ruleFacts } from "./facts.mjs";
+import { tempMaker } from "./temp-makers.mjs";
 
 export const UNKNOWN = "unknown";
 export const TYPES = ["test folder", "work folder", "session scratch", "package cache", "browser copy", "process"];
@@ -55,6 +56,9 @@ const NAMED_BY_FOLDER = new Set(["worktrees", "session-scratch"].map((n) => rule
 const BOARD_RULES = new Set(["finished-board-runs", "listed-run-folders", "closed-ticket-folders"].map((n) => ruleFacts(n).name));
 
 /** The kinds that no owner reader names: a tool of no known kind made them, so agent and session read "other tool" (one row for each kind, not for each folder). */
+/** The rules whose folders a test run leaves in the temp folder. */
+const TEMP_MAKER_RULES = new Set(["test-folders", "dead-test-runs", "temp-entries", "private-tmp-folders", "temp-clones"]);
+
 const OTHER_TOOL = "other tool";
 const UNNAMED_KINDS = new Set(["no-rule-folder", "uv-cache-entries", "temp-clones", "private-tmp-folders", "temp-entries"]);
 
@@ -71,7 +75,7 @@ const readerOf = (agent) => (typeof agent === "string" ? agent.replace(/ \d+$/, 
  * agent, session }`: `agent` and `session` are what the judge's verdict carries (the owner reader that named the
  * session, and its id). `source` reads the folder's git remote (injectable for tests).
  */
-export function makerOf({ subject = "folder", path, command, rule, agent, session, boardRoots } = {}, { source = gitSource } = {}) {
+export function makerOf({ subject = "folder", path, command, rule, agent, session, boardRoots } = {}, { source = gitSource, tempIndex = null } = {}) {
 	const subjectIsProcess = subject === "process";
 	const type = subjectIsProcess ? "process" : (MAKER_TYPES[rule] ?? UNKNOWN);
 	const text = (subjectIsProcess ? command : path) ?? "";
@@ -82,7 +86,10 @@ export function makerOf({ subject = "folder", path, command, rule, agent, sessio
 	// With no owner reader, a folder a board made names its run: agent board, session the folder name.
 	const byBoard = isFolder && !reader && (BOARD_RULES.has(rule) || underRoot(path, boardRoots));
 	const named = isFolder && (byBoard || NAMED_BY_FOLDER.has(rule)) ? basename(path) : null;
-	const from = found ?? (reader && reader.app !== UNKNOWN ? reader : null) ?? APPS.find((e) => e.fallback && hit(e)) ?? null;
+	const listed = found ?? (reader && reader.app !== UNKNOWN ? reader : null) ?? APPS.find((e) => e.fallback && hit(e)) ?? null;
+	// A test or temp folder no list entry names: the one repository whose own tests use its name made it.
+	const byTests = !listed && isFolder && TEMP_MAKER_RULES.has(rule) ? tempMaker(basename(path), tempIndex) : null;
+	const from = listed ?? (byTests ? { app: byTests.name, company: UNKNOWN } : null);
 	return {
 		app: from?.app ?? UNKNOWN,
 		company: from?.company ?? UNKNOWN,
