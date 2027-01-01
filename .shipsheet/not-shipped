@@ -1,0 +1,24 @@
+# Files an installed copy does not run. A merge that changes only these makes no release and needs no change note.
+# test/release.test.mjs keeps this list equal to the complement of NODE_ENGINE and the Rust inputs in ops/release.mjs.
+.github/**
+.gitignore
+.shipsheet/**
+AGENTS.md
+LICENSE
+README.md
+docs/*.md
+docs/api/scorecard.md
+docs/rust-experiments/**
+mac/Tests/**
+ops/ci-scope.mjs
+ops/fuzz-engines.mjs
+ops/node-tests.mjs
+ops/outside-check.mjs
+ops/release.mjs
+ops/pressure-compare.mjs
+ops/score-check.mjs
+ops/transcriptloop.mjs
+rust/tests/**
+scripts/**
+site/**
+test/**
