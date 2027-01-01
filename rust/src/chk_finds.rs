@@ -360,16 +360,7 @@ struct Spell {
 /// The spells of `kind` that touch [from, to), oldest first; of two spells whose start and end are each within 2
 /// seconds, one (both engines saw it).
 fn spell_points(lines: &[Json], kind: &str, from: f64, to: f64) -> Vec<Spell> {
-    let key = format!("{kind}Spell");
-    let mut ps: Vec<Spell> = lines
-        .iter()
-        .filter_map(|l| l.get(&key).filter(|s| truthy(Some(s))))
-        .map(|s| Spell {
-            s: parse_time(s.get("start")),
-            e: parse_time(s.get("end")),
-        })
-        .filter(|p| p.s.is_finite() && p.e.is_finite() && p.s < to && p.e >= from)
-        .collect();
+    let mut ps = raw_spells(lines, kind, from, to);
     ps.sort_by(|a, b| a.s.partial_cmp(&b.s).unwrap_or(std::cmp::Ordering::Equal));
     let mut kept: Vec<Spell> = Vec::new();
     for p in ps {
@@ -383,6 +374,20 @@ fn spell_points(lines: &[Json], kind: &str, from: f64, to: f64) -> Vec<Spell> {
         }
     }
     kept
+}
+
+/// Every spell of `kind` that touches [from, to), as the logs hold it, twins kept (the plain sum reads them all).
+fn raw_spells(lines: &[Json], kind: &str, from: f64, to: f64) -> Vec<Spell> {
+    let key = format!("{kind}Spell");
+    lines
+        .iter()
+        .filter_map(|l| l.get(&key).filter(|s| truthy(Some(s))))
+        .map(|s| Spell {
+            s: parse_time(s.get("start")),
+            e: parse_time(s.get("end")),
+        })
+        .filter(|p| p.s.is_finite() && p.e.is_finite() && p.s < to && p.e >= from)
+        .collect()
 }
 
 /// The hours of [from, to) that hold a line or that a spell spans.
@@ -578,7 +583,12 @@ pub fn panel_values(lines: &[Json], from: f64, to: f64) -> Values {
         .sum();
 
     // Hot time: the spells cut to the window, joined where they overlap.
-    let mut spans: Vec<(f64, f64)> = spells
+    // Every spell of both logs, twins too: a twin that ends a little later adds its seconds, as the plain sum does.
+    let every: Vec<Spell> = raw_spells(lines, "memory", from, to)
+        .into_iter()
+        .chain(raw_spells(lines, "cpu", from, to))
+        .collect();
+    let mut spans: Vec<(f64, f64)> = every
         .iter()
         .map(|p| (js_max(p.s, from), js_min(p.e, to)))
         .filter(|(s, e)| e > s)
@@ -1254,6 +1264,39 @@ mod tests {
         std::fs::write(dir.join("engine.log"), lines[1..].join("\n") + "\n").unwrap();
         let bare = compare_help(&dir, now, "6h").unwrap();
         assert!(bare.iter().filter(|r| r.case != "hot-time").all(|r| !r.ok));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two logs hold the same hot spell, the second ending 1.5 seconds later: both sums read 3602 seconds.
+    #[test]
+    fn twin_spells_give_the_same_hot_time() {
+        let now: i64 = 1_798_113_600_000;
+        let h = HOUR;
+        let at = |ms: i64| iso(ms);
+        let act = format!("{{\"at\":\"{}\",\"act\":{{\"act\":\"remove\",\"subject\":\"folder\",\"rule\":\"test-folders\",\"target\":\"/w/a\",\"done\":true,\"freedBytes\":2000000000,\"maker\":{{\"company\":\"Co\",\"source\":\"s/a\"}}}}}}", at(now - 3 * h));
+        let (s, e) = (now - 5 * h, now - 4 * h);
+        let node = format!(
+            "{{\"at\":\"{}\",\"memorySpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}",
+            at(e),
+            at(s),
+            at(e)
+        );
+        let light = format!(
+            "{{\"at\":\"{}\",\"memorySpell\":{{\"start\":\"{}\",\"end\":\"{}\"}}}}",
+            at(e + 1500),
+            at(s),
+            at(e + 1500)
+        );
+        let dir = std::env::temp_dir().join(format!("help-twin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("engine.log"), format!("{act}\n{node}\n")).unwrap();
+        std::fs::write(dir.join("rust.log"), format!("{light}\n")).unwrap();
+        let got = compare_help(&dir, now, "6h").unwrap();
+        let hot = got.iter().find(|r| r.case == "hot-time").unwrap();
+        assert_eq!(hot.plain, Some(Val::Num(3602.0)));
+        assert_eq!(hot.panel, Some(Val::Num(3602.0)));
+        assert!(hot.ok, "{hot:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
