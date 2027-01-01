@@ -127,7 +127,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: outcome-factory/shipsheet@3efd0b7962157cd5ed758afae704f46aa5d7a5b6
+      - uses: outcome-factory/shipsheet@b2c81a6dd3fd325e35296dd31c1b1897a745c55a
         with:
           mode: check
 
