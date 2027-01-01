@@ -290,6 +290,9 @@ export function readTotals(dir, { days = 30, now = Date.now() } = {}) {
 	return out;
 }
 
+/** The part a stopped program (type `process`) counts as in the source, agent and session splits when it has none. */
+const PROGRAM = "program";
+
 /** The splits of the dashboard, each a field of a cleared line. */
 export const SPLITS = ["app", "type", "source", "company", "agent", "session", "rule"];
 
@@ -307,7 +310,9 @@ export function clearedLines(dir, { period = "7d", now = Date.now() } = {}) {
 	for (const [hour, app, company, type, source, agent, session, rule, count, bytes, mb, kept] of t.rows) {
 		if (!keep(hour)) continue;
 		const at = new Date(hourStart(hour)).toISOString();
-		const line = { app: part(app), type: part(type), source: part(source), company: part(company), agent: part(agent), session: part(session), rule: part(rule), what: null, reason: null };
+		// A stopped program has no source, agent or session: the splits name that part "program".
+		const own = (v) => part(v) ?? (part(type) === "process" ? PROGRAM : null);
+		const line = { app: part(app), type: part(type), source: own(source), company: part(company), agent: own(agent), session: own(session), rule: part(rule), what: null, reason: null };
 		if (count) items.push({ at, outcome: "cleared", count, bytes, memoryMb: mb, ...line });
 		if (kept) items.push({ at, outcome: "left", count: kept, bytes: 0, memoryMb: 0, ...line });
 	}
