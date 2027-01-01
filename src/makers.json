@@ -74,6 +74,7 @@
 		{ "match": "/\\.docker|docker\\.app|(^|/)docker( |$)", "app": "Docker", "company": "Docker" },
 		{ "match": "(^|/)(vitest|jest)( |$)", "app": "Node test runner", "company": "OpenJS Foundation" },
 		{ "match": "^/(private/)?tmp/(ofc|ofe-r|hk/of|rv[0-9]+|oss[0-9]+r)(/|$)", "app": "Outcome Factory", "company": "Outcome Factory" },
+		{ "match": "/(T|tmp)/sj-[^/]+(/|$)", "app": "Swarm Janitor", "company": "Outcome Factory" },
 		{ "match": "^/(private/)?tmp/sb(/|$)", "app": "Test sandbox", "company": "unknown" },
 		{ "match": "/cdp-[^/]+(/|$)", "app": "Chrome", "company": "Google" },
 		{ "match": "/\\.outcome-factory(/|$)", "app": "Outcome Factory", "company": "Outcome Factory", "fallback": true },
