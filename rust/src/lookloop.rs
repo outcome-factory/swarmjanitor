@@ -467,9 +467,15 @@ impl LookSource {
 
     /// The boards' records, read only when a process of the list is under a board's run folders. A board that cannot be
     /// read leaves the list empty, and the rules that need a board then keep.
-    fn read_boards(&self, all: &[Process]) -> Vec<crate::owners::board::Board> {
+    fn read_boards(
+        &self,
+        all: &[Process],
+    ) -> (
+        Vec<crate::owners::board::Board>,
+        Option<std::rc::Rc<crate::owners::board::BoardOwner>>,
+    ) {
         if let Some(b) = &self.fixed_boards {
-            return b.clone();
+            return (b.clone(), None);
         }
         let used = self.boards.iter().any(|b| {
             all.iter().any(|p| {
@@ -480,16 +486,28 @@ impl LookSource {
             })
         });
         if !used {
-            return Vec::new();
+            return (Vec::new(), None);
         }
-        let mut out = Vec::new();
-        for b in &self.boards {
-            match crate::owners::board::Board::from_file(&b.db, &b.worktrees, b.work.as_deref()) {
-                Ok(board) => out.push(board),
-                Err(_) => return Vec::new(),
-            }
-        }
-        out
+        // The records go into hashes as each row is read: the boards keep their folders and no row, so a look holds
+        // the bytes of the hashes once, never of the rows, and no step copies them.
+        let files: Vec<(&str, &str, Option<&str>)> = self
+            .boards
+            .iter()
+            .map(|b| (b.db.as_str(), b.worktrees.as_str(), b.work.as_deref()))
+            .collect();
+        let Ok(owner) = crate::owners::board::BoardOwner::from_files(&files) else {
+            return (Vec::new(), None);
+        };
+        let bare = self
+            .boards
+            .iter()
+            .map(|b| crate::owners::board::Board {
+                worktrees: b.worktrees.clone(),
+                work: b.work.clone(),
+                ..Default::default()
+            })
+            .collect();
+        (bare, Some(std::rc::Rc::new(owner)))
     }
 
     /// What the rules' finds and the rule judge read. A part this loop does not read yet stays unread, and the rule
@@ -511,7 +529,7 @@ impl LookSource {
         let jobs = self
             .paths()
             .and_then(|p| crate::owners::headless::jobs(&p.headless_dir));
-        let boards = self.read_boards(all);
+        let (boards, board_owner) = self.read_boards(all);
         let hot = mem_hot || cpu_hot;
         let open_files = if hot && !self.conf.off.contains("idle-tool-servers") {
             self.tool_server_files(all)
@@ -546,6 +564,7 @@ impl LookSource {
             user_apps: self.conf.user_apps.clone(),
             quiet_ms: self.quiet.borrow_mut().look(all, now),
             boards,
+            board_owner,
             off: self.conf.off.clone(),
             never_touch_set: self.never_touch_set,
             never_lists: self.conf.never_touch.clone(),
