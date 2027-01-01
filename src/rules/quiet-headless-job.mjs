@@ -1,6 +1,6 @@
 /**
  * src/rules/quiet-headless-job.mjs — a headless agent job (a session a program started, by its session file) that
- * wrote no output to its transcript for `quietMinutes` and runs for no live board run. A board run that is live
+ * wrote no output to its transcript for `quietMinutes` and runs for no live board run; while CPU or memory is hot, a job whose board run is over goes at once, quiet or not. A board run that is live
  * keeps its job however quiet it is; with no board set, no job is known to be free of one, so every job is kept.
  */
 
@@ -27,6 +27,16 @@ function headlessJobs(dir) {
 	return out;
 }
 
+/** True when the board says the run that owns `cwd` is over (done, failed or cancelled). False when unknown or unreadable. */
+function runOver(cwd, boards) {
+	if (!cwd || !boards?.length) return false;
+	try {
+		return [boardOwner({ boards })({ path: cwd })].flat()[0] === "yes";
+	} catch {
+		return false;
+	}
+}
+
 /** Keeps a job a live board run owns, and every job when no board is set or a board cannot be read. */
 function noLiveBoardRun({ cwd, boards }) {
 	if (!boards?.length) return "no board is set, so a live board run cannot be ruled out";
@@ -49,11 +59,13 @@ export default {
 				const { id, cwd } = jobs.get(p.pid);
 				const folder = cwd ? join(historyDir, claudeScratchName(cwd)) : null;
 				const wrote = folder ? Math.max(mtime(join(folder, `${id}.jsonl`)), mtime(join(folder, id))) : 0;
-				return { ...p, sessionId: id, cwd, boards, quietMs: now - Math.max(p.started ?? now, wrote) };
+				return { ...p, sessionId: id, cwd, boards, runOver: runOver(cwd, boards), quietMs: now - Math.max(p.started ?? now, wrote) };
 			});
 	},
 	checks: [noLiveBoardRun],
-	idle({ quietMs }, { quietMinutes }) {
+	idle({ quietMs, runOver, look }, { quietMinutes }) {
+		// A machine held for heat (CPU or memory) does not wait for a cancelled run's agent to go quiet: its run is over.
+		if (runOver && (look?.cpuHot || look?.memHot)) return null;
 		return quietMs >= quietMinutes * 60_000 ? null : `it wrote output within ${quietMinutes} minutes`;
 	},
 };
