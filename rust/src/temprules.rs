@@ -4,6 +4,7 @@
 //! checks in the Node order (`judge_temp_entry`). The age and git answers are read by the caller, as for the board
 //! folders. A state that cannot be read (a look nobody took, open files, processes, a walk that fails) keeps the entry.
 
+use crate::packed::Packed;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -114,6 +115,37 @@ pub fn list_entries(
     s: &ListSpec,
     take: &mut dyn FnMut(Vec<String>) -> Vec<String>,
 ) -> Vec<TempEntry> {
+    list_entries_packed(s, &mut |rest| {
+        take(rest.sorted().map(String::from).collect())
+    })
+}
+
+/// The names in `names` (sorted) that a pass takes: as `window`, with no copy of the names as strings.
+pub fn window_packed(names: &Packed, per_pass: usize, next: &mut usize) -> Vec<String> {
+    let n = names.len();
+    if per_pass == 0 || n <= per_pass {
+        return names.sorted().map(String::from).collect();
+    }
+    let from = *next % n;
+    *next = from + per_pass;
+    let end = (*next).min(n);
+    let wrap = (*next).saturating_sub(n);
+    let mut out: Vec<String> = names
+        .sorted()
+        .skip(from)
+        .take(end - from)
+        .map(String::from)
+        .collect();
+    out.extend(names.sorted().take(wrap.min(n)).map(String::from));
+    out
+}
+
+/// As `list_entries`, with the unlisted names held packed, not as a string each: a folder of 40,000 entries holds
+/// about 2 MB for a moment, not the several copies of each name a `Vec<String>` sorted and split would.
+pub fn list_entries_packed(
+    s: &ListSpec,
+    take: &mut dyn FnMut(&Packed) -> Vec<String>,
+) -> Vec<TempEntry> {
     if s.root.is_empty() || (s.prefixes.is_empty() && !s.unlisted) {
         return Vec::new();
     }
@@ -130,10 +162,10 @@ pub fn list_entries(
     let Ok(rd) = fs::read_dir(&real) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
+    let mut names = Packed::default();
+    for e in rd.flatten() {
+        names.push(&e.file_name().to_string_lossy());
+    }
     names.sort();
     let mut forms = vec![real_s.clone()];
     if let Some(rest) = real_s.strip_prefix("/private") {
@@ -153,10 +185,24 @@ pub fn list_entries(
         })
         .collect();
     let is_listed = |n: &str| s.prefixes.iter().any(|p| n.starts_with(p.as_str()));
-    let (listed, rest): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| is_listed(n));
-    let mut order = listed;
-    if s.unlisted {
-        order.extend(take(rest));
+    let mut order: Vec<String> = Vec::new();
+    if s.prefixes.is_empty() {
+        if s.unlisted {
+            order = take(&names);
+        }
+    } else {
+        let mut rest = Packed::default();
+        for n in names.sorted() {
+            if is_listed(n) {
+                order.push(n.to_string());
+            } else {
+                rest.push(n);
+            }
+        }
+        rest.sort();
+        if s.unlisted {
+            order.extend(take(&rest));
+        }
     }
     let mut found = Vec::new();
     for name in order {

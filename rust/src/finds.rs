@@ -294,7 +294,9 @@ fn update(
     mut top: Option<&mut TopNames>,
 ) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let mut known: HashSet<String> = repos.iter().cloned().collect();
+    // The known repositories as sorted hashes of their paths, 8 bytes each, not a set of the paths.
+    let mut known: Vec<u64> = repos.iter().map(|r| crate::owners::fnv1a(r)).collect();
+    known.sort_unstable();
     let mut changed = false;
     let mut tops = Tops::default();
     for root in roots {
@@ -304,61 +306,68 @@ fn update(
             continue;
         };
         let real = real.to_string_lossy().into_owned();
-        let mut stack: Vec<(String, usize)> = named
-            .folders
-            .iter()
-            .filter_map(|n| {
-                let d = depth(n, &real)?;
-                Some((format!("{root}{}", &n[real.len()..]), d))
-            })
-            .collect();
-        let mut looked: Vec<(String, bool)> = Vec::new();
-        while let Some((folder, d)) = stack.pop() {
-            if d > 0 {
-                let git = dot_git(&folder);
-                let repo = git.as_ref().is_ok_and(|m| m.is_dir());
-                if repo && known.insert(folder.clone()) {
-                    repos.push(folder.clone());
+        // The folders are walked twice, so the list of every folder looked at is never held: the first walk learns the
+        // new repositories, the second matches each folder with the repositories all known by then.
+        let walk = |on: &mut dyn FnMut(&str)| {
+            let mut stack: Vec<(String, usize)> = named
+                .folders
+                .iter()
+                .filter_map(|n| {
+                    let d = depth(n, &real)?;
+                    Some((format!("{root}{}", &n[real.len()..]), d))
+                })
+                .collect();
+            while let Some((folder, d)) = stack.pop() {
+                if d > 0 {
+                    on(&folder);
+                    // As the finder: nothing under a repository is listed.
+                    if dot_git(&folder).is_ok_and(|m| m.is_dir()) {
+                        continue;
+                    }
+                }
+                // With no sweep the events name each folder made or changed: the root itself, which any change under
+                // it names, is not read child by child.
+                if d >= 2 || (d == 0 && !named.sweep) {
+                    continue;
+                }
+                let Ok(rd) = std::fs::read_dir(&folder) else {
+                    continue;
+                };
+                for e in rd.flatten() {
+                    if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                        continue;
+                    }
+                    let child = e.path().to_string_lossy().into_owned();
+                    let fresh = e
+                        .metadata()
+                        .is_ok_and(|m| m.ctime().saturating_mul(1000) >= named.since - 2000);
+                    if (fresh || named.sweep && d == 0) && depth(&child, root) == Some(d + 1) {
+                        stack.push((child, d + 1));
+                    }
+                }
+            }
+        };
+        walk(&mut |folder| {
+            if dot_git(folder).is_ok_and(|m| m.is_dir()) {
+                let h = crate::owners::fnv1a(folder);
+                if let Err(at) = known.binary_search(&h) {
+                    known.insert(at, h);
+                    repos.push(folder.to_string());
                     changed = true;
                 }
-                // Matched once every new repository is known.
-                looked.push((folder.clone(), repo));
-                // As the finder: nothing under a repository is listed.
-                if repo {
-                    continue;
-                }
             }
-            // With no sweep the events name each folder made or changed: the root itself, which any change under it
-            // names, is not read child by child.
-            if d >= 2 || (d == 0 && !named.sweep) {
-                continue;
-            }
-            let Ok(rd) = std::fs::read_dir(&folder) else {
-                continue;
-            };
-            for e in rd.flatten() {
-                if !e.file_type().is_ok_and(|t| t.is_dir()) {
-                    continue;
-                }
-                let child = e.path().to_string_lossy().into_owned();
-                let fresh = e
-                    .metadata()
-                    .is_ok_and(|m| m.ctime().saturating_mul(1000) >= named.since - 2000);
-                if (fresh || named.sweep && d == 0) && depth(&child, root) == Some(d + 1) {
-                    stack.push((child, d + 1));
-                }
-            }
-        }
-        for (folder, repo) in looked {
+        });
+        walk(&mut |folder| {
+            let repo = dot_git(folder).is_ok_and(|m| m.is_dir());
             let spelled = format!("{real}{}", &folder[root.len()..]);
             let before = plain.contains(&spelled) && !edit.removed.contains(&spelled)
                 || edit.added.iter().any(|(c, _)| *c == spelled);
             let in_checkout =
-                std::iter::successors(Some(folder.as_str()), |at| at.rsplit_once('/').map(|p| p.0))
+                std::iter::successors(Some(folder), |at| at.rsplit_once('/').map(|p| p.0))
                     .take_while(|at| at.len() > root.len())
                     .any(|at| dot_git(at).is_ok());
             let copy = match top.as_deref_mut().filter(|_| !repo) {
-                Some(top) if !in_checkout => std::fs::read_dir(&folder).ok().and_then(|rd| {
+                Some(top) if !in_checkout => std::fs::read_dir(folder).ok().and_then(|rd| {
                     let names: HashSet<String> = rd
                         .flatten()
                         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -380,7 +389,7 @@ fn update(
                 }
                 _ => {}
             }
-        }
+        });
     }
     changed
 }

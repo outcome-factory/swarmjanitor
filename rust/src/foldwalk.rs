@@ -5,7 +5,7 @@
 //! keeps the lowest number, so `no-rule-folder` (the highest) only gets what no other rule found.
 
 use crate::candset::CandSet;
-use crate::temprules::{list_entries, window, ListSpec, PER_PASS};
+use crate::temprules::{list_entries_packed, window_packed, ListSpec, PER_PASS};
 use std::os::unix::fs::MetadataExt;
 
 /// The number of `temp-entries` in the walk's set.
@@ -52,7 +52,7 @@ fn visit(t: &TempRoots, next: &mut usize, f: &mut dyn FnMut(&str, u8)) {
             folders: false,
             skip: &t.skip,
         };
-        for e in list_entries(&spec, &mut |names| window(names, PER_PASS, next)) {
+        for e in list_entries_packed(&spec, &mut |names| window_packed(names, PER_PASS, next)) {
             f(&e.path, TAG_TEMP_ENTRIES);
         }
     }
@@ -67,7 +67,9 @@ fn visit(t: &TempRoots, next: &mut usize, f: &mut dyn FnMut(&str, u8)) {
             folders: false,
             skip: &t.skip,
         };
-        for e in list_entries(&spec, &mut |names| names) {
+        for e in list_entries_packed(&spec, &mut |names| {
+            names.sorted().map(String::from).collect()
+        }) {
             // The folder is every user's: only this user's own, and never a link.
             let own = std::fs::symlink_metadata(&e.path)
                 .is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == t.uid);

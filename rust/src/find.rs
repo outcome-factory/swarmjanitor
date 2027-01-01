@@ -343,16 +343,15 @@ pub fn copy_of(names: &HashSet<String>, repos: &[String], top: &mut TopNames) ->
         .cloned()
 }
 
-/// The top-level names of repositories, each read once: asking for many folders reads no repository twice. The
-/// repositories read so far are indexed by their smallest top-level name, so a folder is matched by looking up its own
-/// names, not by looking at every repository.
+/// The top-level names of repositories, each read once: asking for many folders reads no repository twice. Each
+/// repository's names are held as sorted 64-bit hashes in the place of the repository in the list, so 20,000
+/// repositories hold about 2 MB, not the names as text. The repositories read so far are indexed by their smallest
+/// name's hash, so a folder is matched by looking up its own names, not by looking at every repository.
 #[derive(Default)]
 pub struct Tops {
-    held: std::collections::HashMap<String, Option<Vec<String>>>,
-    /// The smallest top-level name of a repository read so far, with the positions of the repositories that have it.
-    by_name: std::collections::HashMap<String, Vec<usize>>,
-    /// How many of the first repositories of the list are read and indexed.
-    built: usize,
+    held: Vec<Option<Box<[u64]>>>,
+    /// The smallest top-level name hash of a repository read so far, with the positions of the repositories that have it.
+    by_name: std::collections::HashMap<u64, Vec<u32>>,
 }
 
 impl Tops {
@@ -363,36 +362,39 @@ impl Tops {
         repos: &[String],
         top: &mut TopNames,
     ) -> Option<String> {
-        if repos.len() < self.built {
+        if repos.len() < self.held.len() {
             *self = Tops::default();
         }
-        let fits = |t: &Option<Vec<String>>| {
+        let mut have: Vec<u64> = names.iter().map(|n| name_hash(n)).collect();
+        have.sort_unstable();
+        let fits = |t: &Option<Box<[u64]>>| {
             t.as_ref()
-                .is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n)))
+                .is_some_and(|t| !t.is_empty() && t.iter().all(|h| have.binary_search(h).is_ok()))
         };
         // The first repository already read that fits: its smallest name is one of the folder's.
-        let best = names
+        let best = have
             .iter()
-            .filter_map(|n| self.by_name.get(n))
+            .filter_map(|h| self.by_name.get(h))
             .flatten()
             .copied()
-            .filter(|&i| fits(self.held.get(&repos[i]).unwrap_or(&None)))
+            .filter(|&i| fits(&self.held[i as usize]))
             .min();
         if let Some(i) = best {
-            return Some(repos[i].clone());
+            return Some(repos[i as usize].clone());
         }
         // Then the repositories not read yet, in order, until one fits.
-        for (i, repo) in repos.iter().enumerate().skip(self.built) {
-            if !self.held.contains_key(repo) {
-                self.held.insert(repo.clone(), top(repo));
+        for i in self.held.len()..repos.len() {
+            let read = top(&repos[i]).filter(|t| !t.is_empty()).map(|t| {
+                let mut h: Vec<u64> = t.iter().map(|n| name_hash(n)).collect();
+                h.sort_unstable();
+                h.into_boxed_slice()
+            });
+            if let Some(least) = read.as_ref().and_then(|t| t.first()) {
+                self.by_name.entry(*least).or_default().push(i as u32);
             }
-            let t = self.held.get(repo).unwrap_or(&None);
-            if let Some(least) = t.as_ref().and_then(|t| t.iter().min()) {
-                self.by_name.entry(least.clone()).or_default().push(i);
-            }
-            self.built = i + 1;
-            if fits(t) {
-                return Some(repo.clone());
+            self.held.push(read);
+            if fits(&self.held[i]) {
+                return Some(repos[i].clone());
             }
         }
         None
@@ -611,18 +613,6 @@ fn copy_group(
                 left -= 1;
             }
         }
-    }
-    if std::env::var_os("SJ_TRACE").is_some() {
-        let n: usize = tops
-            .values()
-            .map(|v| v.as_ref().map_or(0, |x| x.len()))
-            .sum();
-        eprintln!(
-            "TOPS repos={} entries={} names={}",
-            known.len(),
-            tops.len(),
-            n
-        );
     }
     for ((copy, _), repo) in copies.into_iter().zip(of) {
         if let Some(r) = repo {

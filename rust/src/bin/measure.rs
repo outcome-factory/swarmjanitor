@@ -16,7 +16,7 @@ use swarmjanitor::engineswitch::{set_engine, Engine};
 const EVERY: u64 = 3;
 const PLIST: &str = "Library/LaunchAgents/io.github.swarmjanitor.rust.plist";
 /// Files that belong to a running engine, not to its saved state.
-const SKIP_END: [&str; 6] = [".log", ".sock", ".pid", ".lock", ".stamp", ".1"];
+const SKIP_END: [&str; 7] = [".log", ".sock", ".pid", ".lock", ".lease", ".stamp", ".1"];
 
 /// What a walk of the run cost.
 #[derive(Debug, Default, PartialEq)]
@@ -182,8 +182,8 @@ fn main() -> ExitCode {
         }
     };
     // Nothing is removed: an act runs only while the setting names rust.
-    if set_engine(&copy, Engine::Node, std::time::Duration::from_secs(5)).is_err() {
-        eprintln!("the engine setting of the copy cannot be set to node: nothing was run");
+    if let Err(why) = set_engine(&copy, Engine::Node, std::time::Duration::from_secs(5)) {
+        eprintln!("the engine setting of the copy cannot be set to node ({why}): nothing was run");
         let _ = fs::remove_dir_all(&copy);
         return ExitCode::from(2);
     }
