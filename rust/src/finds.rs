@@ -11,7 +11,7 @@
 
 use crate::find::{find_found, plain_copies_each, Found, TopNames, Tops};
 use crate::plainset::{PlainBuilder, PlainSet};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
@@ -20,6 +20,45 @@ pub const FOUND_FILE: &str = "walk-found.list";
 pub const MAX_AGE_MS: i64 = 60 * 60 * 1000;
 /// Past this many folders named since the last walk, everything is looked for again.
 const MAX_NAMED: usize = 8192;
+
+/// The folders events named, held as one text of paths and a sorted list of their hashes (a replay at a start names
+/// thousands of them, and a set of separate strings held about a megabyte through the first walk).
+#[derive(Debug, Default)]
+struct NamedSet {
+    /// The paths, each followed by a newline (a folder name holds none that matters here: a path with one is not held).
+    text: String,
+    /// The sorted hashes of the paths, to hold each once.
+    hashes: Vec<u64>,
+}
+
+impl NamedSet {
+    fn len(&self) -> usize {
+        self.hashes.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.hashes.is_empty()
+    }
+
+    fn insert(&mut self, path: &str) {
+        if path.contains('\n') {
+            return;
+        }
+        let h = crate::owners::fnv1a(path);
+        if let Err(at) = self.hashes.binary_search(&h) {
+            self.hashes.insert(at, h);
+            self.text.push_str(path);
+            self.text.push('\n');
+        }
+    }
+
+    /// The paths in the order of their text, sorted and each once.
+    fn sorted(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self.text.lines().collect();
+        all.sort_unstable();
+        all
+    }
+}
 
 /// What a walk takes: the repositories, and each plain copy with its repository (empty with no names reader).
 pub type Finds = (Found, PlainSet);
@@ -65,7 +104,7 @@ impl Repos<'_> {
 
 /// The folders to look at again.
 struct Named<'a> {
-    folders: &'a BTreeSet<String>,
+    folders: &'a NamedSet,
     /// When the list was looked for: a folder changed or renamed since is looked at too.
     since: i64,
     /// Every folder right under a root is looked into, not only the changed ones.
@@ -76,7 +115,7 @@ struct Named<'a> {
 pub struct FindCache {
     file: PathBuf,
     /// The folders events named since the list was last brought up to date.
-    named: BTreeSet<String>,
+    named: NamedSet,
     /// The roots as they resolve, once a list was asked for: events name folders this way.
     roots: Vec<String>,
     /// Whether this process has looked over the roots: a list read at the start is swept once, for what changed while
@@ -88,7 +127,7 @@ impl FindCache {
     pub fn new(file: PathBuf) -> FindCache {
         FindCache {
             file,
-            named: BTreeSet::new(),
+            named: NamedSet::default(),
             roots: Vec::new(),
             swept: false,
         }
@@ -102,7 +141,7 @@ impl FindCache {
             }
             // A folder deeper than the finder reads changes nothing in the list, so it takes no place in this one.
             if self.roots.is_empty() || self.roots.iter().any(|r| depth(folder, r).is_some()) {
-                self.named.insert(folder.clone());
+                self.named.insert(folder);
             }
         }
     }
@@ -127,7 +166,9 @@ impl FindCache {
         let sweep = !std::mem::replace(&mut self.swept, true);
         if let Some((at, found, plain)) = self.load(roots, now) {
             if sweep {
-                named.extend(self.roots.iter().cloned());
+                for root in &self.roots {
+                    named.insert(root);
+                }
             }
             if named.is_empty() {
                 return (found, plain);
@@ -338,40 +379,41 @@ fn update(
         // The folders are walked twice, so the list of every folder looked at is never held: the first walk learns the
         // new repositories, the second matches each folder with the repositories all known by then.
         let walk = |on: &mut dyn FnMut(&str)| {
-            let mut stack: Vec<(String, usize)> = named
-                .folders
-                .iter()
-                .filter_map(|n| {
-                    let d = depth(n, &real)?;
-                    Some((format!("{root}{}", &n[real.len()..]), d))
-                })
-                .collect();
-            while let Some((folder, d)) = stack.pop() {
-                if d > 0 {
-                    on(&folder);
-                    // As the finder: nothing under a repository is listed.
-                    if dot_git(&folder).is_ok_and(|m| m.is_dir()) {
-                        continue;
-                    }
-                }
-                // With no sweep the events name each folder made or changed: the root itself, which any change under
-                // it names, is not read child by child.
-                if d >= 2 || (d == 0 && !named.sweep) {
-                    continue;
-                }
-                let Ok(rd) = std::fs::read_dir(&folder) else {
+            // One named folder at a time, the last first, so the list of them is never held twice.
+            let sorted = named.folders.sorted();
+            for n in sorted.iter().rev() {
+                let Some(d) = depth(n, &real) else {
                     continue;
                 };
-                for e in rd.flatten() {
-                    if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                let mut stack: Vec<(String, usize)> =
+                    vec![(format!("{root}{}", &n[real.len()..]), d)];
+                while let Some((folder, d)) = stack.pop() {
+                    if d > 0 {
+                        on(&folder);
+                        // As the finder: nothing under a repository is listed.
+                        if dot_git(&folder).is_ok_and(|m| m.is_dir()) {
+                            continue;
+                        }
+                    }
+                    // With no sweep the events name each folder made or changed: the root itself, which any change
+                    // under it names, is not read child by child.
+                    if d >= 2 || (d == 0 && !named.sweep) {
                         continue;
                     }
-                    let child = e.path().to_string_lossy().into_owned();
-                    let fresh = e
-                        .metadata()
-                        .is_ok_and(|m| m.ctime().saturating_mul(1000) >= named.since - 2000);
-                    if (fresh || named.sweep && d == 0) && depth(&child, root) == Some(d + 1) {
-                        stack.push((child, d + 1));
+                    let Ok(rd) = std::fs::read_dir(&folder) else {
+                        continue;
+                    };
+                    for e in rd.flatten() {
+                        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                            continue;
+                        }
+                        let child = e.path().to_string_lossy().into_owned();
+                        let fresh = e
+                            .metadata()
+                            .is_ok_and(|m| m.ctime().saturating_mul(1000) >= named.since - 2000);
+                        if (fresh || named.sweep && d == 0) && depth(&child, root) == Some(d + 1) {
+                            stack.push((child, d + 1));
+                        }
                     }
                 }
             }
