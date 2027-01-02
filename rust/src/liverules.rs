@@ -176,6 +176,7 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("unconnected-tool-server", drive_tool_server as Drive),
         ("gone-session-leftover", drive_session_leftover as Drive),
         ("orphan-headless-browser", drive_headless_browser as Drive),
+        ("dead-test-runs", drive_dead_test_runs as Drive),
         ("module-caches", drive_module_caches as Drive),
         ("playwright-browsers", drive_playwright as Drive),
     ]
@@ -517,23 +518,40 @@ fn drive_process(
     finished_cmd: &str,
     live_cmd: &str,
 ) -> Result<Outcome, String> {
+    let readers = crate::lookloop::Readers {
+        // No pid of the list is a job of launchd.
+        launchd: |_| Some(HashSet::from([1])),
+        ..crate::lookloop::Readers::default()
+    };
+    drive_process_with(ctx, rule, finished_cmd, live_cmd, readers, None)
+}
+
+/// As `drive_process`, with the readers the rule asks (its marks, ports, working folders) and the heat of the machine.
+fn drive_process_with(
+    ctx: &Ctx,
+    rule: &str,
+    finished_cmd: &str,
+    live_cmd: &str,
+    readers: crate::lookloop::Readers,
+    heat: Option<(bool, bool)>,
+) -> Result<Outcome, String> {
     let facts = ctx.root.join("facts.json");
     crate::replace::replace(&facts, |w| {
         std::io::Write::write_all(w, include_str!("../../src/facts.json").as_bytes())
     })
     .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
     let uid = crate::sys::effective_uid();
-    let readers = crate::lookloop::Readers {
-        // No pid of the list is a job of launchd.
-        launchd: |_| Some(HashSet::from([1])),
-        ..crate::lookloop::Readers::default()
-    };
-    let src = crate::lookloop::LookSource::new(Some(facts), uid)
+    let mut src = crate::lookloop::LookSource::new(Some(facts), uid)
         .with_home(Some(ctx.root.to_string_lossy().into_owned()))
         .with_clock(ctx.now, vec![ctx.root.to_string_lossy().into_owned()])
-        .with_readers(readers);
+        .with_readers(readers)
+        // The planted folder holds no never-touch list, and an empty one is a list that was read.
+        .with_never_touch_set(false);
+    if let Some((mem, cpu)) = heat {
+        src.set_heat(mem, cpu);
+    }
     let own = std::process::id() as i32;
-    let (fin, live) = (2_147_000_001, 2_147_000_002);
+    let (fin, live) = (FINISHED_PID, LIVE_PID);
     let list = vec![
         planted_process(ctx, 1, 0, "/sbin/launchd"),
         planted_process(ctx, own, 1, "swarmjanitor"),
@@ -568,12 +586,45 @@ fn drive_process(
     })
 }
 
+/// The pids of the planted processes: far above any real one.
+const FINISHED_PID: i32 = 2_147_000_001;
+const LIVE_PID: i32 = 2_147_000_002;
+
 fn drive_orphan_test_run(ctx: &Ctx) -> Result<Outcome, String> {
     drive_process(
         ctx,
         "orphan-test-run",
         "node --test planted-finished.test.mjs",
         "node --test planted-kept.test.mjs",
+    )
+}
+
+/// The session marks of the planted runs: the finished one was started by a session whose process is gone; the live one
+/// sits under this engine, which has no mark.
+fn planted_marks(_: &[Process]) -> std::collections::HashMap<i32, crate::owners::SessionMarks> {
+    std::collections::HashMap::from([(
+        FINISHED_PID,
+        crate::owners::SessionMarks {
+            pid: Some(2_147_000_900),
+            session: Some("planted-ended-session".into()),
+        },
+    )])
+}
+
+/// A test run whose session has ended goes while memory is hot; one under a running parent that no session marks stays.
+fn drive_dead_test_runs(ctx: &Ctx) -> Result<Outcome, String> {
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        marks: planted_marks,
+        ..crate::lookloop::Readers::default()
+    };
+    drive_process_with(
+        ctx,
+        "dead-test-runs",
+        "node --test planted-finished.test.mjs",
+        "node --test planted-kept.test.mjs",
+        readers,
+        Some((true, false)),
     )
 }
 
