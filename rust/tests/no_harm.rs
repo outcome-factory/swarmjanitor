@@ -361,10 +361,12 @@ fn a_run_leaves_only_its_lock_and_its_report_in_the_settings_folder() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    // The hourly check (`plantedkept.rs`) plants in its own folder and adds its line to `results.jsonl`.
+    // The hourly check (`plantedkept.rs`) and the daily one (`liverules.rs`) plant in their own folders and add
+    // their lines to `results.jsonl`.
     assert_eq!(
         names,
         [
+            "live-rules",
             "planted-kept",
             "results.jsonl",
             "rust-report.json",
