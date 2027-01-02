@@ -185,6 +185,9 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("playwright-browsers", drive_playwright as Drive),
         ("idle-dev-server", drive_dev_server as Drive),
         ("idle-simulator", drive_simulator as Drive),
+        ("idle-tool-servers", drive_idle_tool_servers as Drive),
+        ("closed-ticket-folders", drive_ticket_folders as Drive),
+        ("finished-board-runs", drive_board_runs as Drive),
     ]
 }
 
@@ -814,6 +817,131 @@ fn drive_headless_browser(ctx: &Ctx) -> Result<Outcome, String> {
     )
 }
 
+// ── idle-tool-servers ───────────────────────────────────────────────────────
+
+/// The open sockets of the planted tool servers: the live one holds a connection to a client, the finished one nothing.
+fn planted_sockets(_: &[Process]) -> std::collections::HashMap<i32, Vec<crate::shapes::OpenFile>> {
+    std::collections::HashMap::from([
+        (FINISHED_PID, Vec::new()),
+        (
+            LIVE_PID,
+            vec![crate::shapes::OpenFile {
+                kind: "IPv4".into(),
+                dev: "0x1".into(),
+                name: "127.0.0.1:1->127.0.0.1:2".into(),
+            }],
+        ),
+    ])
+}
+
+/// Two copies of one tool server under an agent session, while memory is hot: the one that holds no connection should go,
+/// the one that holds a connection stays. The loop never sets `mem_long`, and a process under an open session is then
+/// always kept, so this reading is ok false until the loop does.
+fn drive_idle_tool_servers(ctx: &Ctx) -> Result<Outcome, String> {
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        open_files: planted_sockets,
+        ..crate::lookloop::Readers::default()
+    };
+    let agent = 2_147_000_030;
+    let cmd = "/opt/planted/bin/files-server --stdio";
+    drive_process_with(ctx, "idle-tool-servers", cmd, cmd, readers, &|src, list| {
+        src.set_heat(true, false);
+        list.push(planted_process(ctx, agent, 1, "claude"));
+        for p in list.iter_mut() {
+            if p.pid == FINISHED_PID || p.pid == LIVE_PID {
+                p.ppid = agent;
+            }
+        }
+    })
+}
+
+// ── the rules of a board's folders ──────────────────────────────────────────
+
+/// Asks a board rule the way the loop does: its finder lists the folders of the board, the owner readers say who owns
+/// each (a finished ticket or run owns `finished`, a live one owns `live`), the folder judge answers, and the act
+/// removes the folder it lets go. Only the two planted folders are ever acted on.
+fn drive_board(
+    ctx: &Ctx,
+    rule: &'static str,
+    board: &Path,
+    finished: &Path,
+    live: &Path,
+) -> Result<Outcome, String> {
+    plant_file(&finished.join("out"), 16, ctx.now, DAY_MS)?;
+    plant_file(&live.join("out"), 16, ctx.now, DAY_MS)?;
+    let home_s = ctx.root.to_string_lossy().to_string();
+    let look = look_of(ctx, &home_s, vec![own_proc()]);
+    let board_s = board.to_string_lossy().to_string();
+    let always = |_: &str| true;
+    let mut src = sources(ctx, &home_s, rule, "", &always);
+    if rule == "closed-ticket-folders" {
+        src.works = vec![board_s];
+    } else {
+        src.worktrees = vec![board_s];
+    }
+    let mut ex = Extras::default();
+    let found = ex.find(&src, &look);
+    let (finished_s, live_s) = (finished.to_string_lossy(), live.to_string_lossy());
+    let judge = |path: &str| {
+        let owner = if path == live_s {
+            crate::types::OwnerAnswer::Mine {
+                who: "planted".into(),
+            }
+        } else {
+            crate::types::OwnerAnswer::Over {
+                who: "planted".into(),
+            }
+        };
+        let git = crate::types::GitAnswer::NotARepo;
+        Some(if rule == "closed-ticket-folders" {
+            crate::foldrules::judge_closed_ticket_folder(path, &owner, git, &look)
+        } else {
+            crate::foldrules::judge_finished_board_run(path, &owner, git, &look)
+        })
+    };
+    for (path, r) in &found {
+        if *r != rule || (*path != finished_s && *path != live_s) {
+            continue;
+        }
+        if matches!(judge(path), Some(Verdict::Remove(_))) {
+            remove_planted(ctx, path, &|| judge(path))?;
+        }
+    }
+    Ok(Outcome {
+        cleared: finished.symlink_metadata().is_err(),
+        kept: live.symlink_metadata().is_ok(),
+    })
+}
+
+/// The folder of a closed ticket goes; the folder of an open one stays.
+fn drive_ticket_folders(ctx: &Ctx) -> Result<Outcome, String> {
+    let work = ctx.root.join("work");
+    std::fs::create_dir_all(&work)
+        .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    drive_board(
+        ctx,
+        "closed-ticket-folders",
+        &work,
+        &work.join("closed-ticket"),
+        &work.join("open-ticket"),
+    )
+}
+
+/// The folder of a finished board run goes; the folder of a live one stays.
+fn drive_board_runs(ctx: &Ctx) -> Result<Outcome, String> {
+    let runs = ctx.root.join("runs");
+    std::fs::create_dir_all(&runs)
+        .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    drive_board(
+        ctx,
+        "finished-board-runs",
+        &runs,
+        &runs.join("finished-run"),
+        &runs.join("live-run"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -876,6 +1004,15 @@ mod tests {
         // A rule with a driver held; one UV_CACHE_DIR sends elsewhere is the only way a driven rule may fail here.
         for (name, _) in drivers() {
             let l = line_of(&all, name);
+            if name == "idle-tool-servers" {
+                // The loop never sets `mem_long`, so a tool server under an open session is always kept: the reading
+                // says so until the loop does.
+                assert!(
+                    l.contains("\"ok\":false,\"reason\":\"the finished item still stands\""),
+                    "{l}"
+                );
+                continue;
+            }
             assert!(
                 l.contains("\"ok\":true")
                     || (name == "uv-cache-entries" && std::env::var_os("UV_CACHE_DIR").is_some()),
