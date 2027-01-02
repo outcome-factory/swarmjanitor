@@ -47,6 +47,10 @@ pub trait Os {
     fn usage(&mut self, _pid: i32) -> Option<(u64, u64)> {
         None
     }
+    /// Asks the open app `name` to quit; `false` when it was not asked or refused.
+    fn quit_app(&mut self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// The real system.
@@ -71,6 +75,9 @@ impl Os for RealOs {
     }
     fn usage(&mut self, pid: i32) -> Option<(u64, u64)> {
         sys::pid_cpu_footprint(pid)
+    }
+    fn quit_app(&mut self, name: &str) -> bool {
+        crate::notify::quit_app(name)
     }
 }
 
@@ -317,6 +324,11 @@ impl Acts {
 
     pub fn end(&self, os: &mut dyn Os, t: &Target) -> Result<Ended, Refused> {
         self.gated(|| end_process(os, t, STOP_WAIT_MS, POLL_MS))
+    }
+
+    /// Asks the open app `name` to quit, while this engine is the one that acts.
+    pub fn quit_app(&self, os: &mut dyn Os, name: &str) -> Result<bool, Refused> {
+        self.gated(|| os.quit_app(name))
     }
 
     pub fn hold(&self, os: &mut dyn Os, t: &Target, how: Hold) -> Result<Held, Refused> {

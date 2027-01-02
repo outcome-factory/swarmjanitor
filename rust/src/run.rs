@@ -1666,6 +1666,8 @@ fn run_inner<W: Write>(
     // Whether the Mac was hot since the last `planted-kept` line.
     let mut hot_since = false;
     let mut self_clock = crate::selfline::SelfClock::default();
+    // How many process passes the present hot spell has had: the first ends the dead work, the second quits the listed apps.
+    let mut hot_passes = 0u32;
     while turns.is_none_or(|n| done < n) {
         // The saved choice facts are judged on their own clock, before the walk, so a long first walk does not hold them.
         choice_turn(log, &mut choice);
@@ -1685,6 +1687,9 @@ fn run_inner<W: Write>(
             hot_since |= watch.mem_hot() || watch.cpu_hot();
             crate::api::note_hot(watch.mem_hot() || watch.cpu_hot());
             for line in &tick.lines {
+                if line.contains("\"verdict\":\"hot\"") {
+                    crate::virama::note(crate::virama::Action::HotReport);
+                }
                 log.write_object(line);
             }
             if let Some(reason) = tick.fast {
@@ -1732,7 +1737,7 @@ fn run_inner<W: Write>(
                 now_ms(),
                 &names,
                 &crate::rulejudge::not_ported(),
-                &|_| {},
+                &crate::liverules::drivers(),
             );
         }
         // The second look at each removal and stop (`removalcheck.rs`), only while this engine is the one that cleans.
@@ -1876,6 +1881,23 @@ fn run_inner<W: Write>(
                     let all = (l.all)();
                     trace_peak("look-all");
                     let total = all.len();
+                    // The Virama steps the judge does not take: the listed apps quit in the second pass of a hot
+                    // spell, and the run caps are checked every pass. Both read the list before the judge takes it.
+                    let hot_now = watch.mem_hot() || watch.cpu_hot();
+                    hot_passes = if hot_now { hot_passes + 1 } else { 0 };
+                    let acting = l.cleaner.clone().filter(|_| !preview);
+                    let vconf = l.source.virama_conf().clone();
+                    let to_quit = if acting.is_some() && hot_passes == 2 {
+                        let home = std::env::var("HOME").unwrap_or_default();
+                        crate::virama::open_listed(&vconf.quit_apps, &all, &home)
+                    } else {
+                        Vec::new()
+                    };
+                    let capped = if acting.is_some() && !vconf.kind_caps.is_empty() {
+                        Some((l.source.cap_runs(&all), all.clone()))
+                    } else {
+                        None
+                    };
                     l.source.set_heat(watch.mem_hot(), watch.cpu_hot());
                     l.source.set_critical_since(watch.critical_since());
                     let now = now_ms();
@@ -1921,6 +1943,18 @@ fn run_inner<W: Write>(
                             judged
                         }
                     };
+                    if let Some(c) = acting.as_ref() {
+                        let mut c = c.borrow_mut();
+                        let cause = if watch.mem_hot() { "memory" } else { "cpu" };
+                        if let Some(line) = c.quit_listed_apps(&to_quit, cause) {
+                            log.write_object(&line);
+                        }
+                        if let Some((runs, live)) = capped.as_ref() {
+                            for line in c.cap_check(runs, live, hot_now) {
+                                log.write_object(&line);
+                            }
+                        }
+                    }
                     trace_peak("look-judged");
                     crate::give_back_memory();
                     log.write(&[
@@ -1953,6 +1987,7 @@ fn run_inner<W: Write>(
             let pressure = (s.level)().and_then(Pressure::from_level);
             trace_peak("spells");
             if let Some(line) = spells.update(now_ms(), pressure) {
+                crate::virama::note(crate::virama::Action::MemorySpellReport);
                 log.write_object(&line);
             }
         }
