@@ -472,7 +472,7 @@ async function runScene(scene, done, opts = {}) {
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const running = runDaemon({ dir: scene.dir, rulesDir: scene.rulesDir, log: (o) => lines.push(o), guards, ...opts });
 	try {
-		await waitFor(() => done(lines) || lines.some((l) => l.stop), opts.waitMs).catch((e) => {
+		await waitFor(() => done(lines) || lines.some((l) => l.stop)).catch((e) => {
 			throw new Error(`${e.message}: ${JSON.stringify(lines)}`);
 		});
 	} finally {
@@ -867,7 +867,7 @@ test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the c
 	const look = async (o) => (await new Promise((r) => setTimeout(r, looks++ ? 0 : 6000)), engineLook(o));
 	// No canary: its walk, a second look of its own, can start before the run is told to end.
 	const canary = { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
-	const lines = await runScene(scene, removedAndEnded, { look, canary, waitMs: 90_000, marks: TEST_MARKS, actDeps: { kill: () => {} } });
+	const lines = await runScene(scene, removedAndEnded, { look, canary, marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [pass, clear] = passAndClear(lines);
 	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
