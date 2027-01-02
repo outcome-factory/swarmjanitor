@@ -239,7 +239,12 @@ impl Owners {
         ];
         for (reader, a) in answers {
             match a {
-                Answer::No(why) => return OwnerAnswer::Mine { who: why },
+                Answer::No(why) => {
+                    // A reader that says the session is live still names its agent and session for the status views.
+                    let session = item.id.clone().unwrap_or_default();
+                    self.named = Some((path.to_string(), reader.to_string(), session));
+                    return OwnerAnswer::Mine { who: why };
+                }
                 Answer::Yes(_) => {
                     over = true;
                     // The first reader that says the session is over names the agent and its session (`verdict.agent`).
@@ -900,8 +905,10 @@ pub struct Judging {
     taken: Option<Taken>,
     /// The look was taken for its print: the next `begin` keeps it.
     fresh: bool,
-    /// The plain copies of this walk, by path, each with the known repository it copies.
-    plain: HashMap<String, String>,
+    /// The plain copies of this walk, each with the known repository it copies.
+    plain: std::rc::Rc<crate::plainset::PlainSet>,
+    /// The maps of the copies' repositories, built when a copy is first asked and dropped at the next walk.
+    plain_git: crate::gitcli::PlainGit,
     /// When the Mac started, in ms; 0 when the kernel does not say. The backstop is the later of this and the idle days.
     boot_ms: i64,
     /// A test's answer for the process list: no process runs and none is unreadable (Linux cannot read processes).
@@ -945,7 +952,8 @@ impl Judging {
             kept: Kept::default(),
             taken: None,
             fresh: false,
-            plain: HashMap::new(),
+            plain: Default::default(),
+            plain_git: Default::default(),
             boot_ms: crate::sys::boot_ms().unwrap_or(0),
             no_processes: false,
             extras: Default::default(),
@@ -1183,8 +1191,9 @@ impl crate::run::Judge for Judging {
         }
     }
 
-    fn note_plain(&mut self, copies: Vec<(String, String)>) {
-        self.plain = copies.into_iter().collect();
+    fn note_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.plain_git.clear();
+        self.plain = plain;
     }
 
     fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
@@ -1225,6 +1234,10 @@ impl crate::run::Judge for Judging {
         self.taken = None;
         self.fresh = false;
         self.kept.procs = Default::default();
+        // The walks are far apart: the records of the desktop app and the boards are read again for the next one, and
+        // their hashes are not held meanwhile.
+        self.kept.desktop.release();
+        self.kept.boards = None;
     }
 
     fn begin(&mut self) {
@@ -1462,8 +1475,8 @@ impl Judging {
             .held
             .iter()
             .chain(self.scratch_root.iter())
-            .chain(self.plain.keys())
-            .any(|h| std::path::Path::new(h).starts_with(p));
+            .any(|h| std::path::Path::new(h).starts_with(p))
+            || self.plain.holds(real);
         (group || holds).then(|| {
             (
                 Verdict::keep("it holds folders that have their own rules"),
@@ -1494,8 +1507,8 @@ impl Judging {
             }
         }
         if rule == Some("plain-copies") {
-            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.get(path)) {
-                let git = crate::gitcli::GitCli::new(repo);
+            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.repo_of(path)) {
+                let git = self.plain_git.source(repo);
                 // The plain-copy judge is the whole rule: no other folder judge speaks for a copy.
                 return judge_plain_asked(t, path, &git);
             }

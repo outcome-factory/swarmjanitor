@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApi } from "./api.mjs";
 import { caseValues, HELP_CASES } from "./help.mjs";
+import { mergeActs } from "./totals.mjs";
 import { appendResult, readResults } from "./results.mjs";
 const DAY = 86_400_000;
 const WINDOWS = { "6h": 6 * 3_600_000, "1d": DAY, "1w": 7 * DAY, "1mo": 30 * DAY };
@@ -25,13 +26,21 @@ const rawLines = (file) =>
 
 /** The lines of both logs, oldest first: the Node engine's `engine.log`, and the act, spell and `self` lines of the light version's `rust.log`. */
 function bothLogs(dir) {
+	const node = rawLines(join(dir, "engine.log"));
 	const light = rawLines(join(dir, "rust.log")).filter((l) => l.act || l.memorySpell || l.cpuSpell || l.self);
-	return [...rawLines(join(dir, "engine.log")), ...light].map((l, i) => [l, i]).sort((a, b) => Date.parse(a[0].at) - Date.parse(b[0].at) || a[1] - b[1]).map(([l]) => l);
+	const isAct = (l) => l.act && typeof l.act === "object";
+	// An act that both logs hold counts once.
+	const acts = mergeActs(node.filter(isAct), light.filter(isAct));
+	const rest = [...node.filter((l) => !isAct(l)), ...light.filter((l) => !isAct(l))];
+	return [...rest, ...acts].map((l, i) => [l, i]).sort((a, b) => Date.parse(a[0].at) - Date.parse(b[0].at) || a[1] - b[1]).map(([l]) => l);
 }
 
 /** The five numbers worked out from the raw lines of both logs, in the shape `caseValues` gives (null when empty). */
 export function plainNumbers(dir, from, to) {
-	const all = bothLogs(dir);
+	return plainFrom(bothLogs(dir), from, to);
+}
+
+function plainFrom(all, from, to) {
 	const t = (l) => Date.parse(l.at);
 	const inside = all.filter((l) => t(l) >= from && t(l) < to);
 	if (!inside.length) return Object.fromEntries(HELP_CASES.map((c) => [c, null]));
@@ -135,18 +144,27 @@ export function plainNumbers(dir, from, to) {
 }
 
 /**
- * Compares the script's numbers with the panel's for one window. Gives `[{ case, ok, plain, panel }]`; a case is false
- * when either side is empty or the two differ.
+ * Compares the script's numbers with the panel's for one window. Gives `[{ case, ok, plain, panel, reason? }]`; a case is true
+ * when the two are equal, or when both are empty and the logs hold acts (`reason` "none in window"); it is false
+ * when only one side is empty or the two differ.
  */
 export function compareHelp({ dir, now = Date.now(), window = "1w" }) {
 	const ms = WINDOWS[window];
 	if (!ms) throw new Error(`window is one of ${Object.keys(WINDOWS).join(", ")}`);
 	const to = Math.floor(now / 60_000) * 60_000;
-	const plain = plainNumbers(dir, to - ms, to);
+	const all = bothLogs(dir);
+	const plain = plainFrom(all, to - ms, to);
+	// A log that holds acts, none of them in the window, is a window with nothing cleared; a log with no act at all stays unproven.
+	const hasActs = all.some((l) => l.act && typeof l.act === "object");
 	const api = createApi({ dir, state: () => ({}), now: () => now });
 	const answer = api.answer("/v1/help").body;
 	const panel = caseValues(answer.windows?.find((w) => w.window === window));
-	return HELP_CASES.map((c) => ({ case: c, ok: plain[c] !== null && panel[c] !== null && plain[c] === panel[c], plain: plain[c], panel: panel[c] }));
+	return HELP_CASES.map((c) => {
+		const none = hasActs && plain[c] === null && panel[c] === null;
+		const r = { case: c, ok: none || (plain[c] !== null && panel[c] !== null && plain[c] === panel[c]), plain: plain[c], panel: panel[c] };
+		if (none) r.reason = "none in window";
+		return r;
+	});
 }
 
 const HOUR = 3_600_000;
@@ -161,7 +179,8 @@ export function checkHelp(dir, { now = Date.now(), window = "6h" } = {}) {
 	if (readResults(dir, hourStart).some((r) => r.check === "help")) return [];
 	const written = [];
 	for (const r of compareHelp({ dir, now, window })) {
-		const line = { check: "help", case: r.case, ok: r.ok };
+		const line = { check: "help", case: r.case, ok: r.ok, plain: r.plain, panel: r.panel };
+		if (r.reason) line.reason = r.reason;
 		appendResult(dir, line, { now: () => now });
 		written.push(line);
 	}

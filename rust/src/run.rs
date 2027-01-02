@@ -14,6 +14,7 @@ use crate::events::Dirty;
 use crate::find::{find_found, plain_copies_walked, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
+use crate::plainset::PlainSet;
 use crate::readings::Pressure;
 use crate::readings::Source;
 use crate::report::Report;
@@ -186,7 +187,7 @@ pub trait Judge {
     fn note_events(&mut self, _dirty: &crate::events::Dirty) {}
     /// The plain copies this walk found, each with the known repository it copies (copy path, repository path). A judge
     /// that knows the `plain-copies` rule asks that repository's git about the copy; the default ignores the list.
-    fn note_plain(&mut self, _copies: Vec<(String, String)>) {}
+    fn note_plain(&mut self, _plain: std::rc::Rc<PlainSet>) {}
     /// The agent and session (the owner reader and the id it named) behind the last folder asked, when a reader said
     /// its session is over; the act line's maker carries them.
     fn owner_of(&mut self, _path: &str) -> Option<(String, String)> {
@@ -198,12 +199,19 @@ pub trait Judge {
     /// came back or were refused for want of permission only named). The default removes each in the order given.
     /// As `act_removes`, with `may` asked about each path: why it stays, or `None`. A judge that removes asks it
     /// inside its last check before each delete.
-    fn act_removes_checked(&mut self, goes: Vec<Go>, now: i64, may: &mut MayRemove) -> Vec<String> {
+    /// Each act line goes to `emit` as the act is done, so a walk holds no list of them.
+    fn act_removes_checked(
+        &mut self,
+        goes: Vec<Go>,
+        now: i64,
+        may: &mut MayRemove,
+        emit: &mut dyn FnMut(String),
+    ) {
         let goes = goes
             .into_iter()
             .filter(|g| may(&g.path, g.rule.as_deref()).is_none())
             .collect();
-        self.act_removes(goes, now)
+        self.act_removes(goes, now).into_iter().for_each(emit);
     }
     fn act_removes(&mut self, goes: Vec<Go>, _now: i64) -> Vec<String> {
         let mut lines = Vec::new();
@@ -411,6 +419,21 @@ fn rule_name(tag: u8) -> &'static str {
     }
 }
 
+/// The agent and session the owner reader names for a folder the cache answered. The judge's look is taken first when
+/// no folder of this walk was asked, as an asked folder takes it.
+fn held_owner(
+    judge: &mut Option<&mut dyn Judge>,
+    begun: &mut bool,
+    path: &str,
+) -> Option<(String, String)> {
+    let j = judge.as_deref_mut()?;
+    if !*begun {
+        j.begin();
+        *begun = true;
+    }
+    j.owner_of(path)
+}
+
 /// What the judge did over the slices of one walk the loop does not own the cache of.
 #[derive(Default)]
 struct Tally {
@@ -463,9 +486,14 @@ fn kept_key(path: &str, rule: Option<&str>) -> u64 {
     crate::owners::fnv1a(&format!("{}\n{path}", rule.unwrap_or("")))
 }
 
+/// The most keeps of the judge held for reuse between walks.
+const KEPT_AT_MAX: usize = 4096;
+
 /// Holds the judge's keep for reuse, unless it is about space: the disk may be under the low mark by the next walk.
 fn hold_keep(kept_at: &mut HashMap<u64, i64>, path: &str, rule: Option<&str>, why: &str, now: i64) {
-    if !why.contains("space is not low") {
+    // A full turn over a home of 100,000 folders keeps tens of thousands of folders: past the cap the rest are judged again
+    // next walk (a keep is the safe answer, so this only costs time), and the map stays under half a megabyte.
+    if !why.contains("space is not low") && kept_at.len() < KEPT_AT_MAX {
         kept_at.insert(kept_key(path, rule), now);
     }
 }
@@ -493,12 +521,17 @@ impl Tally {
         let Some(j) = judge.as_deref_mut() else {
             return;
         };
-        for path in &part.asked {
+        for (at, path) in part.asked.iter().enumerate() {
             if self
                 .kept_at
                 .contains_key(&kept_key(path, rule_of(path).as_deref()))
             {
-                self.judged += 1;
+                // The keep of an earlier walk answers as a cached keep does: it is no new question.
+                total.cached += 1;
+                total.checked = total.checked.saturating_sub(1);
+                if part.asked_had.get(at).copied().unwrap_or(false) {
+                    total.differs = total.differs.saturating_sub(1);
+                }
                 self.reused += 1;
                 self.kept += 1;
                 note_keep(
@@ -506,7 +539,14 @@ impl Tally {
                     "kept by an earlier walk",
                     rule_of(path).as_deref(),
                 );
-                self.status.held(path, rule_of(path).as_deref());
+                let status = self.status.clone();
+                status.held(path, rule_of(path).as_deref(), || {
+                    if !self.begun {
+                        j.begin();
+                        self.begun = true;
+                    }
+                    j.owner_of(path)
+                });
                 continue;
             }
             if !self.begun {
@@ -547,7 +587,7 @@ struct Owned {
     /// The look keep numbers the held verdicts name.
     used: BTreeSet<u32>,
     /// The verdicts judged this walk.
-    recorded: Verdicts,
+    recorded: crate::cachefile::Spool,
     goes: Vec<Go>,
     unmatched: Vec<String>,
     reasons: BTreeMap<String, i64>,
@@ -606,7 +646,7 @@ impl Owned {
             }
             let after = folder_print(path);
             let own = record_checked(
-                &mut self.recorded,
+                self.recorded.verdicts(),
                 path,
                 &answer,
                 before.as_deref(),
@@ -620,9 +660,10 @@ impl Owned {
                         rule: set.tag_of(path).map(rule_name),
                         low: l.low,
                     };
-                    record_look_judged(&mut self.recorded, keeps, path, &answer, &note, now)
+                    record_look_judged(self.recorded.verdicts(), keeps, path, &answer, &note, now)
                 });
             self.recorded_own += i64::from(own || by_look);
+            self.recorded.settle();
             // The folder the judge let go is removed by the act of the engine, and its act line is logged.
             if rule.is_none() {
                 self.unmatched.push(path.clone());
@@ -637,6 +678,8 @@ impl Owned {
                 });
             }
         }
+        // A slice of folders read, judged and dropped leaves free blocks that still count in the footprint.
+        crate::give_back_memory();
     }
 
     /// Writes the file: the keeps that still hold and the verdicts judged. With `keeps` (the walk recorded under its
@@ -657,15 +700,9 @@ impl Owned {
         let (numbers, list) = match keeps {
             Some(keeps) => {
                 let before = keeps.to_json();
-                for (_, hit) in self.recorded.iter_mut() {
-                    self.used.extend(hit.number_mut().map(|n| *n));
-                }
+                self.recorded.close();
+                self.used.extend(self.recorded.numbers());
                 let numbers = keeps.compact_numbers(&self.used);
-                for (_, hit) in self.recorded.iter_mut() {
-                    if let Some(n) = hit.number_mut() {
-                        *n = numbers.get(n).copied().unwrap_or(*n);
-                    }
-                }
                 let after = keeps.to_json();
                 keeps_same = before == after;
                 (Some(numbers), Some(after))
@@ -689,7 +726,19 @@ impl Owned {
                 _ => true,
             }
         };
-        write_owned(file, list.as_ref(), &mut pick, &self.recorded).map(|()| true)
+        let mut remap = |hit: &mut Hit| {
+            if let (Some(n), Some(map)) = (hit.number_mut(), &numbers) {
+                *n = map.get(n).copied().unwrap_or(*n);
+            }
+        };
+        write_owned(
+            file,
+            list.as_ref(),
+            &mut pick,
+            &mut self.recorded,
+            &mut remap,
+        )
+        .map(|()| true)
     }
 }
 
@@ -795,7 +844,9 @@ fn walk_once<W: Write>(
             let plain = job
                 .top_names
                 .as_deref_mut()
-                .map_or_else(Vec::new, |top| plain_copies_walked(&job.roots, &found, top));
+                .map_or_else(PlainSet::default, |top| {
+                    PlainSet::from_pairs(plain_copies_walked(&job.roots, &found, top))
+                });
             (found, plain)
         }
     };
@@ -807,12 +858,13 @@ fn walk_once<W: Write>(
     for p in crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i))) {
         set.add_fixed(&p, 2);
     }
-    for (p, _) in &plain_of {
-        set.add_fixed(p, 0);
-    }
+    // The judge, the candidates and the listing below share one set: the copies are keys, and their paths stay in the
+    // list file.
+    let plain_of = std::rc::Rc::new(plain_of);
+    set.set_plain(plain_of.clone());
     // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
     if let Some(j) = job.judge.as_deref_mut() {
-        j.note_plain(plain_of);
+        j.note_plain(plain_of.clone());
     }
     drop(found);
     crate::give_back_memory();
@@ -939,10 +991,17 @@ fn walk_once<W: Write>(
     let mut held_back = 0i64;
     let (mut judged, mut would_remove, mut kept_by_judge, recorded_own, reused);
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
-    let mut recorded = Verdicts::default();
+    let mut recorded = job.cache_file.as_deref().map_or_else(
+        crate::cachefile::Spool::none,
+        crate::cachefile::Spool::beside,
+    );
     let mut reasons: BTreeMap<String, i64>;
     let mut owned = Owned {
         held: vec![false; if owns { set.len() } else { 0 }],
+        recorded: job.cache_file.as_deref().filter(|_| owns).map_or_else(
+            crate::cachefile::Spool::none,
+            crate::cachefile::Spool::beside,
+        ),
         ..Owned::default()
     };
     if !owns {
@@ -982,18 +1041,23 @@ fn walk_once<W: Write>(
                     now,
                     &mut pacer,
                     look.as_ref(),
-                    &mut |p| status.held(p, rule_of(p).as_deref()),
+                    &mut |p| {
+                        status.held(p, rule_of(p).as_deref(), || {
+                            held_owner(&mut job.judge, &mut tally.begun, p)
+                        })
+                    },
                 );
                 tally.take(
                     &mut job.judge,
                     &mut pacer,
                     part,
                     &mut slow,
-                    &mut recorded,
+                    recorded.verdicts(),
                     report,
                     now,
                     &rule_of,
                 );
+                recorded.settle();
             });
         }
         // The candidates no cache line named are listed again and asked, a slice at a time.
@@ -1009,25 +1073,34 @@ fn walk_once<W: Write>(
                 now,
                 &mut pacer,
                 look.as_ref(),
-                &mut |p| status.held(p, rule_of(p).as_deref()),
+                &mut |p| {
+                    status.held(p, rule_of(p).as_deref(), || {
+                        held_owner(&mut job.judge, &mut tally.begun, p)
+                    })
+                },
             );
             tally.take(
                 &mut job.judge,
                 &mut pacer,
                 part,
                 &mut slow,
-                &mut recorded,
+                recorded.verdicts(),
                 report,
                 now,
                 &rule_of,
             );
+            recorded.settle();
         };
         let scratch = job.scratch_root.clone();
         set.each_unmarked(
             &mut answered,
             &mut |f| {
+                plain_of.each(&mut |p, _| f(p.to_string(), 0));
                 if let Some(root) = scratch.as_deref() {
-                    crate::find::scratch_each(root, f);
+                    crate::find::scratch_each(root, &mut |p| f(p, 1));
+                }
+                if let Some(t) = job.temp_roots.as_ref() {
+                    crate::foldwalk::each_again(t, &set, f);
                 }
             },
             &mut |p| {
@@ -1079,7 +1152,11 @@ fn walk_once<W: Write>(
                     now,
                     &mut pacer,
                     look.as_ref(),
-                    &mut |p| status.held(p, rule_of(p).as_deref()),
+                    &mut |p| {
+                        status.held(p, rule_of(p).as_deref(), || {
+                            held_owner(&mut job.judge, &mut owned.begun, p)
+                        })
+                    },
                 );
                 for (path, until) in was {
                     if let (Some(i), Some(Hit::Own(o))) = (set.index_of(&path), kept.get_mut(&path))
@@ -1122,7 +1199,11 @@ fn walk_once<W: Write>(
                 now,
                 &mut pacer,
                 look.as_ref(),
-                &mut |p| status.held(p, rule_of(p).as_deref()),
+                &mut |p| {
+                    status.held(p, rule_of(p).as_deref(), || {
+                        held_owner(&mut job.judge, &mut owned.begun, p)
+                    })
+                },
             );
             owned.judge(
                 &mut job.judge,
@@ -1141,8 +1222,12 @@ fn walk_once<W: Write>(
         set.each_unmarked(
             &mut answered,
             &mut |f| {
+                plain_of.each(&mut |p, _| f(p.to_string(), 0));
                 if let Some(root) = scratch.as_deref() {
-                    crate::find::scratch_each(root, f);
+                    crate::find::scratch_each(root, &mut |p| f(p, 1));
+                }
+                if let Some(t) = job.temp_roots.as_ref() {
+                    crate::foldwalk::each_again(t, &set, f);
                 }
             },
             &mut |p| {
@@ -1153,6 +1238,7 @@ fn walk_once<W: Write>(
             },
         );
         flush(&mut batch);
+        trace("judge-loop-end");
         judged = owned.judged;
         would_remove = owned.would_remove;
         kept_by_judge = owned.kept;
@@ -1170,9 +1256,12 @@ fn walk_once<W: Write>(
                 }
                 why
             };
-            for line in j.act_removes_checked(std::mem::take(&mut owned.goes), now, &mut may) {
-                log.write_object(&line);
-            }
+            j.act_removes_checked(
+                std::mem::take(&mut owned.goes),
+                now,
+                &mut may,
+                &mut |line| log.write_object(&line),
+            );
             j.note_unmatched(std::mem::take(&mut owned.unmatched));
         }
     }
@@ -1185,7 +1274,7 @@ fn walk_once<W: Write>(
                 continue;
             }
             if kept_at.contains_key(&kept_key(&path, Some(rule))) {
-                status.held(&path, Some(rule));
+                status.held(&path, Some(rule), || j.owner_of(&path));
                 continue;
             }
             pacer.before_folder();
@@ -1220,9 +1309,7 @@ fn walk_once<W: Write>(
             }
             why
         };
-        for line in j.act_removes_checked(goes, now, &mut may) {
-            log.write_object(&line);
-        }
+        j.act_removes_checked(goes, now, &mut may, &mut |line| log.write_object(&line));
     }
     would_remove -= held_back;
     kept_by_judge += held_back;
@@ -1242,6 +1329,7 @@ fn walk_once<W: Write>(
             log.write_object(&line);
         }
     }
+    recorded.close();
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {
             // The head line is kept as it was; the verdicts are what this walk saw and judged.
@@ -1259,6 +1347,7 @@ fn walk_once<W: Write>(
         ),
         _ => None,
     };
+    trace("cache-written");
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
     // A switch to Node during the walk leaves the file to Node.
     if let Some(dir) = status_dir.as_deref().filter(|d| {
@@ -1266,6 +1355,7 @@ fn walk_once<W: Write>(
     }) {
         status.write(dir, now_ms(), &crate::clean::tree_bytes);
     }
+    trace("status-written");
     let by_reason = render_reasons(&reasons);
     let removed = crate::report::acts_counted().saturating_sub(acts0);
     let mut line = vec![
@@ -1651,20 +1741,29 @@ fn run_inner<W: Write>(
             let asked = crate::api::take_run();
             if asked || done % j.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
+                // Taken before the walk: what changes while it runs is replayed again after a restart.
+                let mark = replay_file
+                    .as_ref()
+                    .and_then(|_| crate::replay::mark(&j.roots));
                 // The first walk after a start takes what changed while the engine was off from the event history.
                 if let Some(file) = replay_file.as_deref().filter(|_| !passed) {
                     let s = crate::replay::start(file, &j.roots);
+                    // A start that lost the history keeps this walk's mark now, in case a restart cuts the walk off.
+                    let _ = crate::replay::keep_at_start(file, &s, mark.as_ref());
                     log.write(&[
                         ("engine", Value::Str("rust")),
                         ("event", Value::Str("replay")),
                         ("walk", Value::Str(s.walk)),
                         ("why", Value::Str(s.why)),
                         ("changed", Value::Int(s.dirty.folders.len() as i64)),
+                        ("lostRoots", Value::Int(s.dirty.lost.len() as i64)),
                         ("ms", Value::Int(s.ms as i64)),
                     ]);
                     if let Some(finds) = finds.as_mut() {
-                        if s.dirty.rescan {
+                        if s.dirty.rescan || !s.dirty.lost.is_empty() {
                             finds.outdate();
+                        } else if s.walk == "replay" {
+                            finds.note_replayed(&s.dirty.folders);
                         } else {
                             finds.note(&s.dirty.folders);
                         }
@@ -1673,11 +1772,14 @@ fn run_inner<W: Write>(
                         judge.note_events(&s.dirty);
                     }
                 }
-                // Taken before the walk: what changes while it runs is replayed again after a restart.
-                let mark = replay_file
-                    .as_ref()
-                    .and_then(|_| crate::replay::mark(&j.roots));
                 crate::api::note_pass(true);
+                // The `mb` of this pass's line is its own highest footprint, not the highest since the start.
+                let mut pass_peak = crate::fullpass::PassPeak(crate::fullpass::Own);
+                pass_peak.begin();
+                let mark_dir = report_file.and_then(Path::parent);
+                if let Some(d) = mark_dir {
+                    crate::walkmark::begin(d, now_ms());
+                }
                 let ended = walk_once(
                     log,
                     &mut walker,
@@ -1689,6 +1791,9 @@ fn run_inner<W: Write>(
                     last_level,
                 );
                 crate::api::note_pass(false);
+                if let Some(d) = mark_dir {
+                    crate::walkmark::end(d);
+                }
                 if let Some(a) = alarms.as_mut() {
                     let low = crate::sys::disk_is_low();
                     for n in a.walk_ended(now_ms(), ended.removed, &ended.reasons, low) {
@@ -1706,7 +1811,7 @@ fn run_inner<W: Write>(
                         dir,
                         now_ms(),
                         &crate::fullpass::Pass {
-                            peak_bytes: crate::report::Reading::take().peak,
+                            peak_bytes: pass_peak.end(),
                             cpu_ms: crate::cpu_ms() - cpu0,
                             first: !passed,
                             fault: false,
@@ -1803,6 +1908,7 @@ fn run_inner<W: Write>(
                         }
                     };
                     trace_peak("look-judged");
+                    crate::give_back_memory();
                     log.write(&[
                         ("engine", Value::Str("rust")),
                         ("event", Value::Str("look")),
@@ -2819,6 +2925,70 @@ mod tests {
             .to_string()
     }
 
+    /// A judge that names the owner of every folder.
+    struct Names;
+    impl Judge for Names {
+        fn begin(&mut self) {}
+        fn ask(&mut self, _: &str) -> Verdict {
+            Verdict::keep("asked")
+        }
+        fn owner_of(&mut self, _: &str) -> Option<(String, String)> {
+            Some(("agent-x".to_string(), "sess-1".to_string()))
+        }
+    }
+
+    #[test]
+    fn a_folder_the_cache_answered_is_written_to_the_status_with_its_agent_and_session() {
+        let root = std::env::temp_dir().join(format!("sj-run-hs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("code/r1/.git")).unwrap();
+        std::fs::create_dir_all(root.join("scratch/s/7")).unwrap();
+        std::fs::write(root.join("settings.json"), "{\"engine\":\"rust\"}").unwrap();
+        let code = root.join("code").to_string_lossy().into_owned();
+        let scratch = root.join("scratch");
+        let real = std::fs::canonicalize(&scratch).unwrap();
+        let cache = root.join("cache.json");
+        let own = crate::lookprint::look_print(true, true, Some("[[],0]"), false);
+        std::fs::write(
+            &cache,
+            format!(
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{own}\",\"rule\":\"session-scratch\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"s/7\":0}}}}",
+                crate::json::Json::Str(real.to_string_lossy().into_owned()).render()
+            ),
+        )
+        .unwrap();
+        let (mut rest, mut level) = (|_: Duration| (), || None);
+        let mut rules = || "[[],0]".to_string();
+        let mut judge = Names;
+        let job = WalkJob {
+            roots: vec![code],
+            scratch_root: Some(scratch.to_string_lossy().into_owned()),
+            temp_roots: None,
+            top_names: None,
+            every_turns: 100,
+            cache_file: Some(cache),
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            look: None,
+            owns_cache: false,
+            judge: Some(&mut judge),
+            transcripts: None,
+            ask: None,
+            look_rules: Some(&mut rules),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let walk = String::from_utf8(log.into_inner()).unwrap();
+        let status = std::fs::read_to_string(root.join("status.json")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(walk.contains("\"cached\":1"), "{walk}");
+        assert!(
+            status.contains("\"agent\":\"agent-x\"") && status.contains("\"session\":\"sess-1\""),
+            "{status}"
+        );
+    }
+
     #[test]
     fn a_look_keep_answers_only_under_the_rule_that_found_the_folder() {
         let same = walk_with_scratch_keep("same", "session-scratch");
@@ -2971,6 +3141,99 @@ mod tests {
             walk.contains("\"cached\":1") && walk.contains("\"checked\":0"),
             "{walk}"
         );
+    }
+
+    /// Two walks of one run over an unchanged tree of scratch folders and a repository with a worktree. Gives the
+    /// `walk` lines.
+    fn two_walks_over_an_unchanged_tree(tag: &str, own_cache: bool) -> Vec<String> {
+        let root = std::env::temp_dir().join(format!("sj-run-two-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let code = root.join("code").to_string_lossy().into_owned();
+        for w in 1..=5 {
+            std::fs::create_dir_all(root.join(format!("code/r1/.git/worktrees/w{w}"))).unwrap();
+            std::fs::create_dir_all(root.join(format!("code/w{w}"))).unwrap();
+            std::fs::write(
+                root.join(format!("code/r1/.git/worktrees/w{w}/gitdir")),
+                format!("{code}/w{w}/.git\n"),
+            )
+            .unwrap();
+        }
+        let scratch = root.join("scratch");
+        let mut line = String::new();
+        for s in 0..6 {
+            std::fs::create_dir_all(scratch.join(format!("g/{s}"))).unwrap();
+            line.push_str(&format!("\"{s}\":0,"));
+        }
+        line.pop();
+        let real = std::fs::canonicalize(&scratch).unwrap();
+        let cache = root.join("cache.json");
+        std::fs::write(
+            &cache,
+            format!(
+                "{{\"format\":4,\"keeps\":[]}}\n{{{}:{{{line}}}}}",
+                crate::json::Json::Str(real.join("g").to_string_lossy().into_owned()).render()
+            ),
+        )
+        .unwrap();
+        let (mut rest, mut level) = (|_: Duration| (), || None);
+        let mut rules = || "[[],0]".to_string();
+        let mut judge = NoAsk;
+        let job = WalkJob {
+            roots: vec![code],
+            scratch_root: Some(scratch.to_string_lossy().into_owned()),
+            temp_roots: None,
+            top_names: None,
+            every_turns: 1,
+            cache_file: Some(cache),
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            look: own_cache.then(|| LookSpec {
+                print: "p".into(),
+                low: false,
+            }),
+            owns_cache: own_cache,
+            judge: Some(&mut judge),
+            transcripts: None,
+            ask: None,
+            look_rules: Some(&mut rules),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(2), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        text.lines()
+            .filter(|l| l.contains("\"event\":\"walk\""))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn number(line: &str, key: &str) -> i64 {
+        let at = line.find(&format!("\"{key}\":")).unwrap() + key.len() + 3;
+        let rest = &line[at..];
+        rest[..rest.find([',', '}']).unwrap()].parse().unwrap()
+    }
+
+    /// A second full pass over an unchanged tree reuses the kept verdict of every candidate and judges none again,
+    /// whether or not this engine owns the file.
+    #[test]
+    fn a_second_pass_over_an_unchanged_tree_reuses_every_kept_verdict() {
+        for own in [false, true] {
+            let walks = two_walks_over_an_unchanged_tree(if own { "own" } else { "node" }, own);
+            assert_eq!(walks.len(), 2, "{walks:?}");
+            let (first, second) = (&walks[0], &walks[1]);
+            let n = number(second, "candidates");
+            assert!(n >= 5, "{second}");
+            assert_eq!(
+                number(first, "judged"),
+                number(first, "candidates"),
+                "{first}"
+            );
+            assert_eq!(number(second, "cached"), n, "own={own} {second}");
+            assert_eq!(number(second, "checked"), 0, "own={own} {second}");
+            assert_eq!(number(second, "differs"), 0, "own={own} {second}");
+            assert_eq!(number(second, "judged"), 0, "own={own} {second}");
+        }
     }
 
     #[test]

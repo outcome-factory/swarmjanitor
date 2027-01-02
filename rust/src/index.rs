@@ -51,6 +51,13 @@ const TIME_KEEPS: &[&str] = &[
     "something in it or in its git folder changed within the quiet hours, or that could not be checked",
 ];
 
+/// The keeps of a plain copy that git's answer gave. Whatever lifts one can only let the copy go, so holding it only
+/// delays a removal; it is held like an unchecked checkout.
+const PLAIN_KEEPS: &[&str] = &[
+    crate::plaincopy::UNMATCHED_COPY,
+    "the commit it matches is on no remote that still exists, or git could not say",
+];
+
 /// How long from now the keep `why` holds with no look at the folder; `None` when it is asked on every walk.
 /// `gap` is what the walks of the question noted.
 pub fn hold_for(why: &str, gap: Option<i64>) -> Option<i64> {
@@ -59,7 +66,8 @@ pub fn hold_for(why: &str, gap: Option<i64>) -> Option<i64> {
     }
     (why == "an app's own name"
         || why.starts_with("no rule reaches ")
-        || why.starts_with(UNCHECKED))
+        || why.starts_with(UNCHECKED)
+        || PLAIN_KEEPS.contains(&why))
     .then_some(MAX_HOLD_MS)
 }
 
@@ -294,7 +302,7 @@ impl<J: Facts> Indexed<J> {
                     owner,
                     question: answer.1,
                     pause,
-                    stamp: if why.starts_with(UNCHECKED) {
+                    stamp: if why.starts_with(UNCHECKED) || PLAIN_KEEPS.contains(&why) {
                         before
                     } else {
                         0
@@ -359,8 +367,8 @@ impl<J: Facts> Judge for Indexed<J> {
         self.note(dirty);
         self.inner.note_events(dirty);
     }
-    fn note_plain(&mut self, copies: Vec<(String, String)>) {
-        self.inner.note_plain(copies);
+    fn note_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.inner.note_plain(plain);
     }
     fn owner_of(&mut self, path: &str) -> Option<(String, String)> {
         self.inner.owner_of(path)
@@ -379,8 +387,9 @@ impl<J: Facts> Judge for Indexed<J> {
         goes: Vec<Go>,
         now: i64,
         may: &mut crate::run::MayRemove,
-    ) -> Vec<String> {
-        self.inner.act_removes_checked(goes, now, may)
+        emit: &mut dyn FnMut(String),
+    ) {
+        self.inner.act_removes_checked(goes, now, may, emit)
     }
     fn find_extra(&mut self) -> Vec<(String, &'static str)> {
         self.inner.find_extra()

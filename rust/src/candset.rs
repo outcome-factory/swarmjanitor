@@ -18,7 +18,7 @@ fn key(path: &str, tag: u8) -> u64 {
 }
 
 /// A listing that names each folder to the function it is given.
-pub type Lister<'a> = dyn FnMut(&mut dyn FnMut(String)) + 'a;
+pub type Lister<'a> = dyn FnMut(&mut dyn FnMut(String, u8)) + 'a;
 
 /// The walk's candidates. `add_fixed` keeps a path (for the folders that cannot be listed again cheaply); `add_listed`
 /// keeps its hash only, for a folder `each_listed` will name again.
@@ -27,9 +27,24 @@ pub struct CandSet {
     keys: Vec<u64>,
     fixed: Packed,
     fixed_tags: Vec<u8>,
+    /// The plain copies, found by the first rule (number 0): their keys are the set's own, so they are held once. Their
+    /// places follow the places of `keys`.
+    plain: std::rc::Rc<crate::plainset::PlainSet>,
+    /// Where the window of the user temp folder began (`foldwalk::each_again` starts there).
+    pub temp_from: usize,
 }
 
 impl CandSet {
+    /// Room for `n` more candidates, so the keys do not grow by doubling.
+    pub fn reserve(&mut self, n: usize) {
+        self.keys.reserve_exact(n);
+    }
+
+    /// The plain copies are candidates of rule 0. Call it before `finish`.
+    pub fn set_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.plain = plain;
+    }
+
     pub fn add_fixed(&mut self, path: &str, tag: u8) {
         self.fixed.push(path);
         self.fixed_tags.push(tag);
@@ -45,19 +60,25 @@ impl CandSet {
         self.keys.sort_unstable();
         self.keys
             .dedup_by(|b, a| (*a & !TAG_MASK) == (*b & !TAG_MASK));
+        // A copy is asked under rule 0, whatever rule found its folder too.
+        let plain = &self.plain;
+        self.keys.retain(|k| !plain.has_hash(*k));
         self.keys.shrink_to_fit();
     }
 
     pub fn len(&self) -> usize {
-        self.keys.len()
+        self.keys.len() + self.plain.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+        self.len() == 0
     }
 
     /// The place of `path` among the candidates, whatever rule found it.
     pub fn index_of(&self, path: &str) -> Option<usize> {
+        if let Some(at) = self.plain.position(path) {
+            return Some(self.keys.len() + at);
+        }
         let h = fnv1a(path) & !TAG_MASK;
         let at = self.keys.partition_point(|k| (*k & !TAG_MASK) < h);
         self.keys
@@ -72,6 +93,9 @@ impl CandSet {
 
     /// The number of the rule that found candidate `i`.
     pub fn tag(&self, i: usize) -> u8 {
+        if i >= self.keys.len() {
+            return 0;
+        }
         (self.keys[i] & TAG_MASK) as u8
     }
 
@@ -99,7 +123,7 @@ impl CandSet {
         for i in 0..self.fixed.len() {
             take(self.fixed.get(i), self.fixed_tags[i], f);
         }
-        each_listed(&mut |p: String| take(&p, 1, f));
+        each_listed(&mut |p: String, tag: u8| take(&p, tag, f));
     }
 }
 
@@ -129,10 +153,10 @@ mod tests {
         s.finish();
         let mut done = vec![false; s.len()];
         let mut got = Vec::new();
-        let mut listed = |f: &mut dyn FnMut(String)| {
-            f("/a/x".to_string());
-            f("/a/y".to_string());
-            f("/a/y".to_string());
+        let mut listed = |f: &mut dyn FnMut(String, u8)| {
+            f("/a/x".to_string(), 1);
+            f("/a/y".to_string(), 1);
+            f("/a/y".to_string(), 1);
         };
         s.each_unmarked(&mut done, &mut listed, &mut |p| got.push(p));
         got.sort();

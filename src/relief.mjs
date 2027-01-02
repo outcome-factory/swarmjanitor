@@ -90,6 +90,16 @@ const bySize = (a, b) => sizeOf(b) - sizeOf(a);
 const FOLDER_KINDS = new Set(["node_modules", ".build", "cachedir", "swift"]);
 
 /**
+ * The last part of a folder's path as a fault line may show it: at most 40 characters of letters, digits, dot, dash
+ * and underscore. A name with any other character, or one of 8 or more digits in a row (an id), gives nothing, so no
+ * name of the owner's and no id leaks. Null when nothing safe is left.
+ */
+function safeLast(path) {
+	const last = typeof path === "string" ? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
+	return last && last.length <= 40 && /^[A-Za-z0-9._-]+$/.test(last) && !/\d{8,}/.test(last) ? last : null;
+}
+
+/**
  * What the rule saw when it let an item go, as a few generic fields for a fault line: the kind (a tool server, a program,
  * or a folder kind from a short list), and the reading it judged by: a program's age in seconds, a folder's idle flag.
  * Never a path, a command or a name.
@@ -97,7 +107,8 @@ const FOLDER_KINDS = new Set(["node_modules", ".build", "cachedir", "swift"]);
 function inputsOf(item, at) {
 	if (isFolder(item)) {
 		const name = item.deep?.kind ?? String(item.name ?? "");
-		return { kind: FOLDER_KINDS.has(name) ? name : "folder", idle: item.verdict?.idle === true || item.found?.idle === true };
+		const last = safeLast(item.path);
+		return { kind: FOLDER_KINDS.has(name) ? name : "folder", idle: item.verdict?.idle === true || item.found?.idle === true, ...(last ? { last } : {}) };
 	}
 	const age = Number.isFinite(item.started) && item.started > 0 ? Math.max(0, Math.round((at - item.started) / 1000)) : null;
 	return { kind: Number.isFinite(item.copyPid) ? "tool-server" : "program", ...(age === null ? {} : { ageSec: age }) };

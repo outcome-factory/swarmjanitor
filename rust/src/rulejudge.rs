@@ -159,6 +159,9 @@ pub struct Look {
     pub headless: std::collections::HashMap<i32, HeadlessJob>,
     /// The boards the setting names, with their run records.
     pub boards: Vec<crate::owners::board::Board>,
+    /// The boards' runs and tickets already read into hashes: when given, a board of `boards` holds no rows and this
+    /// answers in place of them.
+    pub board_owner: Option<std::rc::Rc<crate::owners::board::BoardOwner>>,
     /// Rules the user switched off.
     pub off: HashSet<String>,
     /// The user's never-touch list holds patterns this part cannot match (no regex): such a list keeps the item.
@@ -365,7 +368,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
             path: from,
             ..Default::default()
         };
-        match crate::owners::board::BoardOwner::new(&look.boards).ask(&item) {
+        match ask_boards(look, &item) {
             crate::owners::Answer::Yes(_) => {}
             crate::owners::Answer::No(why) => return Verdict::Keep(why),
             crate::owners::Answer::NotMine => {
@@ -390,9 +393,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
             path: cwd.to_string(),
             ..Default::default()
         };
-        if let crate::owners::Answer::No(_) =
-            crate::owners::board::BoardOwner::new(&look.boards).ask(&item)
-        {
+        if let crate::owners::Answer::No(_) = ask_boards(look, &item) {
             return Verdict::keep("its board run is live");
         }
     }
@@ -491,5 +492,13 @@ pub fn judge_folder(
         GitAnswer::Clean | GitAnswer::NotARepo => Verdict::Keep(format!(
             "rule {rule_name} is not ported to Rust yet, so the folder stays"
         )),
+    }
+}
+
+/// What the boards of `look` say of `item`: by the hashes read already, else by the rows the boards hold.
+fn ask_boards(look: &Look, item: &crate::owners::Item) -> crate::owners::Answer {
+    match &look.board_owner {
+        Some(owner) => owner.ask(item),
+        None => crate::owners::board::BoardOwner::new(&look.boards).ask(item),
     }
 }

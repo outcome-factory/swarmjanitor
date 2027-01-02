@@ -330,6 +330,10 @@ impl Acts {
         judged: Option<&str>,
         check: &mut dyn FnMut() -> Result<Check, ()>,
     ) -> Result<Removal, Refused> {
+        // A measuring run asks every check a removal asks, and deletes nothing.
+        if crate::engineswitch::acts_off() {
+            return Ok(remove_folder(path, judged, check, &mut |_| Ok(())));
+        }
         let dir = self.dir.clone();
         self.gated(|| {
             remove_folder(path, judged, check, &mut |p| {

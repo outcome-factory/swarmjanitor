@@ -335,8 +335,8 @@ fn splits_wait_for_a_full_hour_of_the_log() {
     assert!(run(&t.0, T0 + 2 * HOUR + 30 * 60_000, &args("splits")).is_empty());
     let got = run(&t.0, T0 + 3 * HOUR + 1, &args("splits"));
     assert_eq!(got.len(), 7);
-    // Nothing was cleared in hour 2: every split is all unknown, so false.
-    assert!(got.iter().all(|l| l.ends_with("\"ok\":false}\n")));
+    // Nothing was cleared in hour 2 and the log holds no act of it: both sides are 0, so true.
+    assert!(got.iter().all(|l| l.ends_with("\"ok\":true}\n")));
 }
 
 #[test]
@@ -363,7 +363,236 @@ fn bad_lines_and_a_broken_day_file_count_as_nothing() {
     let now = T0 + 3 * HOUR + 1;
     assert_eq!(hours(&t.0, now), vec![case(2, true)]);
     assert_eq!(read_total(&t.0, 1.0, now as f64), plain_sum(&lines));
-    let splits = run(&t.0, now, &args("splits"));
+    // The log's first act is in hour 2: the window starts at hour 3.
+    let splits = run(&t.0, now + HOUR, &args("splits"));
     assert_eq!(splits.len(), 7);
     assert!(splits.iter().all(|l| l.ends_with("\"ok\":true}\n")));
+}
+
+fn both() -> PathBuf {
+    fixture().parent().unwrap().join("chk_both")
+}
+
+/// Every line of `file` of the saved folder, as text.
+fn text_lines(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn splits_with_acts_only_in_the_light_log_are_seven_ok_lines() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    // Every act moves to rust.log (once); engine.log keeps its other lines.
+    let mut acts: Vec<String> = Vec::new();
+    let mut keep: Vec<String> = Vec::new();
+    for l in text_lines(&t.0.join("engine.log")) {
+        if l.contains("\"act\":{") {
+            acts.push(l);
+        } else {
+            keep.push(l);
+        }
+    }
+    for l in text_lines(&t.0.join("rust.log")) {
+        if !acts.contains(&l) {
+            acts.push(l);
+        }
+    }
+    fs::write(t.0.join("engine.log"), keep.join("\n") + "\n").unwrap();
+    fs::write(t.0.join("rust.log"), acts.join("\n") + "\n").unwrap();
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    hours(&t.0, now);
+    let lines = run(&t.0, now, &args("splits"));
+    assert_eq!(lines.len(), 7);
+    assert!(lines.iter().all(|l| l.contains("\"ok\":true")), "{lines:?}");
+}
+
+#[test]
+fn a_window_of_only_stopped_programs_is_seven_ok_lines_and_a_folder_of_unknown_source_is_not() {
+    let act = |at: i64, maker: &str, rest: &str| {
+        format!(
+            "{{\"at\":\"{}\",\"act\":{{{rest},\"rule\":\"r1\",\"maker\":{maker},\"done\":true}}}}",
+            iso(at)
+        )
+    };
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    let mut oks = Vec::new();
+    for (maker, rest) in [
+        (
+            r#"{"type":"process","app":"Browser","company":"Acme"}"#,
+            r#""act":"end","freedMb":5"#,
+        ),
+        (
+            r#"{"type":"build-cache","app":"Editor","company":"Acme"}"#,
+            r#""act":"remove","freedBytes":5"#,
+        ),
+    ] {
+        let t = tmp();
+        let lines: Vec<String> = [T0 + 60_000, T0 + HOUR + 60_000, T0 + 2 * HOUR + 60_000]
+            .iter()
+            .map(|&a| act(a, maker, rest))
+            .collect();
+        fs::write(t.0.join("engine.log"), lines.join("\n") + "\n").unwrap();
+        hours(&t.0, now);
+        let got = run(&t.0, now, &args("splits"));
+        assert_eq!(got.len(), 7);
+        oks.push(
+            got.iter()
+                .map(|l| l.contains("\"ok\":true"))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert!(oks[0].iter().all(|&b| b), "{oks:?}");
+    // The source of a folder stays unknown: that split is still false (source is the third split).
+    assert!(!oks[1][2], "{oks:?}");
+}
+
+#[test]
+fn splits_with_nothing_cleared_are_seven_ok_lines() {
+    let t = tmp();
+    fs::write(
+        t.0.join("engine.log"),
+        "{\"at\":\"2026-12-20T05:01:00.000Z\",\"start\":1}\n",
+    )
+    .unwrap();
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    hours(&t.0, now);
+    let lines = run(&t.0, now, &args("splits"));
+    assert_eq!(lines.len(), 7);
+    assert!(lines.iter().all(|l| l.contains("\"ok\":true")), "{lines:?}");
+}
+
+#[test]
+fn both_logs_parity_split_lines_equal_the_node_lines() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    hours(&t.0, now);
+    let got: Vec<String> = run(&t.0, now, &args("splits"))
+        .iter()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    let want = text_lines(&both().join("expected.jsonl"));
+    assert_eq!(got, want[..7]);
+}
+
+/// One made-up act line at `at` with `freed` bytes.
+fn act_at(at: i64, rule: &str, freed: i64) -> Json {
+    parse(&format!(
+        r#"{{"at":"{}","act":{{"act":"remove","target":"/tmp/{rule}","rule":"{rule}","maker":{{"app":"Editor","company":"Acme","type":"build-cache","source":"tmp","agent":"desktop","session":"s1"}},"done":true,"freedBytes":{freed}}}}}"#,
+        iso(at)
+    ))
+    .unwrap()
+}
+
+fn split_lines(dir: &Path, now: i64) -> Vec<Json> {
+    run(dir, now, &args("splits"))
+        .iter()
+        .map(|l| parse(l.trim_end()).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_older_log_that_starts_days_before_its_first_act_does_not_stretch_the_window() {
+    let t = tmp();
+    let now = T0 + 2 * 24 * HOUR + 12 * HOUR + 30 * 60_000; // the 22nd, 12:30
+    let day21 = T0 + 24 * HOUR;
+    let day22 = T0 + 2 * 24 * HOUR;
+    let node = vec![
+        act_at(day21 + 8 * HOUR + 600_000, "r0", 5),
+        act_at(day21 + 10 * HOUR + 600_000, "r0", 7),
+        act_at(day22 + 7 * HOUR + 600_000, "r1", 9),
+    ];
+    let light = vec![
+        act_at(day22 + 7 * HOUR + 1_200_000, "r2", 11),
+        act_at(day22 + 9 * HOUR + 1_200_000, "r2", 13),
+    ];
+    write_lines(&t.0.join("engine.log"), None, &node);
+    // The light log starts on the 20th and holds no act before the 22nd.
+    write_lines(&t.0.join("rust.log"), Some(T0), &light);
+    let mut kept: Vec<Json> = node.iter().chain(light.iter()).cloned().collect();
+    // Kept hours before any act of either log: no log can match them.
+    kept.push(act_at(T0 + 10 * HOUR, "r9", 3));
+    store_hours(&t.0, &fold_acts(kept.iter()));
+    let got = split_lines(&t.0, now);
+    assert_eq!(got.len(), 7);
+    assert!(got.iter().all(|l| l.get("ok").is_some_and(Json::is_true)));
+}
+
+#[test]
+fn a_failing_split_line_names_the_sum_of_its_parts_and_the_log_total() {
+    let t = tmp();
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    write_lines(
+        &t.0.join("engine.log"),
+        None,
+        &[
+            act_at(T0 + HOUR + 600_000, "r0", 5),
+            act_at(T0 + 3 * HOUR + 600_000, "r0", 7),
+        ],
+    );
+    let kept = [act_at(T0 + 3 * HOUR + 600_000, "r0", 8)];
+    store_hours(&t.0, &fold_acts(kept.iter()));
+    let got = split_lines(&t.0, now);
+    let rule = got
+        .iter()
+        .find(|l| l.get("case").and_then(Json::as_str) == Some("rule"))
+        .unwrap();
+    assert!(rule.get("ok").is_some_and(|v| !v.is_true()));
+    assert_eq!(rule.get("sum").unwrap().render(), "[1,8,0]");
+    assert_eq!(rule.get("log").unwrap().render(), "[1,7,0]");
+}
+
+#[test]
+fn an_act_in_the_kept_file_and_in_a_log_a_few_ms_apart_counts_once() {
+    let t = tmp();
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    let a = act_at(T0 + 5 * HOUR + 600_100, "r0", 5);
+    let b = act_at(T0 + 5 * HOUR + 600_104, "r0", 5);
+    write_lines(&t.0.join("acts.jsonl"), None, &[a]);
+    fs::write(t.0.join("acts-start.json"), format!("{{\"at\":{}}}", T0)).unwrap();
+    write_lines(&t.0.join("engine.log"), None, &[b]);
+    hours(&t.0, now);
+    assert_eq!(
+        read_total(&t.0, 3.0, now as f64).to_vec(),
+        vec![1.0, 5.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn both_logs_parity_history_hour_lines_equal_the_node_lines() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    let got: Vec<String> = run(&t.0, now, &args("history-hours"))
+        .iter()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    let want = text_lines(&both().join("expected-hours.jsonl"));
+    assert_eq!(got, want);
+    // Hours no log holds say so and carry no light.
+    assert!(got.iter().any(|l| l.ends_with("\"missing\":true}")));
+    assert!(got.iter().any(|l| l.ends_with("\"light\":4}")));
+}
+
+#[test]
+fn an_hour_whose_newest_line_has_no_light_is_written_again_once() {
+    let t = tmp();
+    copy_dir(&both().join("input"), &t.0);
+    let now = T0 + 12 * HOUR + 30 * 60_000;
+    run(&t.0, now, &args("history-hours"));
+    // Take the light field off the lines of hour 08, as an older engine wrote them.
+    let file = t.0.join("results.jsonl");
+    let old = fs::read_to_string(&file).unwrap().replace(
+        "\"case\":\"2026-12-20T08\",\"ok\":true,\"light\":4}",
+        "\"case\":\"2026-12-20T08\",\"ok\":true}",
+    );
+    fs::write(&file, old).unwrap();
+    let again = run(&t.0, now + 1000, &args("history-hours"));
+    assert_eq!(again.len(), 1);
+    assert!(again[0].contains("2026-12-20T08") && again[0].ends_with("\"light\":4}\n"));
+    assert!(run(&t.0, now + 2000, &args("history-hours")).is_empty());
 }

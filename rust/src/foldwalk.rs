@@ -5,7 +5,7 @@
 //! keeps the lowest number, so `no-rule-folder` (the highest) only gets what no other rule found.
 
 use crate::candset::CandSet;
-use crate::temprules::{list_entries, window, ListSpec, PER_PASS};
+use crate::temprules::{list_entries_packed, window_packed, ListSpec, PER_PASS};
 use std::os::unix::fs::MetadataExt;
 
 /// The number of `temp-entries` in the walk's set.
@@ -38,8 +38,9 @@ pub struct TempRoots {
     pub next: usize,
 }
 
-/// Adds the candidates of the three rules to `set`.
-pub fn add_candidates(t: &mut TempRoots, set: &mut CandSet) {
+/// Names each candidate of the three rules and the number of its rule, as they are on the disk now. The unlisted names of
+/// the user temp folder are taken from `*next`, the place the pass before left off, and `*next` is where this one ends.
+fn visit(t: &TempRoots, next: &mut usize, f: &mut dyn FnMut(&str, u8)) {
     if let Some(root) = t.user_temp.as_deref() {
         let spec = ListSpec {
             root,
@@ -51,9 +52,8 @@ pub fn add_candidates(t: &mut TempRoots, set: &mut CandSet) {
             folders: false,
             skip: &t.skip,
         };
-        let next = &mut t.next;
-        for e in list_entries(&spec, &mut |names| window(names, PER_PASS, next)) {
-            set.add_fixed(&e.path, TAG_TEMP_ENTRIES);
+        for e in list_entries_packed(&spec, &mut |names| window_packed(names, PER_PASS, next)) {
+            f(&e.path, TAG_TEMP_ENTRIES);
         }
     }
     if let Some(root) = t.shared_temp.as_deref() {
@@ -67,12 +67,14 @@ pub fn add_candidates(t: &mut TempRoots, set: &mut CandSet) {
             folders: false,
             skip: &t.skip,
         };
-        for e in list_entries(&spec, &mut |names| names) {
+        for e in list_entries_packed(&spec, &mut |names| {
+            names.sorted().map(String::from).collect()
+        }) {
             // The folder is every user's: only this user's own, and never a link.
             let own = std::fs::symlink_metadata(&e.path)
                 .is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == t.uid);
             if own {
-                set.add_fixed(&e.path, TAG_PRIVATE_TMP);
+                f(&e.path, TAG_PRIVATE_TMP);
             }
         }
     }
@@ -100,10 +102,26 @@ pub fn add_candidates(t: &mut TempRoots, set: &mut CandSet) {
                 .iter()
                 .any(|b| *b == path || b.starts_with(&inside))
             {
-                set.add_fixed(&path, TAG_NO_RULE);
+                f(&path, TAG_NO_RULE);
             }
         }
     }
+}
+
+/// Adds the candidates of the three rules to `set`, as hashes only: `each_again` lists them when they are asked, so a
+/// temp folder of tens of thousands of entries holds 8 bytes for each, never its path.
+pub fn add_candidates(t: &mut TempRoots, set: &mut CandSet) {
+    set.temp_from = t.next;
+    let mut next = t.next;
+    visit(t, &mut next, &mut |p, tag| set.add_listed(p, tag));
+    t.next = next;
+}
+
+/// Names the candidates `add_candidates` added again, each with its rule number, from the disk as it is now: the same
+/// window of the user temp folder, and a folder that came or went since is named or missed, never acted on here.
+pub fn each_again(t: &TempRoots, set: &CandSet, f: &mut dyn FnMut(String, u8)) {
+    let mut next = set.temp_from;
+    visit(t, &mut next, &mut |p, tag| f(p.to_string(), tag));
 }
 
 #[cfg(test)]
@@ -134,6 +152,17 @@ mod tests {
         set.finish();
         assert_eq!(set.tag_of(&format!("{root}/a")), Some(2));
         assert_eq!(set.tag_of(&format!("{root}/b")), Some(TAG_NO_RULE));
+        // The folders are kept as hashes only, and named again from the disk with the number of their rule.
+        let mut again = Vec::new();
+        each_again(&t, &set, &mut |p, tag| again.push((p, tag)));
+        again.sort();
+        assert_eq!(
+            again,
+            [
+                (format!("{root}/a"), TAG_NO_RULE),
+                (format!("{root}/b"), TAG_NO_RULE)
+            ]
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

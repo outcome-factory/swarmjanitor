@@ -9,8 +9,9 @@
 //! and a copy that gained one are also left out as the file is read. A restart reads the same file: its first lines say
 //! when it was looked and under which roots.
 
-use crate::find::{find_found, plain_copies_walked, Found, TopNames, Tops};
-use std::collections::{BTreeSet, HashSet};
+use crate::find::{find_found, plain_copies_each, Found, TopNames, Tops};
+use crate::plainset::{PlainBuilder, PlainSet};
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
@@ -18,17 +19,92 @@ use std::path::PathBuf;
 pub const FOUND_FILE: &str = "walk-found.list";
 pub const MAX_AGE_MS: i64 = 60 * 60 * 1000;
 /// Past this many folders named since the last walk, everything is looked for again.
-const MAX_NAMED: usize = 4096;
+const MAX_NAMED: usize = 8192;
+
+/// The folders events named, held as one text of paths and a sorted list of their hashes (a replay at a start names
+/// thousands of them, and a set of separate strings held about a megabyte through the first walk).
+#[derive(Debug, Default)]
+struct NamedSet {
+    /// The paths, each followed by a newline (a folder name holds none that matters here: a path with one is not held).
+    text: String,
+    /// The sorted hashes of the paths, to hold each once.
+    hashes: Vec<u64>,
+}
+
+impl NamedSet {
+    fn len(&self) -> usize {
+        self.hashes.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.hashes.is_empty()
+    }
+
+    fn insert(&mut self, path: &str) {
+        if path.contains('\n') {
+            return;
+        }
+        let h = crate::owners::fnv1a(path);
+        if let Err(at) = self.hashes.binary_search(&h) {
+            self.hashes.insert(at, h);
+            self.text.push_str(path);
+            self.text.push('\n');
+        }
+    }
+
+    /// The paths in the order of their text, sorted and each once.
+    fn sorted(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self.text.lines().collect();
+        all.sort_unstable();
+        all
+    }
+}
 
 /// What a walk takes: the repositories, and each plain copy with its repository (empty with no names reader).
-pub type Finds = (Found, Vec<(String, String)>);
+pub type Finds = (Found, PlainSet);
 
 /// A list read from the file: when it was looked for, and what was found.
-type Loaded = (i64, Found, Vec<(String, String)>);
+type Loaded = (i64, Found, PlainSet);
+
+/// Hands each copy and its repository to the function it is given.
+type Feed<'a> = dyn FnMut(&mut dyn FnMut(&str, &str)) + 'a;
+
+/// What an event changed in the copies of a list: the copies that are gone and the copies that are new.
+#[derive(Default)]
+struct Edit {
+    removed: HashSet<String>,
+    added: Vec<(String, String)>,
+}
+
+/// The known repositories while events bring the list up to date: the list as it was read, which is never copied into
+/// a vector of paths, and the few repositories made since.
+struct Repos<'a> {
+    found: &'a Found,
+    fresh: Vec<String>,
+}
+
+impl Repos<'_> {
+    fn len(&self) -> usize {
+        self.found.len() + self.fresh.len()
+    }
+
+    fn get(&self, i: usize) -> String {
+        let listed = self.found.len();
+        if i < listed {
+            self.found.get(i)
+        } else {
+            self.fresh[i - listed].clone()
+        }
+    }
+
+    fn push(&mut self, path: String) {
+        self.fresh.push(path);
+    }
+}
 
 /// The folders to look at again.
 struct Named<'a> {
-    folders: &'a BTreeSet<String>,
+    folders: &'a NamedSet,
     /// When the list was looked for: a folder changed or renamed since is looked at too.
     since: i64,
     /// Every folder right under a root is looked into, not only the changed ones.
@@ -39,7 +115,7 @@ struct Named<'a> {
 pub struct FindCache {
     file: PathBuf,
     /// The folders events named since the list was last brought up to date.
-    named: BTreeSet<String>,
+    named: NamedSet,
     /// The roots as they resolve, once a list was asked for: events name folders this way.
     roots: Vec<String>,
     /// Whether this process has looked over the roots: a list read at the start is swept once, for what changed while
@@ -51,7 +127,7 @@ impl FindCache {
     pub fn new(file: PathBuf) -> FindCache {
         FindCache {
             file,
-            named: BTreeSet::new(),
+            named: NamedSet::default(),
             roots: Vec::new(),
             swept: false,
         }
@@ -65,9 +141,16 @@ impl FindCache {
             }
             // A folder deeper than the finder reads changes nothing in the list, so it takes no place in this one.
             if self.roots.is_empty() || self.roots.iter().any(|r| depth(folder, r).is_some()) {
-                self.named.insert(folder.clone());
+                self.named.insert(folder);
             }
         }
+    }
+
+    /// Takes the folders a good replay of the event history named at a start: that history already tells what changed
+    /// while nothing was listening, so the list read from the file is not swept over every root as well.
+    pub fn note_replayed(&mut self, folders: &[String]) {
+        self.note(folders);
+        self.swept = true;
     }
 
     /// The list from the file while it holds, brought up to date with the folders named; else found now and written.
@@ -81,37 +164,81 @@ impl FindCache {
             .collect();
         let mut named = std::mem::take(&mut self.named);
         let sweep = !std::mem::replace(&mut self.swept, true);
-        if let Some((at, found, mut plain)) = self.load(roots, now) {
+        if let Some((at, found, plain)) = self.load(roots, now) {
             if sweep {
-                named.extend(self.roots.iter().cloned());
+                for root in &self.roots {
+                    named.insert(root);
+                }
             }
             if named.is_empty() {
                 return (found, plain);
             }
             if named.len() <= MAX_NAMED {
-                let mut repos: Vec<String> = (0..found.len()).map(|i| found.get(i)).collect();
-                let listed = repos.len();
+                let mut repos = Repos {
+                    found: &found,
+                    fresh: Vec::new(),
+                };
                 let named = Named {
                     folders: &named,
                     since: at,
                     sweep,
                 };
-                let changed = update(roots, &mut repos, &mut plain, &named, top.as_deref_mut());
-                let found = if repos.len() > listed {
-                    Found::from_paths(roots, &repos)
+                let mut edit = Edit::default();
+                let changed = update(
+                    roots,
+                    &mut repos,
+                    &plain,
+                    &mut edit,
+                    &named,
+                    top.as_deref_mut(),
+                );
+                let fresh = std::mem::take(&mut repos.fresh);
+                let found = if fresh.is_empty() {
+                    found
                 } else {
+                    let mut found = found;
+                    found.add(&fresh);
                     found
                 };
                 if changed {
-                    let _ = self.save(roots, &found, &plain, at);
+                    // The list is written again with the edit, then read back: a copy the file lost is no candidate.
+                    let wrote = self.write_file(roots, &found, at, &mut |emit| {
+                        plain.each(&mut |c, r| {
+                            if !edit.removed.contains(c) {
+                                emit(c, r);
+                            }
+                        });
+                        for (c, r) in &edit.added {
+                            emit(c, r);
+                        }
+                    });
+                    let plain = match wrote {
+                        Ok(()) => self.load(roots, at).map(|l| l.2).unwrap_or_default(),
+                        Err(_) => plain,
+                    };
+                    return (found, plain);
                 }
                 return (found, plain);
             }
         }
         let found = find_found(roots);
-        let plain = top.map_or_else(Vec::new, |top| plain_copies_walked(roots, &found, top));
-        // A list that cannot be written is looked for again at the next walk.
-        let _ = self.save(roots, &found, &plain, now);
+        // The copies go to the file as they are matched and are read back as a set: no list of them is held.
+        let plain = match top {
+            Some(top) => {
+                let wrote = self.write_file(roots, &found, now, &mut |emit| {
+                    plain_copies_each(roots, &found, top, &mut |c, r| emit(&c, &r));
+                });
+                match wrote {
+                    Ok(()) => self.load(roots, now).map(|l| l.2).unwrap_or_default(),
+                    Err(_) => PlainSet::default(),
+                }
+            }
+            None => {
+                // A list that cannot be written is looked for again at the next walk.
+                let _ = self.write_file(roots, &found, now, &mut |_| {});
+                PlainSet::default()
+            }
+        };
         (found, plain)
     }
 
@@ -121,36 +248,47 @@ impl FindCache {
         let _ = crate::replace::replace_private(&self.file, |_| Ok(()));
     }
 
-    fn save(
+    /// Writes the list: the repositories of `found`, then the copies `feed` hands to the function it is given. A name with
+    /// a tab or a line break cannot be written a line each: it is left out (fewer candidates is safe).
+    fn write_file(
         &self,
         roots: &[String],
         found: &Found,
-        plain: &[(String, String)],
-        now: i64,
+        at: i64,
+        feed: &mut Feed,
     ) -> std::io::Result<()> {
-        // A name with a tab or a line break cannot be written a line each: such a list is not kept.
         let odd = |s: &str| s.contains(['\n', '\t']);
-        if (0..found.len()).any(|i| odd(&found.get(i)))
-            || plain.iter().any(|(c, r)| odd(c) || odd(r))
-        {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
         crate::replace::replace_private(&self.file, |w| {
-            writeln!(w, "{}", head(roots, now))?;
+            writeln!(w, "{}", head(roots, at))?;
+            let mut lines = 0usize;
             for i in 0..found.len() {
-                writeln!(w, "R\t{}", found.get(i))?;
+                let repo = found.get(i);
+                if !odd(&repo) {
+                    writeln!(w, "R\t{repo}")?;
+                    lines += 1;
+                }
             }
-            for (copy, repo) in plain {
-                writeln!(w, "P\t{copy}\t{repo}")?;
+            let mut failed = None;
+            feed(&mut |copy, repo| {
+                if failed.is_none() && !odd(copy) && !odd(repo) {
+                    match writeln!(w, "P\t{copy}\t{repo}") {
+                        Ok(()) => lines += 1,
+                        Err(e) => failed = Some(e),
+                    }
+                }
+            });
+            if let Some(e) = failed {
+                return Err(e);
             }
-            writeln!(w, "E\t{}", found.len() + plain.len())
+            writeln!(w, "E\t{lines}")
         })
     }
 
-    /// The file's list; `None` when it is missing, damaged, an hour old or made under other roots.
+    /// The file's list; `None` when it is missing, damaged, an hour old or made under other roots. The copies are read
+    /// twice, once to count them and check the file, once to make the set, so no vector grows by doubling.
     fn load(&self, roots: &[String], now: i64) -> Option<Loaded> {
-        let file = std::fs::File::open(&self.file).ok()?;
-        let mut lines = std::io::BufReader::new(file).lines();
+        let open = || std::fs::File::open(&self.file).map(std::io::BufReader::new);
+        let mut lines = open().ok()?.lines();
         let first = lines.next()?.ok()?;
         let at: i64 = first
             .strip_prefix("T\t")?
@@ -161,28 +299,40 @@ impl FindCache {
         if !(0..MAX_AGE_MS).contains(&now.saturating_sub(at)) || first != head(roots, at) {
             return None;
         }
-        let mut repos = Vec::new();
-        let mut plain = Vec::new();
+        let mut repos = Found::builder(roots);
+        let mut copies = 0usize;
         let mut n_lines = 0;
+        let mut whole = false;
         for line in lines {
             let line = line.ok()?;
             if let Some(repo) = line.strip_prefix("R\t") {
                 n_lines += 1;
                 if dot_git(repo).is_ok_and(|m| m.is_dir()) {
-                    repos.push(repo.to_string());
+                    repos.push(repo);
                 }
             } else if let Some(pair) = line.strip_prefix("P\t") {
-                let (copy, repo) = pair.split_once('\t')?;
+                pair.split_once('\t')?;
                 n_lines += 1;
-                if dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                    plain.push((copy.to_string(), repo.to_string()));
-                }
+                copies += 1;
             } else {
                 let n: usize = line.strip_prefix("E\t")?.parse().ok()?;
-                return (n == n_lines).then(|| (at, Found::from_paths(roots, &repos), plain));
+                whole = n == n_lines;
+                break;
             }
         }
-        None
+        if !whole {
+            return None;
+        }
+        let mut plain = PlainBuilder::with_capacity(copies);
+        for line in open().ok()?.lines().skip(1) {
+            let line = line.ok()?;
+            if let Some((copy, repo)) = line.strip_prefix("P\t").and_then(|p| p.split_once('\t')) {
+                if dot_git(copy).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                    plain.add(copy, repo);
+                }
+            }
+        }
+        Some((at, repos.finish(), plain.finish(Some(self.file.clone()))))
     }
 }
 
@@ -205,13 +355,18 @@ fn depth(path: &str, root: &str) -> Option<usize> {
 /// A repository the list does not have is added to `repos`. Gives whether `repos` or `plain` changed.
 fn update(
     roots: &[String],
-    repos: &mut Vec<String>,
-    plain: &mut Vec<(String, String)>,
+    repos: &mut Repos,
+    plain: &PlainSet,
+    edit: &mut Edit,
     named: &Named,
     mut top: Option<&mut TopNames>,
 ) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let mut known: HashSet<String> = repos.iter().cloned().collect();
+    // The known repositories as sorted hashes of their paths, 8 bytes each, not a set of the paths.
+    let mut known: Vec<u64> = (0..repos.len())
+        .map(|i| crate::owners::fnv1a(&repos.get(i)))
+        .collect();
+    known.sort_unstable();
     let mut changed = false;
     let mut tops = Tops::default();
     for root in roots {
@@ -221,78 +376,91 @@ fn update(
             continue;
         };
         let real = real.to_string_lossy().into_owned();
-        let mut stack: Vec<(String, usize)> = named
-            .folders
-            .iter()
-            .filter_map(|n| {
-                let d = depth(n, &real)?;
-                Some((format!("{root}{}", &n[real.len()..]), d))
-            })
-            .collect();
-        let mut looked: Vec<(String, bool)> = Vec::new();
-        while let Some((folder, d)) = stack.pop() {
-            if d > 0 {
-                let git = dot_git(&folder);
-                let repo = git.as_ref().is_ok_and(|m| m.is_dir());
-                if repo && known.insert(folder.clone()) {
-                    repos.push(folder.clone());
+        // The folders are walked twice, so the list of every folder looked at is never held: the first walk learns the
+        // new repositories, the second matches each folder with the repositories all known by then.
+        let walk = |on: &mut dyn FnMut(&str)| {
+            // One named folder at a time, the last first, so the list of them is never held twice.
+            let sorted = named.folders.sorted();
+            for n in sorted.iter().rev() {
+                let Some(d) = depth(n, &real) else {
+                    continue;
+                };
+                let mut stack: Vec<(String, usize)> =
+                    vec![(format!("{root}{}", &n[real.len()..]), d)];
+                while let Some((folder, d)) = stack.pop() {
+                    if d > 0 {
+                        on(&folder);
+                        // As the finder: nothing under a repository is listed.
+                        if dot_git(&folder).is_ok_and(|m| m.is_dir()) {
+                            continue;
+                        }
+                    }
+                    // With no sweep the events name each folder made or changed: the root itself, which any change
+                    // under it names, is not read child by child.
+                    if d >= 2 || (d == 0 && !named.sweep) {
+                        continue;
+                    }
+                    let Ok(rd) = std::fs::read_dir(&folder) else {
+                        continue;
+                    };
+                    for e in rd.flatten() {
+                        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                            continue;
+                        }
+                        let child = e.path().to_string_lossy().into_owned();
+                        let fresh = e
+                            .metadata()
+                            .is_ok_and(|m| m.ctime().saturating_mul(1000) >= named.since - 2000);
+                        if (fresh || named.sweep && d == 0) && depth(&child, root) == Some(d + 1) {
+                            stack.push((child, d + 1));
+                        }
+                    }
+                }
+            }
+        };
+        walk(&mut |folder| {
+            if dot_git(folder).is_ok_and(|m| m.is_dir()) {
+                let h = crate::owners::fnv1a(folder);
+                if let Err(at) = known.binary_search(&h) {
+                    known.insert(at, h);
+                    repos.push(folder.to_string());
                     changed = true;
                 }
-                // Matched once every new repository is known.
-                looked.push((folder.clone(), repo));
-                // As the finder: nothing under a repository is listed.
-                if repo {
-                    continue;
-                }
             }
-            if d >= 2 {
-                continue;
-            }
-            let Ok(rd) = std::fs::read_dir(&folder) else {
-                continue;
-            };
-            for e in rd.flatten() {
-                if !e.file_type().is_ok_and(|t| t.is_dir()) {
-                    continue;
-                }
-                let child = e.path().to_string_lossy().into_owned();
-                let fresh = e
-                    .metadata()
-                    .is_ok_and(|m| m.ctime().saturating_mul(1000) >= named.since - 2000);
-                if (fresh || named.sweep && d == 0) && depth(&child, root) == Some(d + 1) {
-                    stack.push((child, d + 1));
-                }
-            }
-        }
-        for (folder, repo) in looked {
+        });
+        walk(&mut |folder| {
+            let repo = dot_git(folder).is_ok_and(|m| m.is_dir());
             let spelled = format!("{real}{}", &folder[root.len()..]);
-            let before = plain.iter().position(|(c, _)| *c == spelled);
+            let before = plain.contains(&spelled) && !edit.removed.contains(&spelled)
+                || edit.added.iter().any(|(c, _)| *c == spelled);
             let in_checkout =
-                std::iter::successors(Some(folder.as_str()), |at| at.rsplit_once('/').map(|p| p.0))
+                std::iter::successors(Some(folder), |at| at.rsplit_once('/').map(|p| p.0))
                     .take_while(|at| at.len() > root.len())
                     .any(|at| dot_git(at).is_ok());
             let copy = match top.as_deref_mut().filter(|_| !repo) {
-                Some(top) if !in_checkout => std::fs::read_dir(&folder).ok().and_then(|rd| {
+                Some(top) if !in_checkout => std::fs::read_dir(folder).ok().and_then(|rd| {
                     let names: HashSet<String> = rd
                         .flatten()
                         .map(|e| e.file_name().to_string_lossy().into_owned())
                         .collect();
-                    tops.copy_of(&names, repos, top)
+                    tops.copy_of_at(&names, repos.len(), &|i| repos.get(i), top)
                 }),
                 _ => None,
             };
             match (before, copy) {
-                (Some(i), None) => {
-                    plain.remove(i);
+                (true, None) => {
+                    edit.added.retain(|(c, _)| *c != spelled);
+                    edit.removed.insert(spelled);
                     changed = true;
                 }
-                (None, Some(repo)) => {
-                    plain.push((spelled, repo));
+                (false, Some(repo)) => {
+                    edit.removed.remove(&spelled);
+                    edit.added.push((spelled, repo));
                     changed = true;
                 }
                 _ => {}
             }
-        }
+        });
     }
     changed
 }
@@ -304,4 +472,44 @@ fn head(roots: &[String], at: i64) -> String {
 
 fn dot_git(folder: &str) -> std::io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(format!("{folder}/.git"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("sj-finds-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(p.join("root/one/.git")).unwrap();
+        p
+    }
+
+    /// A list made a minute from now, so the folders made next are older than the list and only a sweep reaches them.
+    fn with_late_repo(tag: &str, replayed: bool) -> usize {
+        let base = tree(tag);
+        let roots = vec![base.join("root").to_string_lossy().into_owned()];
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            + 60_000;
+        let list = base.join("list");
+        FindCache::new(list.clone()).get(&roots, None, at);
+        std::fs::create_dir_all(base.join("root/two/.git")).unwrap();
+        // A new process reads the list from the file.
+        let mut cache = FindCache::new(list);
+        if replayed {
+            cache.note_replayed(&[]);
+        }
+        let (found, _) = cache.get(&roots, None, at + 1);
+        let _ = std::fs::remove_dir_all(&base);
+        found.len()
+    }
+
+    #[test]
+    fn a_list_read_at_the_start_is_swept_unless_a_good_replay_named_what_changed() {
+        assert_eq!(with_late_repo("swept", false), 2);
+        assert_eq!(with_late_repo("replayed", true), 1);
+    }
 }

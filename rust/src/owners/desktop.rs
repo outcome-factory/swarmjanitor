@@ -26,16 +26,63 @@ use std::rc::Rc;
 /// is as unlikely as 1 in 10^11, and the tables check the live set first.
 #[derive(Debug, Clone, Default)]
 pub struct Record {
-    /// The hash of each path key the record names (itself and its resolved one).
-    keys: Vec<u64>,
-    /// The hash of each folder above those keys, with the keys: kept only for a record that is not archived.
-    above: Vec<u64>,
-    ids: Vec<u64>,
+    /// The hashes the record names, in one allocation: the path keys (itself and its resolved one), then the folders
+    /// above those keys (kept only for a record that is not archived), then the session ids.
+    data: Box<[u64]>,
+    /// How many of `data` are path keys, and how many are folders above them.
+    n_keys: u32,
+    n_above: u32,
     /// A hash of what the short numbers are asked with (the CLI session and the working folders), the archived flag
     /// and the side flag. The text itself is read again from the records when a short number is asked, which is rare.
     part: u64,
     archived: bool,
     side: bool,
+}
+
+impl Record {
+    fn new(
+        keys: &[u64],
+        above: &[u64],
+        ids: &[u64],
+        part: u64,
+        archived: bool,
+        side: bool,
+    ) -> Record {
+        Record {
+            data: keys.iter().chain(above).chain(ids).copied().collect(),
+            n_keys: keys.len() as u32,
+            n_above: above.len() as u32,
+            part,
+            archived,
+            side,
+        }
+    }
+    fn keys(&self) -> &[u64] {
+        &self.data[..self.n_keys as usize]
+    }
+    fn above(&self) -> &[u64] {
+        &self.data[self.n_keys as usize..(self.n_keys + self.n_above) as usize]
+    }
+    fn ids(&self) -> &[u64] {
+        &self.data[(self.n_keys + self.n_above) as usize..]
+    }
+}
+
+/// A record as the cache keeps it: by the hash of its file's path, with the hash of the text that says whether its file
+/// changed and the hash of the folder it was found under. No path is held: a home folder holds well over a thousand.
+#[derive(Debug, Clone)]
+struct Stored {
+    key: u64,
+    /// The folder it was found under, as the look listed it.
+    dir: u64,
+    /// The folder that holds the file.
+    parent: u64,
+    record: Record,
+}
+
+/// The hash of a file's path or a folder's name, as the cache keys its records.
+fn path_id(p: &str) -> u64 {
+    super::fnv1a(p)
 }
 
 /// A name as a hash with its lowest bit clear (the tables use that bit).
@@ -114,7 +161,7 @@ struct Events {
 /// What the reader keeps between looks.
 #[derive(Default)]
 pub struct DesktopCache {
-    records: HashMap<String, (String, Record)>,
+    records: HashMap<u64, Stored>,
     pub vanished: bool,
     events: Option<Events>,
     built: Option<Rc<Built>>,
@@ -147,6 +194,17 @@ impl DesktopCache {
                     }
                 }
             }
+        }
+    }
+
+    /// Lets go of every record and table, for the time between two walks: the next look reads the record folders
+    /// again in full (the stream stays attached, and is in step again after that look).
+    pub fn release(&mut self) {
+        self.records = HashMap::new();
+        self.built = None;
+        if let Some(ev) = self.events.as_mut() {
+            ev.synced = false;
+            ev.dirty.clear();
         }
     }
 
@@ -507,36 +565,28 @@ fn cut_record(file: &str) -> Result<Record, OwnerError> {
         (asked_of(&r), archived, side).hash(&mut h);
         h.finish()
     };
-    let mut rec = Record {
-        archived,
-        side,
-        part,
-        ..Record::default()
-    };
     // An archived side chat names nothing: it is archived while it runs, in its parent's folder.
     if archived && side {
-        return Ok(rec);
+        return Ok(Record::new(&[], &[], &[], part, archived, side));
     }
+    let (mut keys, mut above) = (Vec::new(), Vec::new());
     for k in ["cwd", "worktreePath", "originCwd"] {
         let Some(path) = text_of(&r, k) else { continue };
         for key in path_keys(&path) {
-            rec.keys.push(hashed(&key));
+            keys.push(hashed(&key));
             if !archived {
-                rec.above
-                    .extend(with_parents(&key).iter().map(|p| hashed(p)));
+                above.extend(with_parents(&key).iter().map(|p| hashed(p)));
             }
         }
     }
-    rec.above.sort_unstable();
-    rec.above.dedup();
-    rec.above.shrink_to_fit();
-    rec.keys.shrink_to_fit();
-    rec.ids = ["sessionId", "cliSessionId"]
+    above.sort_unstable();
+    above.dedup();
+    let ids: Vec<u64> = ["sessionId", "cliSessionId"]
         .iter()
         .filter_map(|k| text_of(&r, k))
         .map(|id| hashed(&id))
         .collect();
-    Ok(rec)
+    Ok(Record::new(&keys, &above, &ids, part, archived, side))
 }
 
 /// What the short numbers are asked with for each record that can name one (not an archived side chat), and whether the
@@ -571,6 +621,11 @@ fn read_shorts(dirs: &[String]) -> Vec<(String, bool)> {
 
 /// Brings the cache's records up to date with `dirs` and says whether any changed. In file event mode, once in step with
 /// the stream, only the records it named are read again, and a quiet look touches no folder.
+/// The hash of what says a record file changed: its times and its size.
+fn file_key(md: &fs::Metadata) -> u64 {
+    path_id(&format!("{}.{}:{}", md.mtime(), md.mtime_nsec(), md.len()))
+}
+
 fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, OwnerError> {
     let in_step = cache.events.as_ref().is_some_and(|ev| {
         ev.synced && ev.dirs.len() == dirs.len() && ev.dirs.iter().zip(dirs).all(|(d, g)| &d.0 == g)
@@ -618,13 +673,30 @@ fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, Owner
     for p in named {
         match fs::metadata(&p) {
             Ok(md) if md.is_file() => {
-                let key = format!("{}.{}:{}", md.mtime(), md.mtime_nsec(), md.len());
-                if cache.records.get(&p).map(|r| &r.0) != Some(&key) {
-                    cache.records.insert(p.clone(), (key, cut_record(&p)?));
+                let (id, key) = (path_id(&p), file_key(&md));
+                if cache.records.get(&id).map(|r| r.key) != Some(key) {
+                    let dir = dirs
+                        .iter()
+                        .find(|d| p.starts_with(d.as_str()))
+                        .map_or(0, |d| path_id(d));
+                    let record = cut_record(&p)?;
+                    let parent = Path::new(&p)
+                        .parent()
+                        .and_then(Path::to_str)
+                        .map_or(0, path_id);
+                    cache.records.insert(
+                        id,
+                        Stored {
+                            key,
+                            dir,
+                            parent,
+                            record,
+                        },
+                    );
                 }
             }
             _ => {
-                if cache.records.remove(&p).is_some()
+                if cache.records.remove(&path_id(&p)).is_some()
                     && !cache.records.is_empty()
                     && Path::new(&p).parent().is_some_and(Path::exists)
                 {
@@ -644,16 +716,23 @@ fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, Owner
 
 /// Every record under each of `dirs`, through the cache. A record that vanished is dropped, and counted.
 fn walk_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, OwnerError> {
-    let mut seen: HashSet<String> = HashSet::new();
+    // The records seen, by the hash of their path: no path is held for the whole walk.
+    let mut seen: HashSet<u64> = HashSet::new();
+    // The folders the walk read: a record whose folder is not among them went with its folder.
+    let mut folders: HashSet<u64> = HashSet::new();
     fn walk(
         d: &str,
+        home: u64,
         depth: u32,
         cache: &mut DesktopCache,
-        seen: &mut HashSet<String>,
+        seen: &mut HashSet<u64>,
+        folders: &mut HashSet<u64>,
     ) -> Result<(), OwnerError> {
         let base = under(d);
+        let here = path_id(d.trim_end_matches('/'));
         let ents =
             fs::read_dir(d).map_err(|_| OwnerError::new("a session folder cannot be read"))?;
+        folders.insert(here);
         for e in ents.flatten() {
             let Ok(name) = e.file_name().into_string() else {
                 continue;
@@ -661,15 +740,24 @@ fn walk_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, Owner
             let p = format!("{base}{name}");
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() && depth > 0 {
-                walk(&p, depth - 1, cache, seen)?;
+                walk(&p, home, depth - 1, cache, seen, folders)?;
             } else if ft.is_file() && name.ends_with(".json") {
                 let md = fs::metadata(&p)
                     .map_err(|_| OwnerError::new("a session record cannot be read"))?;
-                let key = format!("{}.{}:{}", md.mtime(), md.mtime_nsec(), md.len());
-                if cache.records.get(&p).map(|r| &r.0) != Some(&key) {
-                    cache.records.insert(p.clone(), (key, cut_record(&p)?));
+                let (id, key) = (path_id(&p), file_key(&md));
+                if cache.records.get(&id).map(|r| r.key) != Some(key) {
+                    let record = cut_record(&p)?;
+                    cache.records.insert(
+                        id,
+                        Stored {
+                            key,
+                            dir: home,
+                            parent: here,
+                            record,
+                        },
+                    );
                 }
-                seen.insert(p);
+                seen.insert(id);
             }
         }
         Ok(())
@@ -677,19 +765,28 @@ fn walk_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, Owner
     // No folder: the app holds no session here, and nothing is taken as vanished.
     for dir in dirs {
         if Path::new(dir).exists() {
-            walk(dir, 4, cache, &mut seen)?;
+            walk(dir, path_id(dir), 4, cache, &mut seen, &mut folders)?;
         }
     }
     let mut vanished = 0;
-    for file in cache.records.keys().cloned().collect::<Vec<_>>() {
-        if seen.contains(&file) || !dirs.iter().any(|d| file.starts_with(d.as_str())) {
-            continue;
-        }
-        // A whole account folder that went (a sign-out) is not a vanished record.
-        if !seen.is_empty() && Path::new(&file).parent().is_some_and(Path::exists) {
+    let listed: HashSet<u64> = dirs.iter().map(String::as_str).map(path_id).collect();
+    // A record of a folder this look lists that the walk did not see is gone. A whole account folder that went (a
+    // sign-out) is not a vanished record, so `seen` empty counts none.
+    let gone: Vec<u64> = cache
+        .records
+        .iter()
+        .filter(|(id, r)| !seen.contains(id) && listed.contains(&r.dir))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in gone {
+        let parent_is_there = cache
+            .records
+            .get(&id)
+            .is_some_and(|r| folders.contains(&r.parent));
+        if !seen.is_empty() && parent_is_there {
             vanished += 1;
         }
-        cache.records.remove(&file);
+        cache.records.remove(&id);
     }
     // Several at once look like the app's trouble, not the person's: nothing is answered for.
     if vanished > 1 {
@@ -735,24 +832,32 @@ fn note(map: &mut HashMap<String, bool>, key: String, open: bool) {
     map.insert(key, open || was);
 }
 
-/// The tables of every record, in path order.
+/// The tables of every record, in the order of their path hashes.
 fn build(cache: &DesktopCache) -> Built {
-    let mut files: Vec<&String> = cache.records.keys().collect();
-    files.sort();
-    let (mut ids, mut paths, mut above) = (Vec::new(), Vec::new(), Vec::new());
+    let mut files: Vec<&u64> = cache.records.keys().collect();
+    files.sort_unstable();
+    let (mut n_ids, mut n_paths, mut n_above) = (0, 0, 0);
+    for s in cache.records.values() {
+        n_ids += s.record.ids().len();
+        n_paths += s.record.keys().len();
+        n_above += s.record.above().len();
+    }
+    let mut ids = Vec::with_capacity(n_ids);
+    let mut paths = Vec::with_capacity(n_paths);
+    let mut above = Vec::with_capacity(n_above);
     let sig = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for f in files {
-            let r = &cache.records[f].1;
+            let r = &cache.records[f].record;
             r.part.hash(&mut h);
             if r.archived && r.side {
                 continue;
             }
             let open = u64::from(!r.archived);
-            ids.extend(r.ids.iter().map(|i| i | open));
-            paths.extend(r.keys.iter().map(|k| k | open));
-            above.extend_from_slice(&r.above);
+            ids.extend(r.ids().iter().map(|i| i | open));
+            paths.extend(r.keys().iter().map(|k| k | open));
+            above.extend_from_slice(r.above());
         }
         h.finish()
     };

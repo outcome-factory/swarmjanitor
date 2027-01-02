@@ -722,8 +722,8 @@ impl<J: Judge> Judge for CleaningJudge<J> {
     fn note_events(&mut self, dirty: &crate::events::Dirty) {
         self.inner.note_events(dirty);
     }
-    fn note_plain(&mut self, copies: Vec<(String, String)>) {
-        self.inner.note_plain(copies);
+    fn note_plain(&mut self, plain: std::rc::Rc<crate::plainset::PlainSet>) {
+        self.inner.note_plain(plain);
     }
     fn day_line(&mut self, now: i64) -> Option<String> {
         self.cleaner.borrow_mut().day_line(now)
@@ -738,14 +738,17 @@ impl<J: Judge> Judge for CleaningJudge<J> {
         self.inner.find_extra()
     }
     fn act_removes(&mut self, goes: Vec<crate::run::Go>, now: i64) -> Vec<String> {
-        self.act_removes_checked(goes, now, &mut |_, _| None)
+        let mut lines = Vec::new();
+        self.act_removes_checked(goes, now, &mut |_, _| None, &mut |l| lines.push(l));
+        lines
     }
     fn act_removes_checked(
         &mut self,
         goes: Vec<crate::run::Go>,
         now: i64,
         may: &mut crate::run::MayRemove,
-    ) -> Vec<String> {
+        emit: &mut dyn FnMut(String),
+    ) {
         // Listed before any check: a large folder takes long to list, and the check must be the last thing before
         // the removal.
         let listed: HashMap<&str, Option<u64>> = goes
@@ -757,7 +760,6 @@ impl<J: Judge> Judge for CleaningJudge<J> {
             .map(|g| (g.path.clone(), listed[g.path.as_str()].unwrap_or(0)))
             .collect();
         let order = self.cleaner.borrow().relief_order(&sized, now);
-        let mut lines = Vec::new();
         for path in order {
             let Some(g) = goes.iter().find(|g| g.path == path) else {
                 continue;
@@ -776,7 +778,7 @@ impl<J: Judge> Judge for CleaningJudge<J> {
             };
             let owner = g.owner.as_ref().map(|(a, s)| (a.as_str(), s.as_str()));
             let mut cleaner = self.cleaner.borrow_mut();
-            lines.extend(cleaner.remove_named(
+            if let Some(line) = cleaner.remove_named(
                 &g.path,
                 g.judged.as_deref(),
                 rule.unwrap_or("heat"),
@@ -784,10 +786,11 @@ impl<J: Judge> Judge for CleaningJudge<J> {
                 owner,
                 &mut check,
                 &mut self.size,
-            ));
+            ) {
+                emit(line);
+            }
             cleaner.note_refusal(&g.path, now);
         }
-        lines
     }
     fn act_remove(
         &mut self,

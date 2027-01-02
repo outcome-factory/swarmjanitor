@@ -949,29 +949,134 @@ fn result_line(now: i64, check: &str, case: &str, ok: bool) -> String {
     )
 }
 
-/// The act lines of the engine log and its older copy (oldest first) and the time of its first line.
-fn read_log_acts(dir: &Path) -> (Vec<Json>, Option<f64>) {
-    let all = read_jsonl(&dir.join("engine.log"));
-    let first = all
+/// The key of an act for the merge: its time and its slim form (`slimKey`).
+fn slim_key(l: &Json) -> String {
+    let at = match l.get("at") {
+        // The time counts to the second (`slimKey`): the log stamps a line a few ms after the kept act file.
+        Some(Json::Str(s)) => s.chars().take(19).collect(),
+        _ => "undefined".to_string(),
+    };
+    let mut text = String::new();
+    if let Some(a) = l.get("act") {
+        slim_act(a).write(&mut text);
+    }
+    format!("{at}|{text}")
+}
+
+/// `mergeActs`: joins lists of act lines (oldest list first), an act that two lists hold counts once (the most any
+/// one list holds of it), then sorts by time with the order kept for equal times.
+pub fn merge_acts(lists: Vec<Vec<Json>>) -> Vec<Json> {
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen: Vec<(usize, Json, Vec<Json>)> = Vec::new();
+    for list in lists {
+        let mut mine: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for l in list {
+            let key = slim_key(&l);
+            let n = mine.entry(key.clone()).or_insert(0);
+            *n += 1;
+            let n = *n;
+            match index.get(&key) {
+                None => {
+                    index.insert(key, seen.len());
+                    seen.push((1, l, Vec::new()));
+                }
+                Some(&i) => {
+                    if n > seen[i].0 {
+                        seen[i].0 = n;
+                        seen[i].2.push(l);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (_, line, extra) in seen {
+        out.push(line);
+        out.extend(extra);
+    }
+    out.sort_by(|a, b| {
+        parse_at(a.get("at"))
+            .partial_cmp(&parse_at(b.get("at")))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+/// What both logs hold: `lines` the act lines of `engine.log` and `rust.log` (one act in both counts once, oldest first),
+/// `first_at` the time of the first line of either log, `first_acts` the first act time of each log that holds one,
+/// `light` how many acts of the Rust log each hour holds, `held` the hours that any line of either log is in.
+struct LogActs {
+    lines: Vec<Json>,
+    first_at: Option<f64>,
+    first_acts: Vec<f64>,
+    light: HashMap<String, f64>,
+    held: std::collections::HashSet<String>,
+}
+
+fn read_logs(dir: &Path) -> LogActs {
+    let node = read_jsonl(&dir.join("engine.log"));
+    let light = read_jsonl(&dir.join("rust.log"));
+    let mut held = std::collections::HashSet::new();
+    let mut first: Option<f64> = None;
+    for t in node
         .iter()
+        .chain(light.iter())
         .map(|l| parse_at(l.get("at")))
-        .find(|t| t.is_finite());
-    let lines = all
-        .into_iter()
-        .filter(|l| l.get("act").is_some_and(Json::is_object))
+        .filter(|t| t.is_finite())
+    {
+        held.insert(hour_of(t));
+        first = Some(first.map_or(t, |m| m.min(t)));
+    }
+    let acts = |v: Vec<Json>| -> Vec<Json> {
+        v.into_iter()
+            .filter(|l| l.get("act").is_some_and(Json::is_object))
+            .collect()
+    };
+    let node = acts(node);
+    let light = acts(light);
+    let mut count: HashMap<String, f64> = HashMap::new();
+    for l in &light {
+        let t = parse_at(l.get("at"));
+        if t.is_finite() {
+            *count.entry(hour_of(t)).or_insert(0.0) += 1.0;
+        }
+    }
+    // The time of the first act of each log that holds one.
+    let first_acts = [&node, &light]
+        .iter()
+        .filter_map(|v| {
+            v.iter()
+                .map(|l| parse_at(l.get("at")))
+                .filter(|t| t.is_finite())
+                .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t))))
+        })
         .collect();
-    (lines, first)
+    LogActs {
+        lines: merge_acts(vec![node, light]),
+        first_at: first,
+        first_acts,
+        light: count,
+        held,
+    }
+}
+
+fn read_log_acts(dir: &Path) -> (Vec<Json>, Option<f64>, Vec<f64>) {
+    let l = read_logs(dir);
+    (l.lines, l.first_at, l.first_acts)
 }
 
 /// `checkSplits`: one `split` line for each split, or none while the engine log holds no full hour.
 pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
     let now = now_ms as f64;
-    let (lines, first_at) = read_log_acts(dir);
+    let (lines, first_at, first_acts) = read_log_acts(dir);
     let Some(first_at) = first_at else {
         return Vec::new();
     };
     let logged = fold_acts(&lines);
-    let Some(first_start) = hour_start(&hour_of(first_at)) else {
+    // Every log that holds acts must cover the window: it starts at the first full hour after the latest first act.
+    let anchor = first_acts.iter().copied().fold(f64::NAN, f64::max);
+    let anchor = if anchor.is_finite() { anchor } else { first_at };
+    let Some(first_start) = hour_start(&hour_of(anchor)) else {
         return Vec::new();
     };
     let from = hour_of(first_start + HOUR_MS);
@@ -1011,7 +1116,14 @@ pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
                 Some(Json::Str(s)) if s != UNKNOWN => Some(s.clone()),
                 _ => None,
             })
-            .collect();
+            .collect::<Vec<Option<String>>>();
+        // A stopped program has no source, agent or session: the splits name that part "program".
+        let mut parts = parts;
+        if parts[1].as_deref() == Some("process") {
+            for i in [2, 4, 5] {
+                parts[i].get_or_insert_with(|| "program".to_string());
+            }
+        }
         let n = [0, 1, 2].map(|i| plus_value(r.n[i].as_ref()));
         mine.push((parts, n));
     }
@@ -1038,8 +1150,15 @@ pub fn check_splits(dir: &Path, now_ms: i64) -> Vec<String> {
             }
         }
         let known = parts.iter().any(|(k, _)| k.is_some());
-        let ok = known && sum == want;
-        let line = result_line(now_ms, "split", split, ok);
+        let ok = sum == want && (known || mine.is_empty());
+        let mut line = result_line(now_ms, "split", split, ok);
+        if sum != want {
+            // A line whose sums differ line names both totals (count, bytes, mb), so a later failure shows its numbers.
+            let [a, b, c] = sum.map(js_num);
+            let [d, e, f] = want.map(js_num);
+            line.truncate(line.trim_end().len() - 1);
+            line.push_str(&format!(",\"sum\":[{a},{b},{c}],\"log\":[{d},{e},{f}]}}\n"));
+        }
         append_line(dir, &line);
         written.push(line);
     }
@@ -1094,7 +1213,7 @@ fn acts_start(dir: &Path, now: f64) -> f64 {
     {
         return at;
     }
-    let (lines, first_at) = read_log_acts(dir);
+    let (lines, first_at, _) = read_log_acts(dir);
     let acts = dir.join("acts.jsonl");
     let kept = read_jsonl(&acts);
     let at = match first_at {
@@ -1164,7 +1283,30 @@ pub fn check_hours(dir: &Path, now_ms: i64) -> Vec<String> {
     let current = hour_of(now);
     let first = hour_of(first_at);
     let window_start = hour_of(first_at.max(now - CHECK_HOURS * HOUR_MS));
-    let kept: Vec<Json> = read_jsonl(&dir.join("acts.jsonl"))
+    // The acts of both logs join the kept act file (one act in both counts once), so a roll of a log loses none.
+    let mut logs = read_logs(dir);
+    let kept_all = read_jsonl(&dir.join("acts.jsonl"));
+    let slim_logs: Vec<Json> = logs
+        .lines
+        .iter()
+        .map(|l| {
+            let mut o = Vec::new();
+            if let Some(a) = l.get("at") {
+                o.push(("at".to_string(), a.clone()));
+            }
+            o.push((
+                "act".to_string(),
+                slim_act(l.get("act").unwrap_or(&Json::Null)),
+            ));
+            Json::Obj(o)
+        })
+        .collect();
+    let kept_len = kept_all.len();
+    let all = merge_acts(vec![kept_all, slim_logs]);
+    if all.len() > kept_len {
+        write_whole(&dir.join("acts.jsonl"), lines_text(&all).as_bytes());
+    }
+    let kept: Vec<Json> = all
         .into_iter()
         .filter(|l| match l.get("at") {
             Some(Json::Str(s)) => {
@@ -1174,6 +1316,20 @@ pub fn check_hours(dir: &Path, now_ms: i64) -> Vec<String> {
             _ => false,
         })
         .collect();
+    for l in &kept {
+        if let Some(Json::Str(s)) = l.get("at") {
+            logs.held.insert(s.chars().take(13).collect());
+        }
+    }
+    // The newest line of each hour, as the results file holds it.
+    let mut lines: HashMap<String, Json> = HashMap::new();
+    for r in read_jsonl(&dir.join("results.jsonl")) {
+        if r.get("check").and_then(Json::as_str) == Some("history-hour") {
+            if let Some(c) = r.get("case").and_then(Json::as_str) {
+                lines.insert(c.to_string(), r.clone());
+            }
+        }
+    }
     let logged = fold_acts(&kept);
     let mut days: HashMap<String, Hours> = HashMap::new();
     let mut fill = Hours::default();
@@ -1198,7 +1354,17 @@ pub fn check_hours(dir: &Path, now_ms: i64) -> Vec<String> {
         .max();
     let mut written = Vec::new();
     let mut write = |hour: &str, ok: bool| {
-        let line = result_line(now_ms, "history-hour", hour, ok);
+        // An hour that no log holds is missing, never 0: its line says so and has no `light`.
+        let mut line = result_line(now_ms, "history-hour", hour, ok);
+        line.truncate(line.trim_end().len() - 1);
+        if logs.held.contains(hour) {
+            line.push_str(&format!(
+                ",\"light\":{}}}\n",
+                js_num(logs.light.get(hour).copied().unwrap_or(0.0))
+            ));
+        } else {
+            line.push_str(",\"missing\":true}\n");
+        }
         append_line(dir, &line);
         written.push(line);
     };
@@ -1216,7 +1382,18 @@ pub fn check_hours(dir: &Path, now_ms: i64) -> Vec<String> {
             .entry(day.clone())
             .or_insert_with(|| load_hours(dir, &day));
         let same = signature(stored.get(&hour)) == signature(logged.get(&hour));
-        if same && seen {
+        // A line written before `light` existed is written again once, with it.
+        let have = lines.get(&hour);
+        let current_shape = match have {
+            None => true,
+            Some(h) => {
+                h.get("missing") == Some(&Json::Bool(true))
+                    || h.get("light")
+                        .and_then(Json::as_f64)
+                        .is_some_and(|n| n.fract() == 0.0)
+            }
+        };
+        if same && seen && current_shape {
             continue;
         }
         if same {

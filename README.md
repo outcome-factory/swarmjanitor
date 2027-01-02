@@ -25,13 +25,12 @@ It runs on macOS only: on any other system every command prints `not supported` 
 - **`swarmjanitor update`** moves the installed git checkout to the newest release, never to a merge between two releases. It
   restarts the engine through launchd, after building the probe again, whenever a file the Node engine runs differs between the code it started from
   (`engine.json` beside its lock) and the installed copy. While the engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
-  is left running, and a later run restarts it once the walk ends. Nothing else restarts it for new code, so one release is one restart. The update job runs it with `--auto` every 5 minutes, which does nothing unless
+  is left running, and a later run restarts it once the walk ends. The Rust engine has the same guard: it records its walk start in `rust-walk.json`, and an update that builds a new Rust binary leaves it running while that walk is under 60 minutes old (a full pass takes about 24), then restarts it once in a later run; a walk past 60 minutes counts as hung and is restarted. Nothing else restarts it for new code, so one release is one restart. The update job runs it with `--auto` every 5 minutes, which does nothing unless
   `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. Each merge to main that changes what an installed copy runs
-  (`src/`, `bin/`, `mac/` except its tests, `rust/` except its tests, `package.json`, `ops/error-tickets.mjs`; one list, `ops/release.mjs`) is released at once by
-  `.github/workflows/release.yml`, with the next version after the newest release tag; a merge of only words, tests or CI files makes none. Two merges
-  close together never repeat a version, since each run compares main with the newest tag and a later run covers what an earlier one missed. Nothing waits
-  for a schedule: the daily run of `ci` is a safety check and starts no release. A pull request whose merge makes a release shows the job `release due`
-  (skipped when it makes none; not a required check). A release can also be started by hand. An update restarts only the engine whose own files changed:
+  (`src/`, `bin/`, `mac/` except its tests, `rust/` except its tests, `package.json`, `ops/error-tickets.mjs`; one list, `.shipsheet/not-shipped`, which `ops/release.mjs` reads) is released at once by Shipsheet in
+  `.github/workflows/release.yml`, with the release notes and `shipsheet.json` on the release and the next version after the newest release tag (a merge of a pull request whose text holds the line `Kind: feature` raises the middle number and sets the last to 0, as `v0.1.204` to `v0.2.0`; fixes alone raise the last by 1); a merge of only words, tests or CI files makes none. Two merges
+  close together never repeat a version, since each run counts from the newest tag and the merges since its cursor, and a later run covers what an earlier one missed. Nothing waits
+  for a schedule: the daily run of `ci` is a safety check and starts no release. The required check `ci` also waits for the job `shipsheet`, which checks the change note of a pull request. A release can also be started by hand. An update restarts only the engine whose own files changed:
   a release that changes only `rust/` builds and restarts the Rust engine and leaves the Node engine running, and one that changes only the Node files does the reverse. The same run loads the engine job again when its file exists but the job is not loaded, and prints
   `loaded the engine job again`. A reload of a job tries its bootstrap for about 10 seconds, until launchd has let go
   of the old job, and a failed one names launchctl's own error. The engine names the commit it runs in its start line
@@ -295,7 +294,7 @@ The process rules that ship, each ending what it matches (marks in brackets):
 | `gone-session-leftover` | a process tree an agent session started through its shell or from its scratch folder, once the session is gone (`graceMinutes` 10) | a tree under a live session |
 | `unconnected-tool-server` | a tool server a package runner (npx, uvx and kin) started, whose client is gone (`graceMinutes` 2) | one whose client runs |
 | `idle-dev-server` | a dev server (a serve command listening on a TCP port) whose CPU time showed no request for `idleMinutes` (60) | one that served a request, or holds a live connection |
-| `quiet-headless-job` | a headless agent job (by its session file) with no transcript output for `quietMinutes` (30) and no live board run | a job a live board run owns; every job when no board is set |
+| `quiet-headless-job` | a headless agent job (by its session file) with no transcript output for `quietMinutes` (30) and no live board run, or at once when its board run is over and CPU or memory is hot | a job a live board run owns; every job when no board is set |
 | `gone-job-app` | a process whose program (or script) sits in a board run's worktree, once that run is over (`graceMinutes` 2) | one whose run is live, a folder no run names, and every one when no board is set |
 | `orphan-test-run` | a test process (a test file, `--test`, a test runner's worker) whose runner is gone (`graceMinutes` 10) | one whose runner runs |
 | `idle-simulator` | a booted device simulator no process outside its own tree named for `idleMinutes` (30) | one a session used |

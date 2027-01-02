@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, ensurePrograms, ensureRustJob, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, setup, update } from "../src/setup.mjs";
+import { claudeSettingsPath, ensurePrograms, ensureRustJob, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, RUST_WALK_LIMIT_MS, setup, update } from "../src/setup.mjs";
 import { MARKS } from "../src/engine.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
@@ -724,6 +724,51 @@ test("rust-built-only-when-rust-changed: setup and update build once, again only
 	assert.deepEqual(launch, ["kickstart -k gui/501/io.github.swarmjanitor.rust"]);
 	assert.deepEqual(up(), { changes: [], problems: [] });
 	assert.equal(c.builds.length, 2);
+});
+
+function rustWalkWorld() {
+	const { home } = oldWorld();
+	const c = copyWithRust();
+	const dir = join(home, ".swarmjanitor");
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const launch = [];
+	const state = { now: Date.now() };
+	const up = () => update({ dir, root: c.root, auto: true, git: c.git, cargo: c.cargo, signing: c.signing, launchctl: (a) => launch.push(a.join(" ")), uid: 501, dry, swift: () => {}, now: state.now });
+	up();
+	launch.length = 0;
+	return { c, dir, launch, state, up };
+}
+const RUST_JOB = "kickstart -k gui/501/io.github.swarmjanitor.rust";
+
+test("rust-walk-guard: a new Rust binary does not restart an engine that records a walk under the limit, and a later run restarts it", () => {
+	const { c, dir, launch, state, up } = rustWalkWorld();
+	write(join(dir, "rust-walk.json"), { pid: process.pid, walkSince: state.now - 20 * 60_000 });
+	c.tree.id = "t2";
+	assert.deepEqual(up().changes, ["built the Rust engine"]);
+	assert.equal(c.builds.length, 2);
+	assert.deepEqual(launch, [], "a walking Rust engine is left running");
+	assert.ok(existsSync(join(dir, "rust-restart.json")), "the restart is marked as due");
+	assert.deepEqual(up().changes, [], "no new build, and still walking");
+	assert.deepEqual(launch, []);
+	assert.equal(RUST_WALK_LIMIT_MS > 24 * 60_000, true);
+});
+
+test("rust-walk-ends: after the walk ends, or past the limit, one later run restarts the Rust engine once", () => {
+	for (const ending of ["ended", "limit", "dead"]) {
+		const { c, dir, launch, state, up } = rustWalkWorld();
+		write(join(dir, "rust-walk.json"), { pid: process.pid, walkSince: state.now - 5 * 60_000 });
+		c.tree.id = "t2";
+		up();
+		assert.deepEqual(launch, [], ending);
+		if (ending === "ended") write(join(dir, "rust-walk.json"), { pid: process.pid });
+		if (ending === "limit") state.now += RUST_WALK_LIMIT_MS;
+		if (ending === "dead") write(join(dir, "rust-walk.json"), { pid: 999999999, walkSince: state.now });
+		up();
+		assert.deepEqual(launch, [RUST_JOB], ending);
+		assert.ok(!existsSync(join(dir, "rust-restart.json")), ending);
+		up();
+		assert.deepEqual(launch, [RUST_JOB], `${ending}: once`);
+	}
 });
 
 test("rust-signed: with the identity each build is signed under one identifier, before the job restarts, and is not rebuilt for it", () => {

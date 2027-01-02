@@ -1,9 +1,10 @@
-//! `measure [--dir <settings folder>] [--bin <engine program>] [--later <n>]`: measures the installed light version
+//! `measure [--dir <settings folder>] [--bin <engine program>] [--later <n>] [--every <seconds>]`: measures the installed light version
 //! (the Rust engine) the way launchd starts it, on the real folders, and removes nothing.
 //!
-//! It copies the saved files of the settings folder to a temporary folder, sets the engine setting of the copy to
-//! `node` (an act runs only while the setting names rust, so none runs), and starts the installed program on that copy
-//! with the installed arguments. One run gives the first walk and `--later` (default 5) later walks; a second run on
+//! It copies the saved files of the settings folder (the real `cache.json` too) to a temporary folder, sets the engine
+//! setting of the copy to `rust` (so the engine's own cache, its status files and its act paths run as they do live) and
+//! starts the installed program on that copy with the installed arguments, `--own-cache yes` among them, and
+//! `--no-acts yes` added: the program never ends a process or removes a folder. One run gives the first walk and `--later` (default 5) later walks; a second run on
 //! the same copy gives the walk after a restart. For each walk it prints the time, the processor time and the peak
 //! memory (physical footprint, the highest of the run so far), then the last walks of the live engine for comparison.
 //! The live engine is never touched: its folder is only read.
@@ -12,11 +13,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use swarmjanitor::engineswitch::{set_engine, Engine};
 
-/// Turns between two walks of a measuring run (one turn is one second).
+/// Turns between two walks of a measuring run when `--every` is not given (one turn is one second).
 const EVERY: u64 = 3;
 const PLIST: &str = "Library/LaunchAgents/io.github.swarmjanitor.rust.plist";
+/// The installed arguments for a run on the copy: the settings folder swapped for `copy`, and no act allowed.
+pub fn measuring_arguments(installed: &[String], copy: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = installed.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--dir" || a == "--no-acts" {
+            it.next();
+        } else {
+            out.push(a.clone());
+        }
+    }
+    out.extend(["--dir", copy, "--no-acts", "yes"].map(String::from));
+    out
+}
+
 /// Files that belong to a running engine, not to its saved state.
-const SKIP_END: [&str; 6] = [".log", ".sock", ".pid", ".lock", ".stamp", ".1"];
+const SKIP_END: [&str; 7] = [".log", ".sock", ".pid", ".lock", ".lease", ".stamp", ".1"];
 
 /// What a walk of the run cost.
 #[derive(Debug, Default, PartialEq)]
@@ -105,13 +121,19 @@ fn print(label: &str, w: &Walk) {
 }
 
 /// One run of the installed program on the copy. Gives the walks it made.
-fn run(program: &str, args: &[String], copy: &Path, turns: u64) -> Result<Vec<Walk>, String> {
+fn run(
+    program: &str,
+    args: &[String],
+    copy: &Path,
+    every: u64,
+    turns: u64,
+) -> Result<Vec<Walk>, String> {
     let _ = fs::remove_file(copy.join("results.jsonl"));
     let out = Command::new(program)
         .args(args)
         .args([
             "--walk-every",
-            &EVERY.to_string(),
+            &every.to_string(),
             "--turns",
             &turns.to_string(),
         ])
@@ -126,16 +148,24 @@ fn run(program: &str, args: &[String], copy: &Path, turns: u64) -> Result<Vec<Wa
 
 fn main() -> ExitCode {
     let home = std::env::var("HOME").unwrap_or_default();
-    let (mut dir, mut bin, mut later) = (PathBuf::from(&home).join(".swarmjanitor"), None, 5u64);
+    let (mut dir, mut bin, mut later, mut every) = (
+        PathBuf::from(&home).join(".swarmjanitor"),
+        None,
+        5u64,
+        EVERY,
+    );
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match (a.as_str(), args.next()) {
             ("--dir", Some(v)) => dir = PathBuf::from(v),
             ("--bin", Some(v)) => bin = Some(v),
             ("--later", Some(v)) if v.parse::<u64>().is_ok() => later = v.parse().unwrap_or(5),
+            ("--every", Some(v)) if v.parse::<u64>().is_ok_and(|n| n > 0) => {
+                every = v.parse().unwrap_or(EVERY)
+            }
             _ => {
                 eprintln!(
-                    "usage: measure [--dir <settings folder>] [--bin <program>] [--later <n>]"
+                    "usage: measure [--dir <settings folder>] [--bin <program>] [--later <n>] [--every <seconds between walks>]"
                 );
                 return ExitCode::from(2);
             }
@@ -149,16 +179,7 @@ fn main() -> ExitCode {
     };
     // The installed arguments, with the settings folder swapped for the copy.
     let copy = std::env::temp_dir().join(format!("sj-measure-{}", std::process::id()));
-    let mut engine_args = Vec::new();
-    let mut it = installed.iter().skip(1);
-    while let Some(a) = it.next() {
-        if a == "--dir" {
-            it.next();
-        } else {
-            engine_args.push(a.clone());
-        }
-    }
-    engine_args.extend(["--dir".to_string(), copy.to_string_lossy().into_owned()]);
+    let engine_args = measuring_arguments(&installed, &copy.to_string_lossy());
     let _ = fs::remove_dir_all(&copy);
     let files = match copy_state(&dir, &copy) {
         Ok(n) => n,
@@ -167,15 +188,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // Nothing is removed: an act runs only while the setting names rust.
-    if set_engine(&copy, Engine::Node, std::time::Duration::from_secs(5)).is_err() {
-        eprintln!("the engine setting of the copy cannot be set to node: nothing was run");
+    // The copy names rust, so the own cache runs as it does live; nothing is removed, as `--no-acts yes` forbids every act.
+    if let Err(why) = set_engine(&copy, Engine::Rust, std::time::Duration::from_secs(5)) {
+        eprintln!("the engine setting of the copy cannot be set to rust ({why}): nothing was run");
         let _ = fs::remove_dir_all(&copy);
         return ExitCode::from(2);
     }
-    println!("program {program}; {files} saved files copied; engine setting of the copy: node (no act runs)");
-    let first = run(&program, &engine_args, &copy, EVERY * later + 1);
-    let restart = run(&program, &engine_args, &copy, 1);
+    println!("program {program}; {files} saved files copied; engine setting of the copy: rust, no act runs");
+    let first = run(&program, &engine_args, &copy, every, every * later + 1);
+    let restart = run(&program, &engine_args, &copy, every, 1);
     let _ = fs::remove_dir_all(&copy);
     let (first, restart) = match (first, restart) {
         (Ok(a), Ok(b)) => (a, b),
@@ -236,5 +257,19 @@ mod tests {
         assert_eq!(w[1].wall_ms, Some(30.0));
         let p = "<key>ProgramArguments</key>\n<array>\n<string>/x/e</string>\n<string>--dir</string>\n<string>/s</string>\n</array>\n<key>RunAtLoad</key>";
         assert_eq!(program_arguments(p), ["/x/e", "--dir", "/s"]);
+        let installed = program_arguments("<key>ProgramArguments</key><array><string>/x/e</string><string>--dir</string><string>/s</string><string>--own-cache</string><string>yes</string><string>--roots-from-cache</string><string>yes</string></array>");
+        assert_eq!(
+            measuring_arguments(&installed, "/copy"),
+            [
+                "--own-cache",
+                "yes",
+                "--roots-from-cache",
+                "yes",
+                "--dir",
+                "/copy",
+                "--no-acts",
+                "yes"
+            ]
+        );
     }
 }
