@@ -16,6 +16,12 @@ import { isInside, platform, within } from "./platform/index.mjs";
 
 const execFileP = promisify(execFile);
 
+/**
+ * Shared cache folders with a fixed name that a running program makes again at once (the Node compile cache): clearing
+ * one is undone within minutes, so neither temp rule takes it. Keep the list in step with SHARED_CACHE_NAMES in rust/src/temprules.rs.
+ */
+const SHARED_CACHE_NAMES = Object.freeze(["node-compile-cache"]);
+
 /** The names a person lists as prefixes: a string split on ":", with an empty one or one that leaves the folder dropped. */
 export const prefixList = (text) => String(text ?? "").split(":").filter((p) => p && !/[\\/]/.test(p));
 
@@ -53,7 +59,7 @@ export function listEntries({ root, rootRe, own, prefixes = [], unlisted, folder
 		realRoot = realpathSync(root);
 		if (!rootRe.test(realRoot)) return [];
 		if (own && lstatSync(realRoot).uid !== uid) return [];
-		names = listDir(realRoot);
+		names = listDir(realRoot).filter((n) => !SHARED_CACHE_NAMES.includes(n));
 	} catch {
 		return [];
 	}

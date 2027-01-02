@@ -31,7 +31,7 @@ async function pass(processes, ctx = {}) {
 	await registry.load();
 	useRules(() => registry.current());
 	try {
-		const rules = await processPass(registry.current(), { processes, look: { launchdJobs: ctx.launchdJobs }, ctx: { tempRoots: ["/tmp"], scratchRoot: "/private/tmp/claude-501", ...ctx } });
+		const rules = await processPass(registry.current(), { processes, look: { launchdJobs: ctx.launchdJobs, ...ctx.heat }, ctx: { tempRoots: ["/tmp"], scratchRoot: "/private/tmp/claude-501", ...ctx } });
 		return { rules, unmatched: unmatched(processes, rules) };
 	} finally {
 		useRules(null);
@@ -154,6 +154,40 @@ test("quiet-headless-job: a job quiet for 30 minutes with no live board run ends
 	// With no board set, a live board run cannot be ruled out: every job stays.
 	const none = await pass(processes, { now: T0, sessionsDir, historyDir });
 	assert.deepEqual(goes(none, "quiet-headless-job"), []);
+});
+
+test("quiet-headless-job: under heat, an agent of a cancelled run ends at once; a live run's agent and a cool machine keep the quiet wait", async () => {
+	const root = mkdtempSync(join(tmpdir(), "heat-jobs-"));
+	const sessionsDir = join(root, "sessions");
+	const historyDir = join(root, "projects");
+	const worktrees = join(root, "wt");
+	mkdirSync(sessionsDir);
+	const db = join(root, "board.db");
+	const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+	const d = new DatabaseSync(db);
+	d.exec("CREATE TABLE runs (id TEXT, state TEXT)");
+	d.exec("INSERT INTO runs VALUES ('run-cancelled', 'cancelled'), ('run-live', 'running')");
+	d.close();
+	const fresh = new Date(T0 - MIN);
+	const job = (pid, run) => {
+		const cwd = join(worktrees, run);
+		mkdirSync(cwd, { recursive: true });
+		writeFileSync(join(sessionsDir, `${pid}.json`), JSON.stringify({ pid, sessionId: `s-${pid}`, cwd, entrypoint: "sdk-cli" }));
+		const folder = join(historyDir, claudeScratchName(cwd));
+		mkdirSync(folder, { recursive: true });
+		const file = join(folder, `s-${pid}.jsonl`);
+		writeFileSync(file, "{}\n");
+		utimesSync(file, fresh, fresh);
+		return proc(pid, 1, "/opt/agents/bin/agent-job -p --output-format stream-json");
+	};
+	const processes = [job(910, "run-cancelled"), job(911, "run-live")];
+	const base = { now: T0, sessionsDir, historyDir, boards: [{ db, worktrees }] };
+	const hot = await pass(processes, { ...base, heat: { cpuHot: true } });
+	assert.deepEqual(goes(hot, "quiet-headless-job"), [[910, "end"]]);
+	const memHot = await pass(processes, { ...base, heat: { memHot: true } });
+	assert.deepEqual(goes(memHot, "quiet-headless-job"), [[910, "end"]]);
+	const cool = await pass(processes, base);
+	assert.deepEqual(goes(cool, "quiet-headless-job"), []);
 });
 
 test("gone-job-app: an app running from a board job folder whose run is over ends; one whose run is live stays", async () => {

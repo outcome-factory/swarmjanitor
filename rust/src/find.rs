@@ -594,6 +594,36 @@ pub fn plain_copies_each(
     groups.end(known, top, &mut **sink.borrow_mut());
 }
 
+/// The top-level names of each repository asked so far, as hashes: one run of hashes for all of them and a place in it for
+/// each repository, not a separate vector for each (a home folder holds thousands of repositories, and a walk asks each).
+#[derive(Default)]
+struct TopsMemo {
+    /// For each repository, where its names start and how many there are (none is a length of 0); `u32::MAX` is not asked.
+    slots: Vec<(u32, u32)>,
+    names: Vec<u64>,
+}
+
+impl TopsMemo {
+    /// The names of repository `i` of `total`: asked with `ask` the first time, and read back after that.
+    fn get_or_ask(
+        &mut self,
+        i: usize,
+        total: usize,
+        ask: impl FnOnce() -> Option<Vec<u64>>,
+    ) -> Option<&[u64]> {
+        if self.slots.len() < total {
+            self.slots.resize(total, (u32::MAX, 0));
+        }
+        if self.slots[i].0 == u32::MAX {
+            let got = ask().unwrap_or_default();
+            self.slots[i] = (self.names.len() as u32, got.len() as u32);
+            self.names.extend(got);
+        }
+        let (at, len) = self.slots[i];
+        (len > 0).then(|| &self.names[at as usize..(at + len) as usize])
+    }
+}
+
 /// The copies read so far and not yet matched, and the copies matched.
 #[derive(Default)]
 struct Groups {
@@ -601,7 +631,7 @@ struct Groups {
     held: usize,
     /// The names of each repository asked so far in this walk, as hashes (a repository with none is `None`): a walk
     /// of many groups asks each repository once, not once for each group, so its files are read once.
-    tops: std::collections::HashMap<usize, Option<Vec<u64>>>,
+    tops: TopsMemo,
 }
 
 impl Groups {
@@ -661,7 +691,7 @@ fn copy_group(
     known: &Found,
     top: &mut TopNames,
     sink: &mut dyn FnMut(String, String),
-    tops: &mut std::collections::HashMap<usize, Option<Vec<u64>>>,
+    tops: &mut TopsMemo,
 ) {
     let mut of: Vec<Option<String>> = vec![None; copies.len()];
     let mut left = copies.len();
@@ -670,12 +700,12 @@ fn copy_group(
             break;
         }
         let r = known.get(i);
-        let t = tops.entry(i).or_insert_with(|| {
+        let t = tops.get_or_ask(i, known.len(), || {
             top(&r)
                 .filter(|t| !t.is_empty())
                 .map(|t| t.iter().map(|n| name_hash(n)).collect())
         });
-        let Some(t) = t.as_deref() else {
+        let Some(t) = t else {
             continue;
         };
         for (k, (_, names)) in copies.iter().enumerate() {
