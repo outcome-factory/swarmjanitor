@@ -28,6 +28,7 @@ pub mod chk_fresh;
 pub mod chk_outside;
 pub mod chk_scores;
 pub mod chk_totals;
+pub mod chk_virama;
 pub mod choice;
 pub mod clean;
 pub mod cli;
@@ -113,6 +114,7 @@ pub mod sys;
 pub mod temprules;
 pub mod topnames;
 pub mod types;
+pub mod virama;
 pub mod walk;
 pub mod walkmark;
 
