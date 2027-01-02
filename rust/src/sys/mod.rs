@@ -117,6 +117,11 @@ pub fn volume_of(path: &str) -> Option<(u64, u64)> {
     }
 }
 
+/// The free share (0 to 1) of the data volume; `None` when it cannot be read.
+pub fn free_share() -> Option<f64> {
+    volume_of(DATA_VOLUME).map(|(free, total)| free as f64 / total as f64)
+}
+
 /// The free bytes of the data volume (`/System/Volumes/Data` on a Mac, `/` elsewhere).
 pub fn free_bytes() -> Option<u64> {
     free_bytes_of(DATA_VOLUME)

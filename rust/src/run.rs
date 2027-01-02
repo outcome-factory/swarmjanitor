@@ -1665,6 +1665,7 @@ fn run_inner<W: Write>(
     };
     // Whether the Mac was hot since the last `planted-kept` line.
     let mut hot_since = false;
+    let mut disk_watch = crate::diskfree::Watch::default();
     let mut self_clock = crate::selfline::SelfClock::default();
     while turns.is_none_or(|n| done < n) {
         // The saved choice facts are judged on their own clock, before the walk, so a long first walk does not hold them.
@@ -1720,6 +1721,11 @@ fn run_inner<W: Write>(
             {
                 hot_since = false;
             }
+        }
+        // The hourly `disk-stays-free` check (`diskfree.rs`): one reading of the free share each turn, one line an hour.
+        disk_watch.see(crate::diskfree::read_share());
+        if let Some(dir) = report_file.and_then(Path::parent) {
+            disk_watch.check(dir, now_ms());
         }
         // The second look at each removal and stop (`removalcheck.rs`), only while this engine is the one that cleans.
         if let Some(c) = procs

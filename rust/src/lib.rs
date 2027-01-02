@@ -36,6 +36,7 @@ pub mod consts;
 pub mod copyrules;
 pub mod deadruns;
 pub mod deepfolders;
+pub mod diskfree;
 pub mod dockerimages;
 pub mod due;
 pub mod engineswitch;
