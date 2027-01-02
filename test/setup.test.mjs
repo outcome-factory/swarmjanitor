@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist, rustJobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, ensurePrograms, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, RUST_WALK_LIMIT_MS, setup, update } from "../src/setup.mjs";
+import { claudeSettingsPath, ensurePrograms, ensureRustJob, hookCommand, keptPath, notifyProblems, OLD, refreshEngineJob, refreshUpdateJob, retire, rustBuildCommand, RUST_WALK_LIMIT_MS, setup, update } from "../src/setup.mjs";
 import { MARKS } from "../src/engine.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
@@ -1109,3 +1109,42 @@ test("ensure-programs-failed-build: a build that fails is not tried again every 
 	assert.deepEqual((await look()).problems, []);
 	assert.equal(tries, 1);
 });
+
+/** A launchctl whose `print` of the Rust job says it is not running until it is loaded again (bootout, then bootstrap). */
+function stuckLaunchctl({ healsOnReload }) {
+	const ctl = fakeLaunchctl();
+	let reloaded = false;
+	let armed = false;
+	const launchctl = (args) => {
+		const out = ctl.launchctl(args);
+		if (args[0] === "bootstrap" && armed && basename(args[2], ".plist") === "io.github.swarmjanitor.rust") reloaded = true;
+		if (args[0] === "print" && args[1].endsWith("io.github.swarmjanitor.rust")) return healsOnReload && reloaded ? "state = running\n\tpid = 42\n" : "state = not running\n\tlast exit code = 78: EX_CONFIG\n";
+		return out;
+	};
+	return { ...ctl, launchctl, arm: () => (armed = true) };
+}
+
+test("rust-job-not-running: a job launchd cannot start is loaded again; when it still does not run, a problem says so", async () => {
+	for (const healsOnReload of [true, false]) {
+		const { home } = oldWorld();
+		const c = copyWithRust();
+		const ctl = stuckLaunchctl({ healsOnReload });
+		const wait = async () => {};
+		await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], git: c.git, cargo: c.cargo, signing: c.signing, ...ctl, wait });
+		const before = ctl.calls.length;
+		ctl.arm();
+		const r = await ensureRustJob({ home, root: c.root, checkRunning: true, launchctl: ctl.launchctl, uid: 501, wait });
+		const after = ctl.calls.slice(before);
+		console.log(after, r, ctl.calls.slice(0,before).filter(c=>c.includes("rust")));
+		assert.ok(after.some((x) => x === "bootout gui/501/io.github.swarmjanitor.rust"), "its job is stopped");
+		assert.ok(after.some((x) => x.startsWith("bootstrap gui/501")), "and loaded again");
+		if (healsOnReload) {
+			assert.deepEqual(r.problems, []);
+			assert.deepEqual(r.changes, ["loaded the job io.github.swarmjanitor.rust again: it was not running"]);
+		} else {
+			assert.equal(r.problems.length, 1);
+			assert.match(r.problems[0], /does not run, even after its job was loaded again/);
+		}
+	}
+});
+
