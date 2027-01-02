@@ -109,6 +109,8 @@ pub struct LookSource {
     /// The user's `rules.json`, when a settings folder was given; `rules_unreadable` when that file cannot be read.
     conf: crate::ruleread::RuleConf,
     rules_unreadable: bool,
+    /// The apps to quit and the run caps the owner listed (`virama.rs`); empty until a settings folder is given.
+    virama: crate::virama::Conf,
     /// The boards `settings.json` names; their records are read when a rule needs them.
     boards: Vec<crate::settings::BoardSetting>,
     /// (memory hot, CPU hot), given by the loop each turn; `None` until it is.
@@ -132,6 +134,11 @@ pub fn read_protected(text: &str) -> Option<Vec<String>> {
             .filter_map(|e| e.get("name").and_then(|n| n.as_str()).map(String::from))
             .collect(),
     )
+}
+
+/// One bulk pattern as the text of a list of one entry.
+fn serde_list(pattern: &str) -> String {
+    format!("[{}]", crate::json::Json::Str(pattern.to_string()).render())
 }
 
 fn default_temp_roots() -> Vec<String> {
@@ -171,6 +178,7 @@ impl LookSource {
             never_touch_set: true,
             conf: crate::ruleread::RuleConf::default(),
             rules_unreadable: false,
+            virama: crate::virama::Conf::default(),
             boards: Vec::new(),
             heat: None,
             critical_since: None,
@@ -202,7 +210,54 @@ impl LookSource {
             None => self.rules_unreadable = true,
         }
         self.boards = boards;
+        self.virama = crate::virama::read_conf(dir);
         self
+    }
+
+    /// The apps the owner listed to quit, and the run caps.
+    pub fn virama_conf(&self) -> &crate::virama::Conf {
+        &self.virama
+    }
+
+    /// The runs of each capped kind in `all`: a run is a process whose command matches the kind's pattern and the tree
+    /// under it. The never-touch and lock lists of `pause-bulk-work` keep a run from being paused; a run a person
+    /// watches is not told apart (the owner named the kind).
+    pub fn cap_runs(&self, all: &[Process]) -> Vec<crate::virama::CapRun> {
+        let own = std::process::id() as i32;
+        let mine: Vec<Process> = all.iter().filter(|p| p.uid == self.uid).cloned().collect();
+        let mut out = Vec::new();
+        for (kind, cap) in &self.virama.kind_caps {
+            let mut marks = self
+                .conf
+                .bulk
+                .get("pause-bulk-work")
+                .cloned()
+                .unwrap_or_default();
+            marks.bulk = serde_list(kind);
+            let Some(lists) = crate::bulk::Lists::read(&marks) else {
+                continue;
+            };
+            let mut look = crate::rulejudge::Look {
+                self_pid: Some(own),
+                ..Default::default()
+            };
+            for pid in crate::bulk::lower_only_pids(&marks, &mine) {
+                if let Some(dir) = (self.readers.cwd)(pid) {
+                    look.cwds.insert(pid, dir);
+                }
+            }
+            for r in crate::bulk::runs(&mine, &lists, &look) {
+                out.push(crate::virama::CapRun {
+                    kind: kind.clone(),
+                    cap: *cap,
+                    root: r.root,
+                    started_ms: r.started_ms,
+                    procs: r.procs,
+                    pausable: r.pausable,
+                });
+            }
+        }
+        out
     }
 
     /// Other kernel readers than the real ones (a test plants what they would show).

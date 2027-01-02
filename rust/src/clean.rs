@@ -66,6 +66,8 @@ pub struct Cleaner {
     os: Box<dyn Os>,
     /// The processes this engine lowered (pid and start time).
     lowered: HashSet<(i32, i64)>,
+    /// The runs the per-kind cap paused, each by its root (pid and start time), with every process it stopped.
+    cap_held: HashMap<(i32, i64), Vec<Target>>,
     /// What the relief plan holds: folders that came back or were refused for want of permission, and changing ones.
     relief: relief::State,
     /// How the last removal ended when it was refused, for the relief lists.
@@ -181,6 +183,7 @@ impl Cleaner {
             settle_ms: 1000,
             os: Box::new(RealOs),
             lowered: HashSet::new(),
+            cap_held: HashMap::new(),
             relief: relief::State {
                 respawning: read_list(&dir.join("respawning.json")),
                 denied: read_list(&dir.join("denied.json")),
@@ -396,6 +399,7 @@ impl Cleaner {
         };
         if done {
             crate::report::count_act();
+            note_act(act, rule);
             if act == "end" {
                 self.watch.add(true, &p.command, rule, crate::log::now_ms());
             }
@@ -437,6 +441,127 @@ impl Cleaner {
             self.count(rule, 0, freed, false);
         }
         Some(Obj::new().raw("act", &rec.build()).build())
+    }
+
+    /// Asks each of `open` (the listed apps that are open) to quit, one summary line. Terminal stays: a quit could end
+    /// a running command. `None` when nothing was open. The act runs only while this engine is the one that acts.
+    pub fn quit_listed_apps(&mut self, open: &[String], cause: &str) -> Option<String> {
+        if open.is_empty() {
+            return None;
+        }
+        let (mut quit, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for app in open {
+            if crate::virama::KEPT_APPS.contains(&app.as_str()) {
+                kept.push(app.clone());
+                continue;
+            }
+            match self.acts.quit_app(&mut *self.os, app) {
+                Ok(true) => quit.push(app.clone()),
+                Ok(false) => failed.push(app.clone()),
+                // Another engine acts now, or the setting names none: nothing is asked of any app.
+                Err(_) => return None,
+            }
+        }
+        if !quit.is_empty() {
+            crate::virama::note(crate::virama::Action::QuitListedApps);
+            crate::report::count_act();
+        }
+        let rec = Obj::new()
+            .str("act", "quit-apps")
+            .str("subject", "apps")
+            .str("cause", cause)
+            .str("result", if quit.is_empty() { "none quit" } else { "quit" })
+            .strs("quit", &quit)
+            .strs("kept", &kept)
+            .strs("failed", &failed)
+            .build();
+        Some(Obj::new().raw("act", &rec).build())
+    }
+
+    /// The per-kind run cap, once for each check: the newest runs over a kind's cap are paused (every process of the
+    /// run), and the oldest run the cap paused comes back when a place is free and the Mac is not hot. A hold whose
+    /// run left is forgotten. One `act` line for each run paused or brought back.
+    pub fn cap_check(
+        &mut self,
+        runs: &[crate::virama::CapRun],
+        all: &[Process],
+        hot: bool,
+    ) -> Vec<String> {
+        let live: HashSet<(i32, i64)> = all.iter().map(|p| (p.pid, p.started_ms)).collect();
+        self.cap_held.retain(|root, _| live.contains(root));
+        let held: HashSet<(i32, i64)> = self.cap_held.keys().copied().collect();
+        let plan = crate::virama::plan_caps(runs, &held, hot);
+        let mut lines = Vec::new();
+        for key in plan.pause {
+            let Some(run) = runs.iter().find(|r| r.key() == key) else {
+                continue;
+            };
+            let mut stopped = Vec::new();
+            for p in &run.procs {
+                let t = Target {
+                    pid: p.pid,
+                    started_ms: p.started_ms,
+                    was: Vec::new(),
+                };
+                match self.acts.hold(&mut *self.os, &t, Hold::Pause) {
+                    Ok(Held::Held) => stopped.push(t),
+                    Ok(Held::No(_)) => {}
+                    Err(_) => return lines,
+                }
+            }
+            if stopped.is_empty() {
+                continue;
+            }
+            crate::virama::note(crate::virama::Action::RunCap);
+            crate::report::count_act();
+            lines.push(self.cap_line("cap-pause", run, stopped.len()));
+            self.cap_held.insert(key, stopped);
+        }
+        for key in plan.resume {
+            let (Some(run), Some(targets)) = (
+                runs.iter().find(|r| r.key() == key),
+                self.cap_held.get(&key).cloned(),
+            ) else {
+                continue;
+            };
+            let mut back = 0;
+            for t in &targets {
+                if matches!(
+                    self.acts.hold(&mut *self.os, t, Hold::Resume),
+                    Ok(Held::Held)
+                ) {
+                    back += 1;
+                }
+            }
+            self.cap_held.remove(&key);
+            crate::virama::note(crate::virama::Action::Resume);
+            crate::report::count_act();
+            lines.push(self.cap_line("cap-resume", run, back));
+        }
+        lines
+    }
+
+    fn cap_line(&self, act: &str, run: &crate::virama::CapRun, processes: usize) -> String {
+        let rec = Obj::new()
+            .str("act", act)
+            .str("subject", "run")
+            .str("kind", &run.kind)
+            .int("cap", run.cap as i64)
+            .str(
+                "target",
+                &format!(
+                    "{} ({})",
+                    run.root,
+                    run.procs
+                        .first()
+                        .map(|p| crate::names::label_here(&p.command))
+                        .unwrap_or_default()
+                ),
+            )
+            .int("processes", processes as i64)
+            .raw("done", "true")
+            .build();
+        Obj::new().raw("act", &rec).build()
     }
 
     /// True for this process, the Node engine named by its lock file and the probe that engine started.
@@ -634,6 +759,23 @@ fn gentle_act(rule: &str) -> Option<&'static str> {
     ["lower", "pause", "resume"]
         .into_iter()
         .find(|a| r.act == *a)
+}
+
+/// Notes the Virama action an act of the loop stands for.
+fn note_act(act: &str, rule: &str) {
+    use crate::virama::{note, Action};
+    match act {
+        "end" => {
+            note(Action::EndDeadWork);
+            if let Some(a) = crate::virama::action_of_rule(rule) {
+                note(a);
+            }
+        }
+        "lower" => note(Action::Lower),
+        "pause" => note(Action::Pause),
+        "resume" => note(Action::Resume),
+        _ => {}
+    }
 }
 
 /// The rule a verdict's reason names (`rule <name>: ...`); `heat` when it names none.
