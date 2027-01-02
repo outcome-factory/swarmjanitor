@@ -190,6 +190,9 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("finished-board-runs", drive_board_runs as Drive),
         ("gone-job-app", drive_gone_job_app as Drive),
         ("quiet-headless-job", drive_quiet_headless as Drive),
+        ("session-scratch", drive_session_scratch as Drive),
+        ("temp-entries", drive_temp_entries as Drive),
+        ("private-tmp-folders", drive_private_tmp as Drive),
     ]
 }
 
@@ -1012,6 +1015,112 @@ fn drive_quiet_headless(ctx: &Ctx) -> Result<Outcome, String> {
         readers,
         &|src, _| src.set_boards(vec![board.clone()]),
     )
+}
+
+// ── session-scratch, temp-entries and private-tmp-folders ───────────────────
+
+/// The session whose folder is the finished item; the other is owned by a live session.
+const OVER_NAME: &str = "spare-over";
+
+/// The owner readers' answer for a planted folder: the session of the finished one is over, the live one's is alive.
+fn planted_owner(name: &str) -> crate::types::OwnerAnswer {
+    if name.ends_with(OVER_NAME) {
+        crate::types::OwnerAnswer::Over {
+            who: "a session".into(),
+        }
+    } else {
+        crate::types::OwnerAnswer::Mine {
+            who: "a session".into(),
+        }
+    }
+}
+
+/// A folder inside a session group of the scratch folder whose session is over goes; one of a live session stays.
+fn drive_session_scratch(ctx: &Ctx) -> Result<Outcome, String> {
+    let root = ctx.root.join("scratch");
+    let finished = root.join("-group").join(OVER_NAME);
+    let live = root.join("-group").join("live-session");
+    plant_file(&finished.join("out"), 16, ctx.now, DAY_MS)?;
+    plant_file(&live.join("out"), 16, ctx.now, DAY_MS)?;
+    let home_s = ctx.root.to_string_lossy().to_string();
+    let look = look_of(ctx, &home_s, vec![own_proc()]);
+    for c in crate::repofolders::scratch_candidates(&root.to_string_lossy()) {
+        if !(c.path.ends_with(OVER_NAME) || c.path.ends_with("live-session")) {
+            continue;
+        }
+        let judge =
+            || Some(crate::copyrules::judge_scratch(&c.path, &planted_owner(&c.id), &look).0);
+        if matches!(judge(), Some(Verdict::Remove(_))) {
+            remove_planted(ctx, &c.path, &judge)?;
+        }
+    }
+    Ok(Outcome {
+        cleared: finished.symlink_metadata().is_err(),
+        kept: live.symlink_metadata().is_ok(),
+    })
+}
+
+/// The entries of a temp folder: one of a session that is over goes; one of a live session stays.
+fn drive_temp(ctx: &Ctx, rule: &'static str, dir: &str) -> Result<Outcome, String> {
+    use crate::temprules::{judge_temp_entry, list_entries, walk_entry, ListSpec, TempAge};
+    let root = ctx.root.join(dir);
+    let finished = root.join(OVER_NAME);
+    let live = root.join("live-session");
+    plant_file(&finished.join("out"), 16, ctx.now, DAY_MS)?;
+    plant_file(&live.join("out"), 16, ctx.now, DAY_MS)?;
+    let home_s = ctx.root.to_string_lossy().to_string();
+    let look = look_of(ctx, &home_s, vec![own_proc()]);
+    let uid = crate::sys::effective_uid();
+    let root_s = root.to_string_lossy().to_string();
+    let spec = ListSpec {
+        root: &root_s,
+        root_ok: &|_| true,
+        own: true,
+        uid,
+        prefixes: &[],
+        unlisted: true,
+        folders: true,
+        skip: &[],
+    };
+    for e in list_entries(&spec, &mut |names| names) {
+        let age = match planted_owner(&e.name) {
+            crate::types::OwnerAnswer::Over { .. } => TempAge::Over,
+            _ => TempAge::Keep("its owner is alive".into()),
+        };
+        let judge = || {
+            let walk = walk_entry(
+                &e.path,
+                crate::temprules::cutoff_ms(&TempAge::Over, &look, &e.path),
+                uid,
+                &[],
+            );
+            let v = judge_temp_entry(
+                rule,
+                &e,
+                &age,
+                &walk,
+                false,
+                crate::types::GitAnswer::NotARepo,
+                &look,
+            );
+            Some(crate::rulejudge::gate_folder(rule, v))
+        };
+        if matches!(judge(), Some(Verdict::Remove(_))) {
+            remove_planted(ctx, &e.path, &judge)?;
+        }
+    }
+    Ok(Outcome {
+        cleared: finished.symlink_metadata().is_err(),
+        kept: live.symlink_metadata().is_ok(),
+    })
+}
+
+fn drive_temp_entries(ctx: &Ctx) -> Result<Outcome, String> {
+    drive_temp(ctx, "temp-entries", "temp")
+}
+
+fn drive_private_tmp(ctx: &Ctx) -> Result<Outcome, String> {
+    drive_temp(ctx, "private-tmp-folders", "tmp")
 }
 
 #[cfg(test)]
