@@ -178,6 +178,9 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("orphan-headless-browser", drive_headless_browser as Drive),
         ("dead-test-runs", drive_dead_test_runs as Drive),
         ("runaway-agent-command", drive_runaway as Drive),
+        ("lower-bulk-work", drive_lower_bulk as Drive),
+        ("pause-bulk-work", drive_pause_bulk as Drive),
+        ("resume-bulk-work", drive_resume_bulk as Drive),
         ("module-caches", drive_module_caches as Drive),
         ("playwright-browsers", drive_playwright as Drive),
     ]
@@ -549,8 +552,8 @@ fn drive_process_with(
         .with_home(Some(ctx.root.to_string_lossy().into_owned()))
         .with_clock(ctx.now, vec![ctx.root.to_string_lossy().into_owned()])
         .with_readers(readers)
-        // The planted folder holds no never-touch list, and an empty one is a list that was read.
-        .with_never_touch_set(false);
+        // The settings folder of the check: the marks a driver planted in its `rules.json`, or the shipped ones.
+        .with_settings(ctx.root, Vec::new());
     let own = std::process::id() as i32;
     let (fin, live) = (FINISHED_PID, LIVE_PID);
     let mut list = vec![
@@ -668,6 +671,54 @@ fn drive_runaway(ctx: &Ctx) -> Result<Outcome, String> {
             }
         },
     )
+}
+
+/// The bulk rules: the user lists `planted-bulk` commands as bulk work, and the one that serves others (it listens on a
+/// port) is never touched. The finished item is the run the rule lowers, pauses or resumes.
+fn drive_bulk(
+    ctx: &Ctx,
+    rule: &str,
+    heat: (bool, bool),
+    stopped_finished: bool,
+) -> Result<Outcome, String> {
+    let marks = format!(
+        "{{\"{rule}\":{{\"marks\":{{\"bulk\":\"planted-bulk\",\"pauseForeground\":true}}}}}}"
+    );
+    crate::replace::replace(&ctx.root.join("rules.json"), |w| {
+        std::io::Write::write_all(w, marks.as_bytes())
+    })
+    .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        // The live run serves others.
+        listening: |_| HashSet::from([LIVE_PID]),
+        ..crate::lookloop::Readers::default()
+    };
+    drive_process_with(
+        ctx,
+        rule,
+        "planted-bulk build --all",
+        "planted-bulk serve --port 1",
+        readers,
+        &|src, list| {
+            src.set_heat(heat.0, heat.1);
+            for p in list.iter_mut().filter(|p| p.pid == FINISHED_PID) {
+                p.stopped = stopped_finished;
+            }
+        },
+    )
+}
+
+fn drive_lower_bulk(ctx: &Ctx) -> Result<Outcome, String> {
+    drive_bulk(ctx, "lower-bulk-work", (true, false), false)
+}
+
+fn drive_pause_bulk(ctx: &Ctx) -> Result<Outcome, String> {
+    drive_bulk(ctx, "pause-bulk-work", (true, false), false)
+}
+
+fn drive_resume_bulk(ctx: &Ctx) -> Result<Outcome, String> {
+    drive_bulk(ctx, "resume-bulk-work", (false, false), true)
 }
 
 fn drive_tool_server(ctx: &Ctx) -> Result<Outcome, String> {
