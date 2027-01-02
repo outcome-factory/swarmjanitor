@@ -48,6 +48,12 @@ pub type FreeDisk = fn() -> Option<u64>;
 /// What the check of a folder says, asked again at the moment of the removal.
 pub type Recheck<'a> = &'a mut dyn FnMut() -> Result<Check, ()>;
 
+/// The acts of the folder removal, in the settings folder `dir`, for a check that takes away only the items it planted
+/// itself (`liverules.rs`): the same lease and the same fresh check as every removal, and no count of the report.
+pub fn acts_in(dir: &Path) -> Acts {
+    Acts::new(dir)
+}
+
 pub struct Cleaner {
     acts: Acts,
     dir: PathBuf,
