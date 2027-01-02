@@ -1721,6 +1721,20 @@ fn run_inner<W: Write>(
                 hot_since = false;
             }
         }
+        // The daily `live-rules` check (`liverules.rs`): a finished and a live item for each rule, kept across restarts.
+        if let Some(dir) = report_file.and_then(Path::parent) {
+            let names: Vec<&str> = crate::rulejudge::rules()
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect();
+            let _ = crate::liverules::check(
+                dir,
+                now_ms(),
+                &names,
+                &crate::rulejudge::not_ported(),
+                &|_| {},
+            );
+        }
         // The second look at each removal and stop (`removalcheck.rs`), only while this engine is the one that cleans.
         if let Some(c) = procs
             .as_ref()

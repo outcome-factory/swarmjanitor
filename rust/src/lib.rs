@@ -62,6 +62,7 @@ pub mod launchd;
 pub mod linetable;
 pub mod listeners;
 pub mod liveness;
+pub mod liverules;
 pub mod lock;
 pub mod log;
 pub mod look;
