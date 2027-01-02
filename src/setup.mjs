@@ -36,7 +36,8 @@ import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
 import { NODE_ENGINE } from "../ops/release.mjs";
-import { updateCheck } from "./results.mjs";
+import { readBoxes as readBoxesNow } from "./permission-boxes.mjs";
+import { beginBoxes, settleBoxes } from "./results.mjs";
 import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, kickstart, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { jsonlLog } from "./jsonl-log.mjs";
 import { isAlive } from "./proc.mjs";
@@ -739,8 +740,12 @@ const logUpdateProblem = (dir) => (kind, error) => {
  * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
-export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, signing, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), log = logUpdateProblem(dir), fresh = defaultFresh }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, signing, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry, readFolders = () => refusedFolders(dir), readBoxes = readBoxesNow, log = logUpdateProblem(dir), fresh = defaultFresh }) {
 	if (auto && readSetting(dir, "autoUpdate") !== true) return { changes: [], problems: [] };
+	// Each run looks at the permission boxes of an update in its first 10 minutes, and writes that update's line when they are over.
+	try {
+		settleBoxes({ dir, read: readBoxes, now: () => now });
+	} catch {}
 	const stateFile = join(dir, "update.json");
 	const state = { ...readJsonChecked(stateFile).value };
 	const before0 = JSON.stringify(state);
@@ -806,7 +811,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			try {
 				if (existsSync(join(root, ".git"))) commit = git(["-C", root, "rev-parse", "HEAD"]).trim();
 			} catch {}
-			const { asked } = updateCheck({ dir, commit, readFolders, now: () => now });
+			const { asked } = beginBoxes({ dir, commit, readFolders, now: () => now });
 			if (asked) early.push("the new Rust engine could not read a folder it read before: a permission question may have appeared");
 		}
 		// A restart that waited for a walk to end: once, by the first run that finds no walk.

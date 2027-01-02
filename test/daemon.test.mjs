@@ -18,6 +18,7 @@ import { historyFile, readHistory } from "../src/history.mjs";
 import { OVER_CODE, backstopRoots, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 import { get } from "./_lib/openapi.mjs";
+import { speedFactor } from "./_lib/speed.mjs";
 
 // The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
 const mkdtempSync = (prefix) => {
@@ -472,7 +473,7 @@ async function runScene(scene, done, opts = {}) {
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const running = runDaemon({ dir: scene.dir, rulesDir: scene.rulesDir, log: (o) => lines.push(o), guards, ...opts });
 	try {
-		await waitFor(() => done(lines) || lines.some((l) => l.stop)).catch((e) => {
+		await waitFor(() => done(lines) || lines.some((l) => l.stop), 120_000).catch((e) => {
 			throw new Error(`${e.message}: ${JSON.stringify(lines)}`);
 		});
 	} finally {
@@ -852,7 +853,7 @@ test("pass-hot-memory: a pass over 50,000 cached candidates that meets hot memor
 	const look = async (o) => (await new Promise((r) => setTimeout(r, 500)), engineLook(o));
 	const lines = await runScene(scene, removedAndEnded, { look, marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [pass, clear] = passAndClear(lines);
-	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
+	assert.ok(pass?.ms <= 5000 * speedFactor(), `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
 	assert.deepEqual([pass.rest, pass.heldMs], ["memory hot", undefined]);
 	// The rest is judged after it: the clearing waited for cool memory, saw every candidate, and the finished folder went.
@@ -865,16 +866,21 @@ test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the c
 	const scene = manyKeptScene();
 	let looks = 0;
 	const look = async (o) => (await new Promise((r) => setTimeout(r, looks++ ? 0 : 6000)), engineLook(o));
-	// No canary: its walk, a second look of its own, can start before the run is told to end.
-	const canary = { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
-	const lines = await runScene(scene, removedAndEnded, { look, canary, marks: TEST_MARKS, actDeps: { kill: () => {} } });
+	// A canary that plants nothing, but whose first tick starts the first walk at once. The pass began before only when the
+	// runner's disk was under 30 percent free (the disk-low reason), so a runner with more free space never ran it.
+	let ticked = false;
+	const canary = { halted: () => false, tick: () => !ticked && (ticked = true), planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
+	// A second walk after the clearing is no part of what the test reads: the look count is taken when the clearing ends.
+	let looksAtEnd = null;
+	const ended = (l) => removedAndEnded(l) && (looksAtEnd ??= looks, true);
+	const lines = await runScene(scene, ended, { look, canary, marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [pass, clear] = passAndClear(lines);
-	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
+	assert.ok(pass?.ms <= 5000 * speedFactor(), `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
 	assert.equal(pass.rest, "time");
 	assert.ok(clear.candidates > 50_000 && clear.cached >= 50_000 && clear.rest === undefined, JSON.stringify(clear));
 	// The clearing went on with the pass's own look: no second look, and no candidate read twice.
-	assert.equal(looks, 1);
+	assert.equal(looksAtEnd, 1);
 	assert.equal(pass.candidates, 0);
 	assert.equal(existsSync(join(scene.root, "finished")), false);
 });

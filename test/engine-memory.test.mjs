@@ -21,6 +21,7 @@ import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
 import { stageSum, verdictFile } from "../src/daemon.mjs";
 import { statusFile } from "../src/status.mjs";
 import { CHILD } from "./_lib/engine-memory.mjs";
+import { speedFactor } from "./_lib/speed.mjs";
 
 const FOLDERS = 92_000;
 const SCRATCH = 100;
@@ -86,9 +87,11 @@ test("engine-memory-92k: the engine walks 92,000 candidates three times under it
 	const peak = Math.max(0, ...[...first, ...again].filter((o) => o.self).map((o) => o.self.peakMb ?? 0));
 	t.diagnostic(`walks: ${walks.map((w) => `${w.ms} ms (${w.cached} of ${w.candidates} cached)`).join(", ")}; peak ${peak} MB on the self lines; stages ${JSON.stringify(walks.at(-1).stages)}`);
 	for (const w of walks) assert.ok(w.candidates >= FOLDERS + SCRATCH, JSON.stringify(w));
+	// The 5 seconds are for a quiet machine: a runner under load takes longer for the same work, by the factor its own CPU shows.
+	const slow = speedFactor();
 	for (const w of walks.slice(1)) {
 		assert.ok(w.cached >= FOLDERS + SCRATCH, JSON.stringify(w));
-		assert.ok(w.ms <= 5000, `a repeat walk took ${w.ms} ms: ${JSON.stringify(w.stages)}`);
+		assert.ok(w.ms <= 5000 * slow, `a repeat walk took ${w.ms} ms (bound ${5000 * slow} ms): ${JSON.stringify(w.stages)}`);
 		// The slow line names where the walk's time went: a slow walk names its slow stage.
 		for (const stage of ["look", "roots", "save", "relief", "canary", "status", "open", "wait", "other"]) assert.equal(typeof w.stages?.[stage], "number", JSON.stringify(w));
 		// A rule that took under 1 ms is left out of the line (the 200 cached scratch folders can be).

@@ -151,3 +151,36 @@ fn the_reader_takes_only_headless_sessions_and_measures_the_quiet_from_the_trans
         .is_empty());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn under_heat_a_job_of_a_finished_run_goes_at_once_and_a_live_run_or_a_cool_mac_keeps_the_wait() {
+    let mut cancelled = board();
+    cancelled.runs = vec![("T-1-9".into(), "cancelled".into())];
+    let hot = |q, cwd, b| Look {
+        heat: Some((false, true)),
+        ..look(q, cwd, b)
+    };
+    assert!(matches!(
+        judge_process(
+            RULE,
+            &job(),
+            &hot(1, Some("/work/wt/T-1-9"), vec![cancelled.clone()])
+        ),
+        Verdict::Remove(_)
+    ));
+    let mem = Look {
+        cpu_hot: true,
+        ..look(1, Some("/work/wt/T-1-9"), vec![cancelled.clone()])
+    };
+    assert!(matches!(
+        judge_process(RULE, &job(), &mem),
+        Verdict::Remove(_)
+    ));
+    assert!(judge_process(RULE, &job(), &hot(1, Some("/work/wt/T-1-9"), vec![board()])).is_keep());
+    assert!(judge_process(
+        RULE,
+        &job(),
+        &look(1, Some("/work/wt/T-1-9"), vec![cancelled])
+    )
+    .is_keep());
+}
