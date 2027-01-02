@@ -189,6 +189,7 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("closed-ticket-folders", drive_ticket_folders as Drive),
         ("finished-board-runs", drive_board_runs as Drive),
         ("gone-job-app", drive_gone_job_app as Drive),
+        ("quiet-headless-job", drive_quiet_headless as Drive),
     ]
 }
 
@@ -964,6 +965,50 @@ fn drive_gone_job_app(ctx: &Ctx) -> Result<Outcome, String> {
         "gone-job-app",
         &format!("{runs}/finished-run/app"),
         &format!("{runs}/live-run/app"),
+        readers,
+        &|src, _| src.set_boards(vec![board.clone()]),
+    )
+}
+
+/// A headless agent job quiet for the quiet minutes whose board run is over goes; one whose run is live stays. The jobs
+/// are two session files of the headless folder, started by a program, with no transcript written since their start.
+fn drive_quiet_headless(ctx: &Ctx) -> Result<Outcome, String> {
+    let runs = ctx.root.join("runs");
+    let runs_s = runs.to_string_lossy().to_string();
+    let board = crate::owners::board::Board {
+        worktrees: runs_s.clone(),
+        work: None,
+        runs: vec![
+            ("finished-run".into(), "done".into()),
+            ("live-run".into(), "running".into()),
+        ],
+        tickets: Vec::new(),
+    };
+    let sessions = crate::lookread::SessionPaths::under(&ctx.root.to_string_lossy()).headless_dir;
+    for (pid, id, run) in [
+        (FINISHED_PID, "planted-finished-job", "finished-run"),
+        (LIVE_PID, "planted-live-job", "live-run"),
+    ] {
+        let text = format!(
+            "{{\"pid\":{pid},\"sessionId\":\"{id}\",\"cwd\":\"{runs_s}/{run}\",\"entrypoint\":\"sdk-cli\"}}"
+        );
+        let file = Path::new(&sessions).join(format!("{pid}.json"));
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+        }
+        crate::replace::replace(&file, |w| std::io::Write::write_all(w, text.as_bytes()))
+            .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    }
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        ..crate::lookloop::Readers::default()
+    };
+    drive_process_with(
+        ctx,
+        "quiet-headless-job",
+        "planted-agent -p finished",
+        "planted-agent -p live",
         readers,
         &|src, _| src.set_boards(vec![board.clone()]),
     )
