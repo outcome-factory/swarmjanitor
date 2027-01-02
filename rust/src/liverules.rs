@@ -188,6 +188,7 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("idle-tool-servers", drive_idle_tool_servers as Drive),
         ("closed-ticket-folders", drive_ticket_folders as Drive),
         ("finished-board-runs", drive_board_runs as Drive),
+        ("gone-job-app", drive_gone_job_app as Drive),
     ]
 }
 
@@ -939,6 +940,32 @@ fn drive_board_runs(ctx: &Ctx) -> Result<Outcome, String> {
         &runs,
         &runs.join("finished-run"),
         &runs.join("live-run"),
+    )
+}
+
+/// A program that runs from the folder of a board run that is over goes; one that runs from the folder of a live run stays.
+fn drive_gone_job_app(ctx: &Ctx) -> Result<Outcome, String> {
+    let runs = ctx.root.join("runs").to_string_lossy().to_string();
+    let board = crate::owners::board::Board {
+        worktrees: runs.clone(),
+        work: None,
+        runs: vec![
+            ("finished-run".into(), "done".into()),
+            ("live-run".into(), "running".into()),
+        ],
+        tickets: Vec::new(),
+    };
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        ..crate::lookloop::Readers::default()
+    };
+    drive_process_with(
+        ctx,
+        "gone-job-app",
+        &format!("{runs}/finished-run/app"),
+        &format!("{runs}/live-run/app"),
+        readers,
+        &|src, _| src.set_boards(vec![board.clone()]),
     )
 }
 
