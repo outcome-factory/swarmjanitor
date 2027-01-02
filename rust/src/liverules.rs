@@ -196,7 +196,7 @@ fn look_of(ctx: &Ctx, home: &str, procs: Vec<ProcRef>) -> Look {
         low_space: true,
         temp_roots: Vec::new(),
         idle_set: false,
-        user_id: crate::sys::current_uid(),
+        user_id: crate::sys::effective_uid(),
         owners_readable: true,
         cwds: Some(Vec::new()),
         open_paths: Some(Vec::new()),
@@ -216,7 +216,7 @@ fn own_proc() -> ProcRef {
     ProcRef {
         pid: std::process::id() as i32,
         ppid: 1,
-        uid: crate::sys::current_uid(),
+        uid: crate::sys::effective_uid(),
         command: "swarmjanitor".into(),
         started_ms: 0,
     }
@@ -311,7 +311,7 @@ fn sources<'a>(
         home,
         registry: "",
         repo_roots: "",
-        uid: crate::sys::current_uid(),
+        uid: crate::sys::effective_uid(),
         on: HashSet::from([on.to_string()]),
         test_dirs,
         module_dirs: "",
@@ -416,7 +416,7 @@ fn planted_process(ctx: &Ctx, pid: i32, ppid: i32, command: &str) -> Process {
     Process {
         pid,
         ppid,
-        uid: crate::sys::current_uid(),
+        uid: crate::sys::effective_uid(),
         started_ms: ctx.now - 3_600_000,
         command: command.to_string(),
         ..Process::default()
@@ -438,7 +438,7 @@ fn drive_process(
         std::io::Write::write_all(w, include_str!("../../src/facts.json").as_bytes())
     })
     .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
-    let uid = crate::sys::current_uid();
+    let uid = crate::sys::effective_uid();
     let readers = crate::lookloop::Readers {
         // No pid of the list is a job of launchd.
         launchd: |_| Some(HashSet::from([1])),
