@@ -73,6 +73,22 @@ fn safe(name: &str) -> String {
         .collect()
 }
 
+/// Clears what is left of the planted items of one rule, through the removal of `act.rs` (the engine's one way to take
+/// a folder away); a folder already gone is nothing to clear.
+fn clear(settings: &Path, root: &Path) {
+    if root.symlink_metadata().is_err() {
+        return;
+    }
+    let Some(path) = root.to_str() else {
+        return;
+    };
+    let judged = crate::act::judged_print(path);
+    let acts = crate::clean::acts_in(settings).waiting(std::time::Duration::from_secs(5));
+    let _ = acts.remove(root, judged.as_deref(), &mut || {
+        Ok(crate::act::Check::Go { bytes: None })
+    });
+}
+
 /// The reading of one rule: the reason of a failure, or the words of a rule that held.
 fn read_rule(ctx: &Ctx, rule: &str, no_caller: &[&str], drive: Option<Drive>) -> (bool, String) {
     if no_caller.contains(&rule) {
@@ -135,7 +151,7 @@ pub fn check(
     let mut lines = String::new();
     for rule in rules {
         let root = base.join(safe(rule));
-        let _ = std::fs::remove_dir_all(&root);
+        clear(dir, &root);
         let ctx = Ctx {
             root: &root,
             settings: dir,
@@ -143,10 +159,9 @@ pub fn check(
         };
         let drive = drivers.iter().find(|(n, _)| n == rule).map(|(_, d)| *d);
         let (ok, reason) = read_rule(&ctx, rule, no_caller, drive);
-        let _ = std::fs::remove_dir_all(&root);
+        clear(dir, &root);
         lines.push_str(&render(now, rule, ok, &reason));
     }
-    let _ = std::fs::remove_dir(&base);
     append_line(dir, &lines);
     Some(lines)
 }
@@ -156,6 +171,11 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
     vec![
         ("dev-caches", drive_dev_caches as Drive),
         ("test-folders", drive_test_folders as Drive),
+        ("uv-cache-entries", drive_uv_entries as Drive),
+        ("orphan-test-run", drive_orphan_test_run as Drive),
+        ("unconnected-tool-server", drive_tool_server as Drive),
+        ("gone-session-leftover", drive_session_leftover as Drive),
+        ("orphan-headless-browser", drive_headless_browser as Drive),
     ]
 }
 
@@ -208,7 +228,8 @@ fn plant_file(path: &Path, bytes: usize, now: i64, age_ms: i64) -> Result<(), St
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(fail)?;
     }
-    std::fs::write(path, vec![b'x'; bytes]).map_err(fail)?;
+    crate::replace::replace(path, |w| std::io::Write::write_all(w, &vec![b'x'; bytes]))
+        .map_err(fail)?;
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis((now - age_ms).max(0) as u64);
     std::fs::File::options()
         .write(true)
@@ -234,7 +255,7 @@ fn remove_planted(
     path: &str,
     judge: &dyn Fn() -> Option<Verdict>,
 ) -> Result<(), String> {
-    let acts = crate::act::Acts::new(ctx.settings).waiting(std::time::Duration::from_secs(5));
+    let acts = crate::clean::acts_in(ctx.settings).waiting(std::time::Duration::from_secs(5));
     let judged = crate::act::judged_print(path);
     let mut check = || {
         Ok(match judge() {
@@ -348,6 +369,155 @@ fn drive_test_folders(ctx: &Ctx) -> Result<Outcome, String> {
     )
 }
 
+// ── uv-cache-entries ────────────────────────────────────────────────────────
+
+/// An archive entry of uv's cache that nothing changed for two days goes, while a uv holds the cache lock; one that
+/// changed a minute ago stays. The cache folder is the one the finder reads: `UV_CACHE_DIR`, else `.cache/uv` of the home.
+fn drive_uv_entries(ctx: &Ctx) -> Result<Outcome, String> {
+    if std::env::var_os("UV_CACHE_DIR").is_some() {
+        return Err(
+            "UV_CACHE_DIR names a cache folder the finder reads, not the planted one".into(),
+        );
+    }
+    let home = ctx.root.join("home");
+    let cache = home.join(".cache/uv");
+    let finished = cache.join("archive-v0/old-entry");
+    let live = cache.join("archive-v0/new-entry");
+    plant_file(&finished.join("blob"), 16, ctx.now, 2 * DAY_MS)?;
+    plant_file(&live.join("blob"), 16, ctx.now, 60_000)?;
+    std::fs::create_dir_all(cache.join("environments-v2"))
+        .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    age_folder(&finished, ctx.now, 2 * DAY_MS)?;
+    age_folder(&live, ctx.now, 60_000)?;
+    let home_s = home.to_string_lossy().to_string();
+    let mut uv = own_proc();
+    uv.pid += 1;
+    uv.command = "uv pip install planted".into();
+    let mut look = look_of(ctx, &home_s, vec![own_proc(), uv]);
+    // A uv holds the lock of the cache: the finder finds entries only then.
+    look.open_paths = Some(vec![format!("{}/.lock", cache.to_string_lossy())]);
+    let never = |_: &str| false;
+    drive_extras(
+        ctx,
+        "uv-cache-entries",
+        &sources(ctx, &home_s, "uv-cache-entries", "", &never),
+        &look,
+        &finished,
+        &live,
+    )
+}
+
+// ── the process rules that go by the shape of a command line ────────────────
+
+use crate::types::{OwnerAnswer, Process};
+
+/// A planted process of the list the loop reads: started an hour before `now`, past every grace.
+fn planted_process(ctx: &Ctx, pid: i32, ppid: i32, command: &str) -> Process {
+    Process {
+        pid,
+        ppid,
+        uid: crate::sys::current_uid(),
+        started_ms: ctx.now - 3_600_000,
+        command: command.to_string(),
+        ..Process::default()
+    }
+}
+
+/// Asks the loop's own process question (`LookSource::judge_processes_with`) about a finished and a live process that
+/// have `finished_cmd` and `live_cmd` as command lines, and reports whether the act was handed the finished one and not
+/// the live one. The finished one's parent is gone (launchd holds it); the live one's parent is this engine, which runs.
+/// No real process is planted and nothing is signalled: the act of the loop is the closure that records what it is given.
+fn drive_process(
+    ctx: &Ctx,
+    rule: &str,
+    finished_cmd: &str,
+    live_cmd: &str,
+) -> Result<Outcome, String> {
+    let facts = ctx.root.join("facts.json");
+    crate::replace::replace(&facts, |w| {
+        std::io::Write::write_all(w, include_str!("../../src/facts.json").as_bytes())
+    })
+    .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    let uid = crate::sys::current_uid();
+    let readers = crate::lookloop::Readers {
+        // No pid of the list is a job of launchd.
+        launchd: |_| Some(HashSet::from([1])),
+        ..crate::lookloop::Readers::default()
+    };
+    let src = crate::lookloop::LookSource::new(Some(facts), uid)
+        .with_home(Some(ctx.root.to_string_lossy().into_owned()))
+        .with_clock(ctx.now, vec![ctx.root.to_string_lossy().into_owned()])
+        .with_readers(readers);
+    let own = std::process::id() as i32;
+    let (fin, live) = (2_147_000_001, 2_147_000_002);
+    let list = vec![
+        planted_process(ctx, 1, 0, "/sbin/launchd"),
+        planted_process(ctx, own, 1, "swarmjanitor"),
+        planted_process(ctx, fin, 1, finished_cmd),
+        planted_process(ctx, live, own, live_cmd),
+    ];
+    let candidates = vec![list[2].clone(), list[3].clone()];
+    let mut acted: Vec<(i32, Verdict)> = Vec::new();
+    src.judge_processes_with(
+        &candidates,
+        list,
+        // The live process has an owner that runs; the finished one's owner is gone.
+        &mut |p| {
+            if p.pid == live {
+                OwnerAnswer::Mine {
+                    who: "engine".into(),
+                }
+            } else {
+                OwnerAnswer::Over { who: "gone".into() }
+            }
+        },
+        &mut |p, v| acted.push((p.pid, v.clone())),
+    );
+    let by_rule = |pid: i32| {
+        acted.iter().any(|(p, v)| {
+            *p == pid && matches!(v, Verdict::Remove(w) if crate::clean::rule_of_why(w) == rule)
+        })
+    };
+    Ok(Outcome {
+        cleared: by_rule(fin),
+        kept: !acted.iter().any(|(p, _)| *p == live),
+    })
+}
+
+fn drive_orphan_test_run(ctx: &Ctx) -> Result<Outcome, String> {
+    drive_process(
+        ctx,
+        "orphan-test-run",
+        "node --test planted-finished.test.mjs",
+        "node --test planted-kept.test.mjs",
+    )
+}
+
+fn drive_tool_server(ctx: &Ctx) -> Result<Outcome, String> {
+    let cmd = "npx -y @planted/files-server";
+    drive_process(ctx, "unconnected-tool-server", cmd, cmd)
+}
+
+fn drive_session_leftover(ctx: &Ctx) -> Result<Outcome, String> {
+    let shell = |n: u8| {
+        format!("/bin/zsh -c source /tmp/planted/.claude/shell-snapshots/snapshot-zsh-{n}.sh && eval 'npm run watch'")
+    };
+    drive_process(ctx, "gone-session-leftover", &shell(1), &shell(2))
+}
+
+fn drive_headless_browser(ctx: &Ctx) -> Result<Outcome, String> {
+    let root = ctx.root.to_string_lossy();
+    let browser = |profile: &str| {
+        format!("{root}/Chromium.app/Contents/MacOS/chrome-headless-shell --headless=new --user-data-dir={root}/{profile}")
+    };
+    drive_process(
+        ctx,
+        "orphan-headless-browser",
+        &browser("finished-profile"),
+        &browser("kept-profile"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,15 +538,153 @@ mod tests {
         d
     }
 
+    fn lines(d: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(d.join(FILE))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    fn line_of<'a>(all: &'a [String], rule: &str) -> &'a String {
+        all.iter()
+            .find(|l| l.contains(&format!("\"rule\":\"{rule}\"")))
+            .unwrap_or_else(|| panic!("no line for {rule}"))
+    }
+
+    fn names() -> Vec<&'static str> {
+        crate::rulejudge::rules()
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect()
+    }
+
     #[test]
-    fn dev_caches_and_test_folders_clear_the_finished_item_and_keep_the_live_one() {
-        let d = rust_settings("real");
-        let rules = ["dev-caches", "test-folders"];
-        let text = check(&d, T0, &rules, &[], &drivers()).unwrap();
-        for l in text.lines() {
-            assert!(l.contains("\"ok\":true"), "{l}");
+    fn every_rule_of_the_facts_gets_one_line_and_each_driver_clears_and_keeps() {
+        let d = rust_settings("all");
+        let rules = names();
+        assert_eq!(rules.len(), 32);
+        let written = check(&d, T0, &rules, &crate::rulejudge::not_ported(), &drivers()).unwrap();
+        let all = lines(&d);
+        assert_eq!(all.len(), 32);
+        assert_eq!(written.lines().count(), 32);
+        for r in &rules {
+            assert_eq!(
+                all.iter()
+                    .filter(|l| l.contains(&format!("\"rule\":\"{r}\"")))
+                    .count(),
+                1,
+                "{r}"
+            );
         }
-        assert!(!d.join(FOLDER).exists());
+        // A rule with a driver held; one UV_CACHE_DIR sends elsewhere is the only way a driven rule may fail here.
+        for (name, _) in drivers() {
+            let l = line_of(&all, name);
+            assert!(
+                l.contains("\"ok\":true")
+                    || (name == "uv-cache-entries" && std::env::var_os("UV_CACHE_DIR").is_some()),
+                "{l}"
+            );
+        }
+        // A rule with no driver says so, and the loop's `not_ported` rules say they have no caller.
+        assert!(line_of(&all, "worktrees").contains("\"ok\":false,\"reason\":\"no driver"));
+        assert_eq!(
+            std::fs::read_dir(d.join(FOLDER)).unwrap().count(),
+            0,
+            "the planted items are cleared"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_rule_with_no_caller_in_the_loop_writes_ok_false_with_that_reason() {
+        let d = temp("nocaller");
+        check(
+            &d,
+            T0,
+            &["dev-caches", "temp-clones"],
+            &["temp-clones"],
+            &drivers(),
+        )
+        .unwrap();
+        let all = lines(&d);
+        assert!(line_of(&all, "temp-clones").contains("\"ok\":false,\"reason\":\"no caller"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_facts_leave_exactly_the_named_rules_without_a_caller() {
+        let mut missing = crate::rulejudge::not_ported();
+        missing.sort();
+        assert_eq!(missing, crate::foldrules::NOT_ASKED);
+    }
+
+    fn standing(_: &Ctx) -> Result<Outcome, String> {
+        Ok(Outcome {
+            cleared: false,
+            kept: true,
+        })
+    }
+    fn removed_live(_: &Ctx) -> Result<Outcome, String> {
+        Ok(Outcome {
+            cleared: true,
+            kept: false,
+        })
+    }
+    fn good(_: &Ctx) -> Result<Outcome, String> {
+        Ok(Outcome {
+            cleared: true,
+            kept: true,
+        })
+    }
+
+    #[test]
+    fn a_rule_that_leaves_its_finished_item_standing_writes_ok_false_for_that_rule_only() {
+        let d = temp("standing");
+        let rules = ["alpha", "beta", "gamma"];
+        let drivers: [(&str, Drive); 3] = [("alpha", good), ("beta", standing), ("gamma", good)];
+        check(&d, T0, &rules, &[], &drivers).unwrap();
+        let all = lines(&d);
+        assert!(line_of(&all, "alpha").contains("\"ok\":true"));
+        assert!(line_of(&all, "beta")
+            .contains("\"ok\":false,\"reason\":\"the finished item still stands\""));
+        assert!(line_of(&all, "gamma").contains("\"ok\":true"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_live_item_that_is_removed_writes_ok_false() {
+        let d = temp("lost");
+        let drivers: [(&str, Drive); 2] = [("alpha", good), ("beta", removed_live)];
+        check(&d, T0, &["alpha", "beta"], &[], &drivers).unwrap();
+        let all = lines(&d);
+        assert!(line_of(&all, "alpha").contains("\"ok\":true"));
+        assert!(line_of(&all, "beta").contains("\"ok\":false,\"reason\":\"the live item is gone\""));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_restart_inside_the_day_adds_no_lines_and_the_next_day_adds_one_for_each_rule() {
+        let d = temp("day");
+        let drivers: [(&str, Drive); 2] = [("alpha", good), ("beta", good)];
+        let rules = ["alpha", "beta"];
+        assert!(check(&d, T0, &rules, &[], &drivers).is_some());
+        assert_eq!(lines(&d).len(), 2);
+        assert!(check(&d, T0 + EVERY_MS - 1, &rules, &[], &drivers).is_none());
+        assert_eq!(lines(&d).len(), 2);
+        assert!(check(&d, T0 + EVERY_MS, &rules, &[], &drivers).is_some());
+        assert_eq!(lines(&d).len(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_planted_item_left_from_a_stopped_run_is_cleared_before_the_next_reading() {
+        let d = temp("left");
+        let stale = d.join(FOLDER).join("alpha/left-over");
+        std::fs::create_dir_all(&stale).unwrap();
+        let drivers: [(&str, Drive); 1] = [("alpha", good)];
+        check(&d, T0, &["alpha"], &[], &drivers).unwrap();
+        assert!(!stale.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 }
