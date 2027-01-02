@@ -176,6 +176,8 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("unconnected-tool-server", drive_tool_server as Drive),
         ("gone-session-leftover", drive_session_leftover as Drive),
         ("orphan-headless-browser", drive_headless_browser as Drive),
+        ("module-caches", drive_module_caches as Drive),
+        ("playwright-browsers", drive_playwright as Drive),
     ]
 }
 
@@ -405,6 +407,88 @@ fn drive_uv_entries(ctx: &Ctx) -> Result<Outcome, String> {
         &finished,
         &live,
     )
+}
+
+// ── the rules that read the repositories the engine visits ──────────────────
+
+/// Plants a repository of the visited list: a folder with a git folder inside `home`, and the registry file that lists no
+/// copy. The finder reads `.git/HEAD` and the folders beside it, and no program starts. Gives the repository and the
+/// registry file.
+fn plant_repo(ctx: &Ctx, home: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let repo = home.join("code/app");
+    let fail = |e: std::io::Error| format!("a planted item could not be made: {}", e.kind());
+    std::fs::create_dir_all(repo.join(".git")).map_err(fail)?;
+    crate::replace::replace(&repo.join(".git/HEAD"), |w| {
+        std::io::Write::write_all(w, b"ref: refs/heads/main\n")
+    })
+    .map_err(fail)?;
+    let registry = ctx.root.join("registry.json");
+    crate::replace::replace(&registry, |w| {
+        std::io::Write::write_all(w, b"{\"worktrees\":{}}")
+    })
+    .map_err(fail)?;
+    Ok((repo, registry))
+}
+
+/// A cache of the module folders that no repository links to and no lockfile names goes; one a process has a file open
+/// in stays.
+fn drive_module_caches(ctx: &Ctx) -> Result<Outcome, String> {
+    let home = ctx.root.join("home");
+    let mods = home.join("modules");
+    let finished = mods.join("aaaaaaaa11");
+    let live = mods.join("bbbbbbbb22");
+    plant_file(&finished.join("node_modules/pkg"), 16, ctx.now, DAY_MS)?;
+    plant_file(&live.join("node_modules/pkg"), 16, ctx.now, DAY_MS)?;
+    let (repo, registry) = plant_repo(ctx, &home)?;
+    let home_s = home.to_string_lossy().to_string();
+    let mut look = look_of(ctx, &home_s, vec![own_proc()]);
+    look.open_paths = Some(vec![format!("{}/node_modules/pkg", live.to_string_lossy())]);
+    let (registry_s, roots_s, mods_s) = (
+        registry.to_string_lossy().to_string(),
+        repo.parent().unwrap_or(&home).to_string_lossy().to_string(),
+        mods.to_string_lossy().to_string(),
+    );
+    let never = |_: &str| false;
+    let mut src = sources(ctx, &home_s, "module-caches", "", &never);
+    src.registry = &registry_s;
+    src.repo_roots = &roots_s;
+    src.module_dirs = &mods_s;
+    drive_extras(ctx, "module-caches", &src, &look, &finished, &live)
+}
+
+/// A browser build no installed playwright names goes; one that the playwright of a visited repository needs stays.
+fn drive_playwright(ctx: &Ctx) -> Result<Outcome, String> {
+    let home = ctx.root.join("home");
+    let browsers = home.join("browsers");
+    let finished = browsers.join("chromium-900");
+    let live = browsers.join("chromium-1000");
+    plant_file(&finished.join("chrome"), 16, ctx.now, DAY_MS)?;
+    plant_file(&live.join("chrome"), 16, ctx.now, DAY_MS)?;
+    let (repo, registry) = plant_repo(ctx, &home)?;
+    let list = repo.join("node_modules/playwright-core/browsers.json");
+    if let Some(parent) = list.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    }
+    crate::replace::replace(&list, |w| {
+        std::io::Write::write_all(
+            w,
+            b"{\"browsers\":[{\"name\":\"chromium\",\"revision\":\"1000\"}]}",
+        )
+    })
+    .map_err(|e| format!("a planted item could not be made: {}", e.kind()))?;
+    let home_s = home.to_string_lossy().to_string();
+    let look = look_of(ctx, &home_s, vec![own_proc()]);
+    let (registry_s, roots_s) = (
+        registry.to_string_lossy().to_string(),
+        repo.parent().unwrap_or(&home).to_string_lossy().to_string(),
+    );
+    let never = |_: &str| false;
+    let mut src = sources(ctx, &home_s, "playwright-browsers", "", &never);
+    src.registry = &registry_s;
+    src.repo_roots = &roots_s;
+    src.playwright_root = Some(browsers.to_string_lossy().to_string());
+    drive_extras(ctx, "playwright-browsers", &src, &look, &finished, &live)
 }
 
 // ── the process rules that go by the shape of a command line ────────────────
