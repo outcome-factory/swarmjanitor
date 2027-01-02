@@ -183,6 +183,8 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("resume-bulk-work", drive_resume_bulk as Drive),
         ("module-caches", drive_module_caches as Drive),
         ("playwright-browsers", drive_playwright as Drive),
+        ("idle-dev-server", drive_dev_server as Drive),
+        ("idle-simulator", drive_simulator as Drive),
     ]
 }
 
@@ -731,6 +733,72 @@ fn drive_session_leftover(ctx: &Ctx) -> Result<Outcome, String> {
         format!("/bin/zsh -c source /tmp/planted/.claude/shell-snapshots/snapshot-zsh-{n}.sh && eval 'npm run watch'")
     };
     drive_process(ctx, "gone-session-leftover", &shell(1), &shell(2))
+}
+
+/// A look at the list two hours before the reading, so the quiet clock of every process starts then: a process that
+/// used no processor since is quiet for two hours at the reading.
+fn prime_quiet(ctx: &Ctx, src: &mut crate::lookloop::LookSource, list: &[Process]) {
+    src.set_clock(ctx.now - 2 * 3_600_000);
+    src.judge_processes_with(
+        &[],
+        list.to_vec(),
+        &mut |_| OwnerAnswer::Over { who: "gone".into() },
+        &mut |_, _| {},
+    );
+    src.set_clock(ctx.now);
+}
+
+/// The planted dev servers: both listen; a client is connected to the live one.
+fn planted_tcp(_: &[Process]) -> crate::lookloop::TcpStates {
+    std::collections::HashMap::from([(FINISHED_PID, (true, false)), (LIVE_PID, (true, true))])
+}
+
+/// A dev server quiet for two hours with no client goes; one with a client connected stays.
+fn drive_dev_server(ctx: &Ctx) -> Result<Outcome, String> {
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        tcp: planted_tcp,
+        ..crate::lookloop::Readers::default()
+    };
+    drive_process_with(
+        ctx,
+        "idle-dev-server",
+        "npm run dev -- --port 1",
+        "npm run dev -- --port 2",
+        readers,
+        &|src, list| prime_quiet(ctx, src, list),
+    )
+}
+
+/// A booted simulator no session used for an hour goes; one a build names by its device id stays.
+fn drive_simulator(ctx: &Ctx) -> Result<Outcome, String> {
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        ..crate::lookloop::Readers::default()
+    };
+    let sim = |id: &str| format!("/planted/Devices/{id}/data/launchd_sim");
+    let (a, b) = (
+        "11111111-2222-3333-4444-555555555555",
+        "66666666-7777-8888-9999-000000000000",
+    );
+    let user = 2_147_000_020;
+    drive_process_with(
+        ctx,
+        "idle-simulator",
+        &sim(a),
+        &sim(b),
+        readers,
+        &|src, list| {
+            // A build of the live device, outside its tree, uses it.
+            list.push(planted_process(
+                ctx,
+                user,
+                1,
+                &format!("xcodebuild -destination id={b} /Devices/{b}/x"),
+            ));
+            prime_quiet(ctx, src, list);
+        },
+    )
 }
 
 fn drive_headless_browser(ctx: &Ctx) -> Result<Outcome, String> {
