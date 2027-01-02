@@ -1732,7 +1732,7 @@ fn run_inner<W: Write>(
                 now_ms(),
                 &names,
                 &crate::rulejudge::not_ported(),
-                &|_| {},
+                &crate::liverules::drivers(),
             );
         }
         // The second look at each removal and stop (`removalcheck.rs`), only while this engine is the one that cleans.
