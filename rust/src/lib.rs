@@ -24,6 +24,7 @@ pub mod cachefile;
 pub mod canary;
 pub mod candset;
 pub mod chk_finds;
+pub mod chk_fresh;
 pub mod chk_outside;
 pub mod chk_scores;
 pub mod chk_totals;
