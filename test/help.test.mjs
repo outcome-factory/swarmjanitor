@@ -1,5 +1,5 @@
 // The "how much it helped" panel (src/help.mjs, GET /v1/help): on a recorded log in the live line shapes
-// (test/cases/help-engine.log) the panel gives the same numbers as the separate script (scripts/help-check.mjs), which
+// (test/cases/help-engine.jsonl) the panel gives the same numbers as the separate script (scripts/help-check.mjs), which
 // works them out again from the raw lines; each number carries its explanation; no text claims more agents or tokens.
 
 import "./_lib/hermetic-env.mjs";
@@ -20,7 +20,7 @@ const GB = 1e9;
 const here = (p) => new URL(`../${p}`, import.meta.url);
 const folder = (log = true) => {
 	const dir = mkdtempSync(join(tmpdir(), "help-"));
-	if (log) copyFileSync(here("test/cases/help-engine.log"), join(dir, "engine.log"));
+	if (log) copyFileSync(here("test/cases/help-engine.jsonl"), join(dir, "engine.log"));
 	return dir;
 };
 const panel = (dir, window = "1w") => createApi({ dir, state: () => ({}), now: () => NOW }).answer("/v1/help").body.windows.find((w) => w.window === window);
