@@ -23,6 +23,7 @@ pub mod cache;
 pub mod cachefile;
 pub mod canary;
 pub mod candset;
+pub mod chk_dayruns;
 pub mod chk_finds;
 pub mod chk_fresh;
 pub mod chk_outside;
