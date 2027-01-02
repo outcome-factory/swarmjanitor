@@ -272,6 +272,11 @@ impl LookSource {
         self
     }
 
+    /// As `with_boards`, for a look already made.
+    pub fn set_boards(&mut self, boards: Vec<crate::owners::board::Board>) {
+        self.fixed_boards = Some(boards);
+    }
+
     /// Moves the clock the rules read to `now_ms` (a test gives one).
     pub fn set_clock(&mut self, now_ms: i64) {
         self.now_at = Some(now_ms);
