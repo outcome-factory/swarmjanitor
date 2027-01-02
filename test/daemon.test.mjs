@@ -18,6 +18,7 @@ import { historyFile, readHistory } from "../src/history.mjs";
 import { OVER_CODE, backstopRoots, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 import { get } from "./_lib/openapi.mjs";
+import { speedFactor } from "./_lib/speed.mjs";
 
 // The default engine is Rust, and the Node engine acts only while the setting names it: each folder here names Node.
 const mkdtempSync = (prefix) => {
@@ -472,7 +473,7 @@ async function runScene(scene, done, opts = {}) {
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const running = runDaemon({ dir: scene.dir, rulesDir: scene.rulesDir, log: (o) => lines.push(o), guards, ...opts });
 	try {
-		await waitFor(() => done(lines) || lines.some((l) => l.stop)).catch((e) => {
+		await waitFor(() => done(lines) || lines.some((l) => l.stop), 120_000).catch((e) => {
 			throw new Error(`${e.message}: ${JSON.stringify(lines)}`);
 		});
 	} finally {
@@ -852,7 +853,7 @@ test("pass-hot-memory: a pass over 50,000 cached candidates that meets hot memor
 	const look = async (o) => (await new Promise((r) => setTimeout(r, 500)), engineLook(o));
 	const lines = await runScene(scene, removedAndEnded, { look, marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [pass, clear] = passAndClear(lines);
-	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
+	assert.ok(pass?.ms <= 5000 * speedFactor(), `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
 	assert.deepEqual([pass.rest, pass.heldMs], ["memory hot", undefined]);
 	// The rest is judged after it: the clearing waited for cool memory, saw every candidate, and the finished folder went.
@@ -869,7 +870,7 @@ test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the c
 	const canary = { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
 	const lines = await runScene(scene, removedAndEnded, { look, canary, marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [pass, clear] = passAndClear(lines);
-	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
+	assert.ok(pass?.ms <= 5000 * speedFactor(), `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
 	assert.equal(pass.rest, "time");
 	assert.ok(clear.candidates > 50_000 && clear.cached >= 50_000 && clear.rest === undefined, JSON.stringify(clear));

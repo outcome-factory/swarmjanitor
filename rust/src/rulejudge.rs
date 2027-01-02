@@ -376,6 +376,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
             }
         }
     }
+    let mut run_over_hot = false;
     if rule_name == "quiet-headless-job" {
         if !look.sessions_readable {
             return Verdict::keep("its owner cannot be read: session records unreadable");
@@ -393,8 +394,15 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
             path: cwd.to_string(),
             ..Default::default()
         };
-        if let crate::owners::Answer::No(_) = ask_boards(look, &item) {
-            return Verdict::keep("its board run is live");
+        match ask_boards(look, &item) {
+            crate::owners::Answer::No(_) => return Verdict::keep("its board run is live"),
+            // A machine held for heat does not wait for a finished run's agent to go quiet.
+            crate::owners::Answer::Yes(_)
+                if look.cpu_hot || look.heat.is_some_and(|(mem, cpu)| mem || cpu) =>
+            {
+                run_over_hot = true;
+            }
+            _ => {}
         }
     }
     // 6: busy. A live owner keeps the process; a hot Mac pauses it, never ends it.
@@ -432,7 +440,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     if rule_name == "quiet-headless-job" {
         let quiet = rule.quiet_minutes.unwrap_or(30.0);
         let ms = look.headless.get(&p.pid).map_or(0, |j| j.quiet_ms);
-        if ms < (quiet * 60_000.0) as i64 {
+        if !run_over_hot && ms < (quiet * 60_000.0) as i64 {
             return Verdict::Keep(format!("it wrote output within {} minutes", minutes(quiet)));
         }
     }
