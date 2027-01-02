@@ -25,6 +25,7 @@ pub mod canary;
 pub mod candset;
 pub mod chk_finds;
 pub mod chk_outside;
+pub mod chk_runaway;
 pub mod chk_scores;
 pub mod chk_totals;
 pub mod choice;
