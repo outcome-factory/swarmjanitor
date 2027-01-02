@@ -23,6 +23,7 @@ const RUST_OK = new Set([
 	"rust/src/replace.rs", // the writer
 	"rust/src/owners/transcripts.rs", // a rebuilt packed list in a temp file, not a state file
 	"rust/src/chk_outside.rs", // the outside check shares no code with the cleaning: it writes its own lock and size cache itself
+	"rust/src/chk_virama.rs", // the drill plants its fixtures in a temporary folder; it writes no state file
 ]);
 const RUST_OK_DIR = "rust/src/bin/"; // measurement programs that make fixtures
 

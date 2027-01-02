@@ -20,15 +20,31 @@ pub fn under_test() -> bool {
 
 /// Shows the notice; `false` when it was not shown (a test run, another system, or no `osascript`).
 pub fn show(title: &str, body: &str) -> bool {
+    script(&SCRIPT, &[title, body])
+}
+
+const QUIT_SCRIPT: [&str; 3] = [
+    "on run argv",
+    "tell application (item 1 of argv) to quit",
+    "end run",
+];
+
+/// Asks the open app `name` to quit, as the app's own quit command does (it may still ask to save). The name is an
+/// argument of a fixed script. `false` when it was not asked (a test run, another system, or no `osascript`) or the
+/// app refused.
+pub fn quit_app(name: &str) -> bool {
+    script(&QUIT_SCRIPT, &[name])
+}
+
+fn script(lines: &[&str], args: &[&str]) -> bool {
     if under_test() || !cfg!(target_os = "macos") {
         return false;
     }
     let mut cmd = Command::new("/usr/bin/osascript");
-    for line in SCRIPT {
+    for line in lines {
         cmd.arg("-e").arg(line);
     }
-    cmd.arg(title)
-        .arg(body)
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
