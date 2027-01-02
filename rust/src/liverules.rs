@@ -177,6 +177,7 @@ pub fn drivers() -> Vec<(&'static str, Drive)> {
         ("gone-session-leftover", drive_session_leftover as Drive),
         ("orphan-headless-browser", drive_headless_browser as Drive),
         ("dead-test-runs", drive_dead_test_runs as Drive),
+        ("runaway-agent-command", drive_runaway as Drive),
         ("module-caches", drive_module_caches as Drive),
         ("playwright-browsers", drive_playwright as Drive),
     ]
@@ -523,8 +524,11 @@ fn drive_process(
         launchd: |_| Some(HashSet::from([1])),
         ..crate::lookloop::Readers::default()
     };
-    drive_process_with(ctx, rule, finished_cmd, live_cmd, readers, None)
+    drive_process_with(ctx, rule, finished_cmd, live_cmd, readers, &|_, _| {})
 }
+
+/// What a rule needs of the look and the process list beyond the two planted commands.
+type Tune<'a> = &'a dyn Fn(&mut crate::lookloop::LookSource, &mut Vec<Process>);
 
 /// As `drive_process`, with the readers the rule asks (its marks, ports, working folders) and the heat of the machine.
 fn drive_process_with(
@@ -533,7 +537,7 @@ fn drive_process_with(
     finished_cmd: &str,
     live_cmd: &str,
     readers: crate::lookloop::Readers,
-    heat: Option<(bool, bool)>,
+    tune: Tune,
 ) -> Result<Outcome, String> {
     let facts = ctx.root.join("facts.json");
     crate::replace::replace(&facts, |w| {
@@ -547,18 +551,17 @@ fn drive_process_with(
         .with_readers(readers)
         // The planted folder holds no never-touch list, and an empty one is a list that was read.
         .with_never_touch_set(false);
-    if let Some((mem, cpu)) = heat {
-        src.set_heat(mem, cpu);
-    }
     let own = std::process::id() as i32;
     let (fin, live) = (FINISHED_PID, LIVE_PID);
-    let list = vec![
+    let mut list = vec![
         planted_process(ctx, 1, 0, "/sbin/launchd"),
         planted_process(ctx, own, 1, "swarmjanitor"),
         planted_process(ctx, fin, 1, finished_cmd),
         planted_process(ctx, live, own, live_cmd),
     ];
-    let candidates = vec![list[2].clone(), list[3].clone()];
+    tune(&mut src, &mut list);
+    let pick = |pid: i32| list.iter().find(|p| p.pid == pid).cloned();
+    let candidates: Vec<Process> = [fin, live].iter().filter_map(|p| pick(*p)).collect();
     let mut acted: Vec<(i32, Verdict)> = Vec::new();
     src.judge_processes_with(
         &candidates,
@@ -624,7 +627,46 @@ fn drive_dead_test_runs(ctx: &Ctx) -> Result<Outcome, String> {
         "node --test planted-finished.test.mjs",
         "node --test planted-kept.test.mjs",
         readers,
-        Some((true, false)),
+        &|src, _| src.set_heat(true, false),
+    )
+}
+
+/// A command an agent's shell started that holds most of the memory goes once memory has been critical; a command of the
+/// same shell that holds little stays.
+fn drive_runaway(ctx: &Ctx) -> Result<Outcome, String> {
+    let readers = crate::lookloop::Readers {
+        launchd: |_| Some(HashSet::from([1])),
+        total_mb: || Some(1000.0),
+        // The folders the commands run in hold no git checkout.
+        cwd: |_| Some("/nonexistent-planted-folder".into()),
+        ..crate::lookloop::Readers::default()
+    };
+    let (agent, shell) = (2_147_000_010, 2_147_000_011);
+    let now = ctx.now;
+    drive_process_with(
+        ctx,
+        "runaway-agent-command",
+        "/opt/planted/bin/build --all",
+        "/opt/planted/bin/lint --quick",
+        readers,
+        &|src, list| {
+            src.set_critical_since(Some(now - 60_000));
+            list.push(planted_process(ctx, agent, 1, "claude"));
+            list.push(planted_process(ctx, shell, agent, "/bin/zsh"));
+            for p in list.iter_mut() {
+                match p.pid {
+                    FINISHED_PID => {
+                        p.ppid = shell;
+                        p.footprint_kb = 800 * 1024;
+                    }
+                    LIVE_PID => {
+                        p.ppid = shell;
+                        p.footprint_kb = 10 * 1024;
+                    }
+                    _ => {}
+                }
+            }
+        },
     )
 }
 
