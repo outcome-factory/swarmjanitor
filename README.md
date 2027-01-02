@@ -325,7 +325,16 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
 
   A name matches a program inside `<name>.app` or a program named `<name>`. An entry that starts with `/` or `~/` is a
   folder: it, all inside it and a folder that holds it are never removed, by any rule. The file only adds to the shipped list, so
-  quitting the owner's own apps is never an act.
+  no rule quits the owner's own apps. Only the apps the owner lists in the `quitApps` setting are asked to quit (below).
+
+## Quit listed apps and cap runs (Rust engine)
+
+Two steps of Virama live in the Rust engine, both off until `settings.json` lists something:
+
+- `quitApps`: a list of app names, for example `["Example Viewer"]`. In the second process pass of a hot spell, each listed app that is open is asked to quit through its own quit command (it may still ask to save). Terminal is never quit.
+- `kindCaps`: a bulk pattern and a number, for example `{"^build-tool ": 2}`. At most that many runs of the kind go at once: the newest over the cap are paused, and the oldest paused one comes back when a place is free and the Mac is not hot. A run with a never-touch process, or a git lock, keeps its place.
+
+The hourly `virama-parity` check plants each of the eleven Virama actions and runs the loop; its line in `results.jsonl` names any action the loop did not reach.
 
 ## The judge
 
