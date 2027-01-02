@@ -1,6 +1,5 @@
 ---
 kind: feature
-title: Quit listed apps and cap runs
 no-note: developer settings of the Rust engine, off until listed
 ---
 
