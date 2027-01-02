@@ -466,12 +466,12 @@ export default {
 }
 
 /** Runs the engine on `scene` until `done(lines)`, and gives its log lines. */
-async function runScene(scene, done, opts = {}) {
+async function runScene(scene, done, { onLog, ...opts } = {}) {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	process.env.SWARMJANITOR_PROBE = scene.probe;
 	const lines = [];
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-	const running = runDaemon({ dir: scene.dir, rulesDir: scene.rulesDir, log: (o) => lines.push(o), guards, ...opts });
+	const running = runDaemon({ dir: scene.dir, rulesDir: scene.rulesDir, log: (o) => (onLog?.(o), lines.push(o)), guards, ...opts });
 	try {
 		await waitFor(() => done(lines) || lines.some((l) => l.stop), 120_000).catch((e) => {
 			throw new Error(`${e.message}: ${JSON.stringify(lines)}`);
@@ -870,10 +870,11 @@ test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the c
 	// runner's disk was under 30 percent free (the disk-low reason), so a runner with more free space never ran it.
 	let ticked = false;
 	const canary = { halted: () => false, tick: () => !ticked && (ticked = true), planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
-	// A second walk after the clearing is no part of what the test reads: the look count is taken when the clearing ends.
+	// A second walk after the clearing is no part of what the test reads: the look count is taken at the clearing's own line,
+	// not when the test's poll notices it (a slow runner's poll let the next walk start first).
 	let looksAtEnd = null;
-	const ended = (l) => removedAndEnded(l) && (looksAtEnd ??= looks, true);
-	const lines = await runScene(scene, ended, { look, canary, marks: TEST_MARKS, actDeps: { kill: () => {} } });
+	const onLog = (o) => o.loop === "clear" && (looksAtEnd ??= looks);
+	const lines = await runScene(scene, removedAndEnded, { onLog, look, canary, marks: TEST_MARKS, actDeps: { kill: () => {} } });
 	const [pass, clear] = passAndClear(lines);
 	assert.ok(pass?.ms <= 5000 * speedFactor(), `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));

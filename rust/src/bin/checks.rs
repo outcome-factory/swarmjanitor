@@ -1,10 +1,10 @@
 //! The hourly checks of Swarm Janitor as one program of its own (no Node): `checks run <name|all> [--dir <settings folder>]
 //! [--hours <n>] [--scheduled]` and `checks install`. Each check appends its lines to `results.jsonl` and the program
 //! prints them. It is a separate process from the watcher, so it adds nothing to the watcher's memory or processor time.
-//! Names: finds-finished, outside, scores, space, help, history-hours, splits, day-runs, fresh-install (a scheduled run reads once a day).
+//! Names: finds-finished, outside, scores, space, help, history-hours, splits, day-runs, fresh-install (a scheduled run reads once a day), virama-parity.
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-use swarmjanitor::{chk_dayruns, chk_finds, chk_fresh, chk_outside, chk_scores, chk_totals, log};
+use swarmjanitor::{chk_dayruns, chk_finds, chk_fresh, chk_outside, chk_scores, chk_totals, chk_virama, log};
 
 const LABEL: &str = "dev.swarmjanitor.checks";
 /// The agents of the Node jobs this program replaces: `install` takes them down.
@@ -13,7 +13,7 @@ const OLD_LABELS: [&str; 2] = [
     "dev.swarmjanitor.outside-check",
 ];
 /// In this order: `history-hours` fills the last finished hour, and `splits` then compares that hour with the logs.
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 10] = [
     "finds-finished",
     "outside",
     "scores",
@@ -23,6 +23,7 @@ const NAMES: [&str; 9] = [
     "splits",
     "day-runs",
     "fresh-install",
+    "virama-parity",
 ];
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -59,6 +60,7 @@ pub fn run_one(name: &str, dir: &std::path::Path, now: i64, args: &[String]) -> 
         "day-runs" => chk_dayruns::run(dir, now),
         "outside" => chk_outside::run(dir, now, args),
         "fresh-install" => chk_fresh::run(dir, now, args),
+        "virama-parity" => chk_virama::run(dir, now, args),
         _ => Vec::new(),
     }
 }
