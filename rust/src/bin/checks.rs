@@ -4,7 +4,9 @@
 //! Names: finds-finished, outside, scores, space, help, history-hours, splits, day-runs, fresh-install (a scheduled run reads once a day), virama-parity.
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-use swarmjanitor::{chk_dayruns, chk_finds, chk_fresh, chk_outside, chk_scores, chk_totals, chk_virama, log};
+use swarmjanitor::{
+    chk_dayruns, chk_finds, chk_fresh, chk_outside, chk_scores, chk_totals, chk_virama, log,
+};
 
 const LABEL: &str = "dev.swarmjanitor.checks";
 /// The agents of the Node jobs this program replaces: `install` takes them down.
