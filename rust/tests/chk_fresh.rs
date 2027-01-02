@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use swarmjanitor::chk_fresh::{last_at, run_with, Install, Steps, EVERY_MS};
+use swarmjanitor::chk_fresh::{find_node, last_at, run_with, Install, Steps, EVERY_MS};
 
 const NOW: i64 = 1_798_115_400_000;
 
@@ -129,4 +129,34 @@ fn a_scheduled_run_reads_once_a_day() {
         last_at(&fs::read_to_string(d.join("results.jsonl")).unwrap()),
         Some(NOW + EVERY_MS)
     );
+}
+
+#[test]
+fn finds_node_when_path_is_only_the_launchd_folders() {
+    let has = |p: &Path| p == Path::new("/usr/local/bin/node");
+    assert_eq!(
+        find_node("/usr/bin:/bin:/usr/sbin:/sbin", &has),
+        Some(PathBuf::from("/usr/local/bin/node"))
+    );
+}
+
+#[test]
+fn a_node_on_path_wins_and_a_missing_node_is_none() {
+    let on_path = |p: &Path| p == Path::new("/opt/x/node") || p == Path::new("/usr/local/bin/node");
+    assert_eq!(
+        find_node("/opt/x:/usr/bin", &on_path),
+        Some(PathBuf::from("/opt/x/node"))
+    );
+    assert_eq!(find_node("/usr/bin:/bin", &|_| false), None);
+}
+
+#[test]
+fn a_missing_node_reason_names_node_as_missing() {
+    let mut f = Fake::new(
+        Install::Failed("node is not installed (not found in PATH)".into()),
+        None,
+    );
+    let (ok, reason) = swarmjanitor::chk_fresh::reading(&mut f);
+    assert!(!ok);
+    assert!(reason.contains("node is not installed"));
 }

@@ -18,6 +18,18 @@ pub const EVERY_MS: i64 = 24 * 60 * 60_000;
 /// Where the release is fetched from.
 const ORIGIN: &str = "https://github.com/outcome-factory/swarmjanitor.git";
 
+/// Where a Mac keeps node; launchd's PATH (`/usr/bin:/bin:/usr/sbin:/sbin`) holds none of them.
+const NODE_DIRS: [&str; 2] = ["/usr/local/bin", "/opt/homebrew/bin"];
+
+/// The first `node` that `exists`, looked for in the folders of `path` and then in `NODE_DIRS`.
+pub fn find_node(path: &str, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    path.split(':')
+        .filter(|d| !d.is_empty())
+        .chain(NODE_DIRS)
+        .map(|d| Path::new(d).join("node"))
+        .find(|p| exists(p))
+}
+
 /// How the install of the newest release ended.
 #[derive(Debug, PartialEq)]
 pub enum Install {
@@ -123,14 +135,19 @@ impl RealSteps {
     fn app(&self) -> PathBuf {
         self.root.join("app")
     }
-    fn node(&self, args: &[&str]) -> Command {
-        let mut c = Command::new("node");
+    /// The command to run `bin/swarmjanitor.mjs` with node, or `None` when node is nowhere.
+    fn node(&self, args: &[&str]) -> Option<Command> {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let node = find_node(&path, &|p| p.is_file())?;
+        let dir = node.parent().unwrap_or(Path::new("/usr/local/bin"));
+        let mut c = Command::new(&node);
+        c.env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
         c.arg(self.app().join("bin/swarmjanitor.mjs"))
             .args(args)
             .env("HOME", self.home())
             .current_dir(self.app())
             .stdin(Stdio::null());
-        c
+        Some(c)
     }
 }
 
@@ -180,13 +197,15 @@ impl Steps for RealSteps {
         ) {
             return Install::Failed(format!("clone: {e}"));
         }
-        let Ok(mut child) = self
-            .node(&["setup"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return Install::Failed("node".into());
+        let Some(mut setup) = self.node(&["setup"]) else {
+            return Install::Failed(
+                "node is not installed (not found in PATH, /usr/local/bin or /opt/homebrew/bin)"
+                    .into(),
+            );
+        };
+        let mut child = match setup.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(c) => c,
+            Err(e) => return Install::Failed(format!("setup did not start: {}", e.kind())),
         };
         let start = Instant::now();
         loop {
@@ -220,8 +239,10 @@ impl Steps for RealSteps {
         );
         let pid = out_of(Command::new("/bin/bash").args(["-c", script, "_", &argv0]))?;
         self.planted = pid.trim().parse().ok();
-        let engine = self
+        let mut run = self
             .node(&["run"])
+            .ok_or_else(|| "node is not installed".to_string())?;
+        let engine = run
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
